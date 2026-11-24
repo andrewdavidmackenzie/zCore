@@ -405,7 +405,7 @@ fn kernel_trap_fatal(reason: &str, tf: &TrapFrame) -> ! {
         tf.r13,
         tf.r14,
         tf.r15,
-        &code,
+        code,
     ));
     panic!("kernel trap: {} (trap_num={:#x})", reason, tf.trap_num);
 }
