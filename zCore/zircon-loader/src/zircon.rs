@@ -545,7 +545,13 @@ pub fn run_fuchsia_userboot(zbi: impl AsRef<[u8]>, _cmdline: &str) -> Arc<Proces
         for (start, end, flags) in runs {
             image_vmar
                 .map(
-                    Some(load_base + start),
+                    // VMAR-relative offset (determine_offset adds
+                    // image_vmar.addr() itself): passing the absolute
+                    // load_base here failed the #513 SPECIFIC bounds
+                    // check (off+len > vmar.size) — INVALID_ARGS at
+                    // boot, since 918075cb split the single RWX map
+                    // into per-segment maps.
+                    Some(start),
                     code_vmo.clone(),
                     start,
                     end - start,

@@ -1,5 +1,11 @@
 use super::*;
-use zircon_object::ipc::{IoBuffer, IoBufferRegion, IoBufferSharedRegion, IOB_MAX_REGIONS};
+use hal::PAGE_SIZE;
+use zircon_object::ipc::{
+    IoBuffer, IoBufferRegion, IoBufferSharedRegion, IOB_MAX_REGIONS,
+    ZX_IOB_ACCESS_EP0_CAN_MAP_WRITE, ZX_IOB_ACCESS_EP0_CAN_MEDIATED_READ,
+    ZX_IOB_ACCESS_EP0_CAN_MEDIATED_WRITE, ZX_IOB_ACCESS_EP1_CAN_MAP_WRITE,
+    ZX_IOB_ACCESS_EP1_CAN_MEDIATED_READ, ZX_IOB_ACCESS_EP1_CAN_MEDIATED_WRITE,
+};
 use zircon_object::vm::{pages, VmObject};
 
 impl Syscall<'_> {
@@ -76,13 +82,13 @@ impl Syscall<'_> {
                 _ => return Err(ZxError::NOT_SUPPORTED),
             }
 
-            let (vmo, region_size) = match region_type {
+            let (vmo, region_size, shared_region) = match region_type {
                 ZX_IOB_REGION_TYPE_PRIVATE => {
                     if size == 0 {
                         return Err(ZxError::INVALID_ARGS);
                     }
                     let num_pages = pages(size as usize);
-                    (VmObject::new_paged(num_pages), size as usize)
+                    (VmObject::new_paged(num_pages), size as usize, None)
                 }
                 ZX_IOB_REGION_TYPE_SHARED => {
                     // The region references an existing shared region
@@ -90,20 +96,70 @@ impl Syscall<'_> {
                     // handle, carried in the extension:
                     // zx_iob_region_shared_t at offset 88:
                     // options u32, shared_region handle u32, padding.
+                    let ext_options = u32::from_le_bytes(raw[b + 88..b + 92].try_into().unwrap());
                     let handle_value =
                         u32::from_le_bytes(raw[b + 92..b + 96].try_into().unwrap()) as HandleValue;
+                    if ext_options != 0 {
+                        return Err(ZxError::INVALID_ARGS);
+                    }
                     let shared = proc
                         .get_object_with_rights::<IoBufferSharedRegion>(handle_value, Rights::READ)
                         .map_err(|_| ZxError::INVALID_ARGS)?;
-                    (shared.vmo().clone(), shared.size())
+                    // Per Fuchsia's create_regions: a SHARED region
+                    // descriptor must not carry its own size, and the
+                    // shared region must be at least two pages (header
+                    // page + ring) — enforced for the ring-buffer
+                    // discipline below.
+                    if size != 0 {
+                        return Err(ZxError::INVALID_ARGS);
+                    }
+                    (shared.vmo().clone(), shared.size(), Some(shared))
                 }
                 _ => return Err(ZxError::INVALID_ARGS),
             };
 
-            let region = if discipline_type == ZX_IOB_DISCIPLINE_TYPE_ID_ALLOCATOR {
-                IoBufferRegion::new_with_id_allocator(vmo, region_size, access)
-            } else {
-                IoBufferRegion::new_with_discipline(vmo, region_size, access, discipline_type)
+            // Per Fuchsia's create_iob_region_variant: the region
+            // memory must be directly accessible (mappable-writable
+            // by some endpoint) or mediated-accessible.
+            let mediated0 = access
+                & (ZX_IOB_ACCESS_EP0_CAN_MEDIATED_READ | ZX_IOB_ACCESS_EP0_CAN_MEDIATED_WRITE);
+            let mediated1 = access
+                & (ZX_IOB_ACCESS_EP1_CAN_MEDIATED_READ | ZX_IOB_ACCESS_EP1_CAN_MEDIATED_WRITE);
+            let mediated = mediated0 != 0 || mediated1 != 0;
+            let map_writable =
+                access & (ZX_IOB_ACCESS_EP0_CAN_MAP_WRITE | ZX_IOB_ACCESS_EP1_CAN_MAP_WRITE) != 0;
+            if !map_writable && !mediated {
+                return Err(ZxError::INVALID_ARGS);
+            }
+            if discipline_type == ZX_IOB_DISCIPLINE_TYPE_NONE && mediated {
+                // NONE discipline does not support mediated access.
+                return Err(ZxError::INVALID_ARGS);
+            }
+            if discipline_type == ZX_IOB_DISCIPLINE_TYPE_ID_ALLOCATOR
+                && (mediated0 == ZX_IOB_ACCESS_EP0_CAN_MEDIATED_READ
+                    || mediated1 == ZX_IOB_ACCESS_EP1_CAN_MEDIATED_READ)
+            {
+                // An ID allocator endpoint cannot be mediated-read-only.
+                return Err(ZxError::INVALID_ARGS);
+            }
+
+            let region = match discipline_type {
+                ZX_IOB_DISCIPLINE_TYPE_MEDIATED_WRITE_RING_BUFFER => {
+                    // Ring-buffer regions must be backed by a shared
+                    // region of at least two pages. The record tag is
+                    // the first word of the discipline extension
+                    // (zx_iob_discipline_mediated_write_ring_buffer_t).
+                    let shared = shared_region.ok_or(ZxError::INVALID_ARGS)?;
+                    if shared.size() < 2 * PAGE_SIZE {
+                        return Err(ZxError::INVALID_ARGS);
+                    }
+                    let tag = u64::from_le_bytes(raw[b + 24..b + 32].try_into().unwrap());
+                    IoBufferRegion::new_with_ring_buffer(vmo, region_size, access, shared, tag)
+                }
+                ZX_IOB_DISCIPLINE_TYPE_ID_ALLOCATOR => {
+                    IoBufferRegion::new_with_id_allocator(vmo, region_size, access)
+                }
+                _ => IoBufferRegion::new_with_discipline(vmo, region_size, access, discipline_type),
             };
             regions.push(region);
         }
@@ -126,10 +182,12 @@ impl Syscall<'_> {
         Ok(())
     }
 
-    /// Write data to an IOBuffer region.
+    /// Write data to an IOBuffer region (mediated write).
     ///
-    /// Reads an iovec-style scatter/gather list from userspace and
-    /// writes the gathered data sequentially into the region's VMO.
+    /// Only MEDIATED_WRITE_RING_BUFFER regions support mediated
+    /// writes: the iovec data is gathered into one record and appended
+    /// to the backing shared region's ring (see
+    /// `IoBufferSharedRegion::write` for the record layout).
     pub fn sys_iob_writev(
         &self,
         handle: HandleValue,
@@ -145,23 +203,17 @@ impl Syscall<'_> {
         if options != 0 {
             return Err(ZxError::INVALID_ARGS);
         }
+        // Fuchsia allows at most 8 vectors per mediated write.
+        const MAX_VECTORS: usize = 8;
+        const MAX_MESSAGE_SIZE: usize = (1 << 16) - 1 - 16;
+        if iovec_count > MAX_VECTORS {
+            return Err(ZxError::INVALID_ARGS);
+        }
         if iovec_count == 0 {
             return Ok(());
         }
         let proc = self.thread.proc();
         let iob = proc.get_object_with_rights::<IoBuffer>(handle, Rights::WRITE)?;
-        let (vmo, region_size, access) = iob.get_region(region_index as usize)?;
-
-        // Check write permission for this endpoint.
-        let ep_idx = iob.endpoint_index();
-        let can_write = if ep_idx == 0 {
-            access & 0x02 != 0 // EP0_CAN_MAP_WRITE
-        } else {
-            access & 0x20 != 0 // EP1_CAN_MAP_WRITE
-        };
-        if !can_write {
-            return Err(ZxError::ACCESS_DENIED);
-        }
 
         // Read iovec descriptors from userspace.
         // Each iovec is 16 bytes: [ptr: u64, len: u64] on 64-bit.
@@ -169,8 +221,8 @@ impl Syscall<'_> {
         let total_bytes = iovec_count * iovec_size;
         let raw = iovecs_ptr.read_array(total_bytes)?;
 
-        // Gather data from iovecs and write sequentially into the VMO.
-        let mut offset = 0usize;
+        // Gather data from iovecs into a single record buffer.
+        let mut data: alloc::vec::Vec<u8> = alloc::vec::Vec::new();
         for i in 0..iovec_count {
             let b = i * iovec_size;
             let ptr = usize::from_ne_bytes(
@@ -186,17 +238,16 @@ impl Syscall<'_> {
             if len == 0 {
                 continue;
             }
-            if offset + len > region_size {
-                return Err(ZxError::OUT_OF_RANGE);
+            // Reject over-length messages before growing the buffer
+            // (also guards the capacity-overflow iovec case).
+            if data.len() + len > MAX_MESSAGE_SIZE {
+                return Err(ZxError::INVALID_ARGS);
             }
-            // Read data from the user buffer.
             let user_buf: UserInPtr<u8> = ptr.into();
-            let data = user_buf.read_array(len)?;
-            // Write into the region's VMO.
-            vmo.write(offset, &data)?;
-            offset += len;
+            let chunk = user_buf.read_array(len)?;
+            data.extend_from_slice(&chunk);
         }
-        Ok(())
+        iob.write_region(region_index as usize, &data)
     }
 
     /// Allocate a unique ID from an IOBuffer region with ID allocator
