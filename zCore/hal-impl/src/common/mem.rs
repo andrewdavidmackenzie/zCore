@@ -82,6 +82,12 @@ impl PhysFrame {
 
     /// Fill `self` with zero.
     pub fn zero(&mut self) {
+        if !self.allocated {
+            // #536 review: the `empty()` sentinel (paddr 0, not
+            // allocated) must never write to physical memory it does
+            // not own — zeroing a placeholder is a no-op.
+            return;
+        }
         crate::mem::pmem_zero(self.paddr, PAGE_SIZE);
     }
 }
