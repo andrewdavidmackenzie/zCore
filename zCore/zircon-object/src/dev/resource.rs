@@ -79,6 +79,10 @@ impl_kobject!(Resource
     fn as_resource(&self) -> Option<&crate::dev::Resource> {
         Some(self)
     }
+    fn as_resource_arc(self: Arc<Self>) -> Option<Arc<crate::dev::Resource>> {
+        // Self IS Resource here — returning the Arc needs no cast.
+        Some(self)
+    }
     fn on_zero_handles(&self) {
         self.unregister_region();
     }
