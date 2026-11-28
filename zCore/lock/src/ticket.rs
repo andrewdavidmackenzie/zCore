@@ -38,7 +38,7 @@ pub struct InterruptSpinLockGuard<'a, T: ?Sized + 'a> {
     ticket: usize,
     data: &'a mut T,
     /// Whether interrupts were enabled before this lock was acquired.
-    irq_was_enabled: bool,
+    irq_was_enabled: crate::interrupt::IrqState,
 }
 
 unsafe impl<T: ?Sized + Send> Sync for TicketMutex<T> {}

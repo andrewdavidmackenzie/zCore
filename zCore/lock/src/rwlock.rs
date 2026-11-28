@@ -28,7 +28,7 @@ const WRITER: usize = 1;
 pub struct RwLockReadGuard<'a, T: 'a + ?Sized> {
     lock: &'a AtomicUsize,
     data: &'a T,
-    irq_was_enabled: bool,
+    irq_was_enabled: crate::interrupt::IrqState,
 }
 
 /// A guard that provides mutable data access.
@@ -38,7 +38,7 @@ pub struct RwLockWriteGuard<'a, T: 'a + ?Sized> {
     // phantom: PhantomData<R>,
     inner: &'a RwLock<T>,
     data: &'a mut T,
-    irq_was_enabled: bool,
+    irq_was_enabled: crate::interrupt::IrqState,
 }
 
 /// A guard that provides immutable data access but can be upgraded to [`RwLockWriteGuard`].
@@ -52,7 +52,7 @@ pub struct RwLockUpgradableGuard<'a, T: 'a + ?Sized> {
     // phantom: PhantomData<R>,
     inner: &'a RwLock<T>,
     data: &'a T,
-    irq_was_enabled: bool,
+    irq_was_enabled: crate::interrupt::IrqState,
 }
 
 // Same unsafe impls as `std::sync::RwLock`

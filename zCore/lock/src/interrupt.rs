@@ -104,29 +104,46 @@ cfg_if::cfg_if! {
 
             #[inline]
             pub(crate) fn depth_add(delta: i64) {
-                if GS_DEPTH_READY.load(core::sync::atomic::Ordering::Relaxed) {
+                depth_add_to(delta, !GS_DEPTH_READY.load(core::sync::atomic::Ordering::Relaxed))
+            }
+
+            /// #908: add to an EXPLICIT depth target. `shared = true`
+            /// targets the shared counter (pre-flip), `false` the
+            /// per-CPU gs slot — a pop_off must decrement exactly the
+            /// counter its paired push_off incremented, even if the
+            /// gs-readiness flip happened in between.
+            #[inline]
+            pub(crate) fn depth_add_to(delta: i64, shared: bool) {
+                if shared {
                     if delta >= 0 {
-                        unsafe {
-                            core::arch::asm!(
-                                "lock inc qword ptr gs:[0x14]",
-                                options(nostack)
-                            );
-                        }
+                        super::IRQ_LOCK_DEPTH
+                            .fetch_add(1, core::sync::atomic::Ordering::Relaxed);
                     } else {
-                        unsafe {
-                            core::arch::asm!(
-                                "lock dec qword ptr gs:[0x14]",
-                                options(nostack)
-                            );
-                        }
+                        super::IRQ_LOCK_DEPTH
+                            .fetch_sub(1, core::sync::atomic::Ordering::Relaxed);
                     }
                 } else if delta >= 0 {
-                    super::IRQ_LOCK_DEPTH
-                        .fetch_add(1, core::sync::atomic::Ordering::Relaxed);
+                    unsafe {
+                        core::arch::asm!(
+                            "lock inc qword ptr gs:[0x14]",
+                            options(nostack)
+                        );
+                    }
                 } else {
-                    super::IRQ_LOCK_DEPTH
-                        .fetch_sub(1, core::sync::atomic::Ordering::Relaxed);
+                    unsafe {
+                        core::arch::asm!(
+                            "lock dec qword ptr gs:[0x14]",
+                            options(nostack)
+                        );
+                    }
                 }
+            }
+
+            /// #908: whether pushes should currently count in the
+            /// SHARED counter (true until the gs-readiness flip).
+            #[inline]
+            pub(crate) fn depth_target_shared() -> bool {
+                !GS_DEPTH_READY.load(core::sync::atomic::Ordering::Relaxed)
             }
 
             /// #523 diagnostics: record the call site of the push that
@@ -156,9 +173,16 @@ cfg_if::cfg_if! {
 
             /// Whether this CPU currently holds an IrqLock critical
             /// section.
+            ///
+            /// #908: conservative OR across BOTH targets — a guard
+            /// created before the gs-readiness flip counts in the
+            /// shared counter while this CPU's gs slot reads zero
+            /// (and vice versa after the flip for a straddling
+            /// guard). Reading only the current target would miss a
+            /// held lock during the boot straddle window.
             #[inline]
             pub fn irq_lock_held_on_this_cpu() -> bool {
-                if GS_DEPTH_READY.load(core::sync::atomic::Ordering::Relaxed) {
+                let gs_depth = if GS_DEPTH_READY.load(core::sync::atomic::Ordering::Relaxed) {
                     let depth: u64;
                     unsafe {
                         core::arch::asm!(
@@ -167,10 +191,12 @@ cfg_if::cfg_if! {
                             options(nostack, preserves_flags)
                         );
                     }
-                    depth != 0
+                    depth
                 } else {
-                    super::IRQ_LOCK_DEPTH.load(core::sync::atomic::Ordering::Relaxed) != 0
-                }
+                    0
+                };
+                gs_depth != 0
+                    || super::IRQ_LOCK_DEPTH.load(core::sync::atomic::Ordering::Relaxed) != 0
             }
         }
     } else if #[cfg(all(target_os = "none", target_arch = "aarch64"))] {
@@ -221,7 +247,38 @@ use interrupts::*;
 
 pub(crate) use interrupts::{intr_get, intr_on};
 
-/// Disable interrupts and return whether they were previously enabled.
+/// Saved interrupt state for a `push_off`/`pop_off` pair.
+///
+/// Carries the interrupt state AND which depth counter the push
+/// incremented. #908: a guard created before the gs-readiness flip
+/// counts in the SHARED `IRQ_LOCK_DEPTH`; if its pop ran after the
+/// flip it would decrement the per-CPU `gs:[0x14]` slot that the
+/// push never incremented — wrapping the slot to `u64::MAX` (every
+/// later acquisition on that CPU believes interrupts were already
+/// enabled and re-enables them inside critical sections) and leaking
+/// +1 into the shared counter forever. Pinning the target in the
+/// saved state keeps each guard's accounting symmetric.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct IrqState {
+    pub(crate) was_enabled: bool,
+    /// true = the push incremented the SHARED counter (pre-flip);
+    /// false = the per-CPU gs slot.
+    shared: bool,
+}
+
+impl IrqState {
+    /// Host/unsupported-arch state: always the shared counter.
+    #[cfg(not(all(target_os = "none", target_arch = "x86_64")))]
+    #[allow(dead_code)]
+    pub(crate) fn host(was_enabled: bool) -> Self {
+        IrqState {
+            was_enabled,
+            shared: true,
+        }
+    }
+}
+
+/// Disable interrupts and return the saved state for `pop_off`.
 ///
 /// Each lock guard stores this return value and passes it to `pop_off`
 /// on drop. Nesting is handled naturally: inner locks see
@@ -231,7 +288,7 @@ pub(crate) use interrupts::{intr_get, intr_on};
 /// would re-enable interrupts while an inner lock is still held.
 #[inline(always)]
 #[track_caller]
-pub(crate) fn push_off() -> bool {
+pub(crate) fn push_off() -> IrqState {
     let was_enabled = intr_get();
     intr_off();
     #[cfg(all(target_os = "none", target_arch = "x86_64"))]
@@ -249,11 +306,27 @@ pub(crate) fn push_off() -> bool {
     // pattern). A single global counter is sufficient for the safety
     // question "is any IrqLock held anywhere": it only reaches 0 when
     // no CPU holds one.
+    //
+    // #908: pin the target this push incremented into the saved
+    // state — the pop must decrement the SAME counter even if the
+    // gs-readiness flip happens in between.
     #[cfg(all(target_os = "none", target_arch = "x86_64"))]
-    interrupts::depth_add(1);
+    {
+        let shared = interrupts::depth_target_shared();
+        interrupts::depth_add_to(1, shared);
+        IrqState {
+            was_enabled,
+            shared,
+        }
+    }
     #[cfg(not(all(target_os = "none", target_arch = "x86_64")))]
-    IRQ_LOCK_DEPTH.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
-    was_enabled
+    {
+        IRQ_LOCK_DEPTH.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
+        IrqState {
+            was_enabled,
+            shared: true,
+        }
+    }
 }
 
 /// Restore the interrupt state saved by a previous `push_off`.
@@ -264,21 +337,23 @@ pub(crate) fn push_off() -> bool {
 /// re-enable (i.e., no other interrupt-disabling lock is held).
 /// This is guaranteed when guards are dropped in LIFO order.
 #[inline(always)]
-pub(crate) fn pop_off(was_enabled: bool) {
+pub(crate) fn pop_off(state: IrqState) {
     // If was_enabled is true, we're about to turn interrupts on.
     // At this point interrupts should still be off (we haven't
     // re-enabled yet). If they're already on, a guard was dropped
     // out of order — an inner lock re-enabled interrupts before
     // the outer lock was released.
     debug_assert!(
-        !was_enabled || !intr_get(),
+        !state.was_enabled || !intr_get(),
         "pop_off: interrupts already enabled — guards dropped out of LIFO order"
     );
+    // #908: decrement the counter the paired push incremented —
+    // NOT whatever the current readiness would pick.
     #[cfg(all(target_os = "none", target_arch = "x86_64"))]
-    interrupts::depth_add(-1);
+    interrupts::depth_add_to(-1, state.shared);
     #[cfg(not(all(target_os = "none", target_arch = "x86_64")))]
     IRQ_LOCK_DEPTH.fetch_sub(1, core::sync::atomic::Ordering::Relaxed);
-    if was_enabled {
+    if state.was_enabled {
         intr_on();
     }
 }
