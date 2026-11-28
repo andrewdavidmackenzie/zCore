@@ -20,6 +20,8 @@ use zx::sys::*;
 const OP_MOVE: u32 = 0;
 /// `ZX_HANDLE_OP_DUP` (kernel: channel.rs ZX_HANDLE_OP_DUP = 1).
 const OP_DUP: u32 = 1;
+/// `ZX_RIGHT_SAME_RIGHTS` sentinel (kernel rights.rs = 1 << 31).
+const ZX_RIGHT_SAME_RIGHTS: u32 = 1 << 31;
 
 fn pass(name: &[u8]) {
     zx::debug_write(b"  syscall_fuzz_test: ");
@@ -73,11 +75,14 @@ fn write_etc_move_ok() {
     let name = b"write_etc_move_ok";
     let (ch0, ch1) = channel_create();
     let ev = event_create();
+    // The SAME_RIGHTS sentinel (1 << 31) selects the inherit path;
+    // rights: 0 would mean ZX_RIGHT_NONE — an empty (but legal)
+    // rights set, exercising the explicit-rights path instead.
     let mut dispositions = [HandleDisposition {
         op: OP_MOVE,
         handle: ev,
         type_: 0,
-        rights: 0, // 0 = default/same rights per the kernel's check
+        rights: ZX_RIGHT_SAME_RIGHTS,
         result: 0,
     }];
     // 0 means "default/same rights" per the ABI check in the kernel
@@ -237,7 +242,7 @@ fn write_etc_type_mismatch() {
 /// handle with elevated rights may be delivered.
 fn write_etc_dup_elevated_rights() {
     let name = b"write_etc_dup_elevated_rights";
-    let (ch0, _ch1) = channel_create();
+    let (ch0, ch1) = channel_create();
     let ev = event_create();
     let mut dispositions = [HandleDisposition {
         op: OP_DUP,
@@ -255,11 +260,12 @@ fn write_etc_dup_elevated_rights() {
         name,
         b"disposition result",
     );
-    // Nothing may have been delivered.
+    // Nothing may have been delivered: messages written via ch0
+    // arrive at the PEER — an empty peer must return SHOULD_WAIT.
     let mut got: HandleValue = 0;
     let s = unsafe {
         zx_channel_read(
-            ch0,
+            ch1,
             0,
             core::ptr::null_mut(),
             &mut got,
@@ -269,11 +275,10 @@ fn write_etc_dup_elevated_rights() {
             core::ptr::null_mut(),
         )
     };
-    if s == ZX_OK {
-        fail(name, b"elevated handle was delivered");
-    }
+    assert_status(s, ZX_ERR_SHOULD_WAIT, name, b"peer must be empty");
     unsafe {
         zx_handle_close(ev);
+        zx_handle_close(ch1);
         zx_handle_close(ch0);
     }
     pass(name);
@@ -466,8 +471,13 @@ fn get_info_topic_matrix() {
         assert_status(s, ZX_OK, name, hname);
 
         // Every type-specific topic on a wrong handle type: an error,
-        // not OK-with-garbage, not a panic, not a hang.
+        // not OK-with-garbage, not a panic, not a hang. The
+        // vmo x TOPIC_VMO pair is correctly typed — skipped here and
+        // asserted as its own control below.
         for (topic, tname) in typed_topics.iter() {
+            if *handle == vmo && *topic == TOPIC_VMO {
+                continue;
+            }
             let s = get_info_raw(*handle, *topic, &mut buf, &mut actual, &mut avail);
             if s == ZX_OK {
                 fail(name, b"typed topic accepted wrong handle type");
@@ -475,6 +485,12 @@ fn get_info_topic_matrix() {
             let _ = tname;
         }
     }
+
+    // Valid pair control: TOPIC_VMO on a VMO handle with a buffer
+    // large enough for the largest version of the record succeeds.
+    let mut big = [0u8; 256];
+    let s = get_info_raw(vmo, TOPIC_VMO, &mut big, &mut actual, &mut avail);
+    assert_status(s, ZX_OK, name, b"vmo info on a vmo");
 
     // Unknown topics: NOT_SUPPORTED — Fuchsia's topic dispatch
     // default arm returns NOT_SUPPORTED for unknown topics; zCore's

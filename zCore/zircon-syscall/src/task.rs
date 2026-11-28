@@ -306,19 +306,20 @@ impl Syscall<'_> {
     ) -> ZxResult {
         info!("task.suspend_token: handle={:?}, token={:?}", handle, token);
         let proc = self.thread.proc();
-        // #913 compat: dispatch on type before rights, matching
-        // Fuchsia's get_dispatcher_with_rights order (type →
-        // WRONG_TYPE for non-task handles, then rights →
-        // ACCESS_DENIED). The previous upfront WRITE gate returned
-        // ACCESS_DENIED for wrong-type handles that lack WRITE (e.g.
-        // events) before the WRONG_TYPE fallback was reachable. The
-        // per-branch get_object_with_rights calls below enforce WRITE.
-        // The existence gate propagates BAD_HANDLE for invalid handle
-        // values — the type chain's WRONG_TYPE fallback must not
-        // swallow it (Fuchsia: invalid handle -> BAD_HANDLE).
-        let (object, _) = proc.get_dyn_object_and_rights(handle)?;
-        drop(object);
-        if let Ok(thread) = proc.get_object_with_rights::<Thread>(handle, Rights::WRITE) {
+        // #913 compat: dispatch on the resolved object type, then
+        // propagate the rights error from the matching branch —
+        // matching Fuchsia's semantics: invalid handle -> BAD_HANDLE
+        // (the existence gate), non-task handle -> WRONG_TYPE, task
+        // handle without WRITE -> ACCESS_DENIED. The previous if-let
+        // chain conflated "wrong type" with "right type, missing
+        // rights" (both fell through to WRONG_TYPE), and the original
+        // upfront WRITE gate returned ACCESS_DENIED for wrong-type
+        // handles before the fallback was reachable.
+        let (object, rights) = proc.get_dyn_object_and_rights(handle)?;
+        if let Ok(thread) = object.clone().downcast_arc::<Thread>() {
+            if !rights.contains(Rights::WRITE) {
+                return Err(ZxError::ACCESS_DENIED);
+            }
             if Arc::ptr_eq(&thread, self.thread) {
                 return Err(ZxError::NOT_SUPPORTED);
             }
@@ -332,7 +333,10 @@ impl Syscall<'_> {
             token.write(proc.add_handle(token_handle))?;
             return Ok(());
         }
-        if let Ok(process) = proc.get_object_with_rights::<Process>(handle, Rights::WRITE) {
+        if let Ok(process) = object.clone().downcast_arc::<Process>() {
+            if !rights.contains(Rights::WRITE) {
+                return Err(ZxError::ACCESS_DENIED);
+            }
             // Cannot suspend the calling process.
             if process.id() == proc.id() {
                 return Err(ZxError::NOT_SUPPORTED);
@@ -352,18 +356,28 @@ impl Syscall<'_> {
         info!("task.kill: handle={:?}", handle);
         let proc = self.thread.proc();
 
-        // #913 compat: propagate BAD_HANDLE for invalid handle values —
-        // the type chain's WRONG_TYPE fallback must not swallow it
-        // (Fuchsia: invalid handle -> BAD_HANDLE, wrong type ->
-        // WRONG_TYPE).
-        let (object, _) = proc.get_dyn_object_and_rights(handle)?;
-        drop(object);
-        if let Ok(job) = proc.get_object_with_rights::<Job>(handle, Rights::DESTROY) {
+        // #913 compat: dispatch on the resolved object type, then
+        // check DESTROY in the matching branch — invalid handle ->
+        // BAD_HANDLE (the existence gate), non-task handle ->
+        // WRONG_TYPE, task handle without DESTROY -> ACCESS_DENIED
+        // (Fuchsia's semantics; the if-let chain conflated the last
+        // two, returning WRONG_TYPE for right-typed handles lacking
+        // DESTROY).
+        let (object, rights) = proc.get_dyn_object_and_rights(handle)?;
+        if let Ok(job) = object.clone().downcast_arc::<Job>() {
+            if !rights.contains(Rights::DESTROY) {
+                return Err(ZxError::ACCESS_DENIED);
+            }
             job.kill();
-        } else if let Ok(process) = proc.get_object_with_rights::<Process>(handle, Rights::DESTROY)
-        {
+        } else if let Ok(process) = object.clone().downcast_arc::<Process>() {
+            if !rights.contains(Rights::DESTROY) {
+                return Err(ZxError::ACCESS_DENIED);
+            }
             process.kill();
-        } else if let Ok(thread) = proc.get_object_with_rights::<Thread>(handle, Rights::DESTROY) {
+        } else if let Ok(thread) = object.clone().downcast_arc::<Thread>() {
+            if !rights.contains(Rights::DESTROY) {
+                return Err(ZxError::ACCESS_DENIED);
+            }
             thread.kill();
         } else {
             return Err(ZxError::WRONG_TYPE);
