@@ -55,6 +55,7 @@ name = "trapframe"
 path = "src/lib.rs"
 
 [dependencies]
+zerocopy = { version = "0.8", default-features = false, features = ["derive"] }
 
 [target.'cfg(target_arch = "x86_64")'.dependencies.raw-cpuid]
 version = "11.0"

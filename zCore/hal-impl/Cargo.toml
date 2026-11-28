@@ -53,6 +53,7 @@ uefi-boot = []
 skip_package = true
 
 [dependencies]
+zerocopy = { version = "0.8", default-features = false, features = ["derive"] }
 hal = { path = "../hal" }
 log = "0.4"
 spin = "0.9"

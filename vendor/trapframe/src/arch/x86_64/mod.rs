@@ -55,7 +55,17 @@ pub struct UserContext {
 }
 
 /// General registers
-#[derive(Debug, Default, Clone, Copy, Eq, PartialEq)]
+#[derive(
+    Debug,
+    Default,
+    Clone,
+    Copy,
+    Eq,
+    PartialEq,
+    zerocopy::FromBytes,
+    zerocopy::IntoBytes,
+    zerocopy::Immutable,
+)]
 #[repr(C)]
 pub struct GeneralRegs {
     pub rax: usize,

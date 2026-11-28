@@ -307,26 +307,33 @@ impl ContextAccessState for UserContext {
 }
 
 trait BufExt {
-    fn read_struct<T>(&self) -> ZxResult<T>;
-    fn write_struct<T: Copy>(&mut self, value: &T) -> ZxResult<usize>;
+    fn read_struct<T: zerocopy::FromBytes>(&self) -> ZxResult<T>;
+    fn write_struct<T: zerocopy::IntoBytes + zerocopy::Immutable>(
+        &mut self,
+        value: &T,
+    ) -> ZxResult<usize>;
 }
 
 #[allow(unsafe_code)]
 impl BufExt for [u8] {
-    fn read_struct<T>(&self) -> ZxResult<T> {
-        if self.len() < core::mem::size_of::<T>() {
-            return Err(ZxError::BUFFER_TOO_SMALL);
-        }
-        Ok(unsafe { (self.as_ptr() as *const T).read() })
+    // #536: zerocopy replaces the raw pointer casts. This also fixes
+    // a latent soundness gap: the old reads validated SIZE but not
+    // ALIGNMENT (VectorRegs is align(64); reading it from an
+    // arbitrary byte buffer was a potential misaligned access).
+    // FromBytes reads are alignment-safe by construction.
+    fn read_struct<T: zerocopy::FromBytes>(&self) -> ZxResult<T> {
+        T::read_from_bytes(self).map_err(|_| ZxError::BUFFER_TOO_SMALL)
     }
 
-    fn write_struct<T: Copy>(&mut self, value: &T) -> ZxResult<usize> {
-        if self.len() < core::mem::size_of::<T>() {
+    fn write_struct<T: zerocopy::IntoBytes + zerocopy::Immutable>(
+        &mut self,
+        value: &T,
+    ) -> ZxResult<usize> {
+        let bytes = value.as_bytes();
+        if self.len() < bytes.len() {
             return Err(ZxError::BUFFER_TOO_SMALL);
         }
-        unsafe {
-            *(self.as_mut_ptr() as *mut T) = *value;
-        }
-        Ok(core::mem::size_of::<T>())
+        self[..bytes.len()].copy_from_slice(bytes);
+        Ok(bytes.len())
     }
 }

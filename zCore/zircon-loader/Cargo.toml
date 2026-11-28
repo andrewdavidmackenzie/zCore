@@ -5,6 +5,7 @@ edition = "2021"
 description = "Zircon user program loader and runner."
 
 [dependencies]
+zerocopy = { version = "0.8", default-features = false, features = ["derive"] }
 hal = { path = "../hal" }
 log = "0.4"
 cfg-if = "1.0"

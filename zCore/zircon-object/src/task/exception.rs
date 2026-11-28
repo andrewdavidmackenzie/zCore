@@ -1,5 +1,5 @@
 use alloc::{sync::Arc, vec::Vec};
-use core::mem::size_of;
+use zerocopy::IntoBytes;
 
 use futures::channel::oneshot;
 use hal::TrapReason;
@@ -97,7 +97,7 @@ impl Exceptionate {
 }
 
 #[repr(C)]
-#[derive(Debug)]
+#[derive(Debug, zerocopy::IntoBytes, zerocopy::Immutable)]
 struct ExceptionInfo {
     pid: KoID,
     tid: KoID,
@@ -106,10 +106,9 @@ struct ExceptionInfo {
 }
 
 impl ExceptionInfo {
-    #[allow(unsafe_code)]
     fn pack(&self) -> Vec<u8> {
-        let buf: [u8; size_of::<ExceptionInfo>()] = unsafe { core::mem::transmute_copy(self) };
-        Vec::from(buf)
+        // #536: zerocopy replaces the transmute_copy.
+        Vec::from(self.as_bytes())
     }
 }
 
@@ -250,7 +249,7 @@ impl ExceptionReport {
 /// Type of exception
 #[allow(missing_docs)]
 #[repr(u32)]
-#[derive(Copy, Clone, Debug, Eq, PartialEq)]
+#[derive(Copy, Clone, Debug, Eq, PartialEq, zerocopy::IntoBytes, zerocopy::Immutable)]
 pub enum ExceptionType {
     General = 0x008,
     FatalPageFault = 0x108,
