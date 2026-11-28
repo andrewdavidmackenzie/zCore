@@ -10,6 +10,17 @@ pub struct PhysFrame {
 }
 
 impl PhysFrame {
+    /// A non-allocated sentinel frame (paddr 0). Used purely as a
+    /// move-out placeholder when transferring ownership out of a
+    /// Dropping wrapper (#536 — replaces a transmute_copy); dropping
+    /// it is a no-op because `allocated` is false.
+    pub fn empty() -> Self {
+        Self {
+            paddr: PhysAddr::new(0),
+            allocated: false,
+        }
+    }
+
     /// Allocate one physical frame.
     pub fn new() -> Option<Self> {
         KHANDLER.frame_alloc().map(|paddr| Self {

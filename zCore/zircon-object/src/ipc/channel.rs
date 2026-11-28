@@ -8,6 +8,7 @@ use {
     futures::channel::oneshot::{self, Sender},
     hashbrown::HashMap,
     lock::KernelMutex,
+    spin::RwLock,
 };
 
 /// Bidirectional interprocess communication
@@ -29,11 +30,7 @@ use {
 pub struct Channel {
     base: KObjectBase,
     _counter: CountHelper,
-    peer: Weak<Channel>,
-    /// Cached peer KOID, set at creation time. Unlike `peer.upgrade()`,
-    /// this survives peer closure, matching Fuchsia's behavior where
-    /// `related_koid` returns the original peer's KOID even after it's closed.
-    peer_koid: KoID,
+    peer: RwLock<(Weak<Channel>, KoID)>,
     recv_queue: KernelMutex<VecDeque<T>>,
     call_reply: KernelMutex<HashMap<TxID, Sender<ZxResult<T>>>>,
     next_txid: AtomicU32,
@@ -44,24 +41,22 @@ type TxID = u32;
 
 impl_kobject!(Channel
     fn peer(&self) -> ZxResult<Arc<dyn KernelObject>> {
-        let peer = self.peer.upgrade().ok_or(ZxError::PEER_CLOSED)?;
+        let peer = self.peer.read().0.upgrade().ok_or(ZxError::PEER_CLOSED)?;
         Ok(peer)
     }
     fn related_koid(&self) -> KoID {
-        self.peer_koid
+        self.peer.read().1
     }
 );
 define_count_helper!(Channel);
 
 impl Channel {
     /// Create a channel and return a pair of its endpoints
-    #[allow(unsafe_code)]
     pub fn create() -> (Arc<Self>, Arc<Self>) {
         let channel0 = Arc::new(Channel {
             base: KObjectBase::with_signal(Signal::WRITABLE),
             _counter: CountHelper::new(),
-            peer: Weak::default(),
-            peer_koid: 0, // set below after both are created
+            peer: RwLock::new((Weak::default(), 0)),
             recv_queue: Default::default(),
             call_reply: Default::default(),
             next_txid: AtomicU32::new(0x8000_0000),
@@ -69,19 +64,16 @@ impl Channel {
         let channel1 = Arc::new(Channel {
             base: KObjectBase::with_signal(Signal::WRITABLE),
             _counter: CountHelper::new(),
-            peer: Arc::downgrade(&channel0),
-            peer_koid: channel0.id(),
+            peer: RwLock::new((Weak::default(), 0)),
             recv_queue: Default::default(),
             call_reply: Default::default(),
             next_txid: AtomicU32::new(0x8000_0000),
         });
-        // SAFETY: channel0 was just created with strong_count=1.
-        // The only other reference is a Weak held by channel1.
-        // We need to set the peer and peer_koid before returning,
-        // and Arc::get_mut fails because the weak count is non-zero.
-        let c0_mut = unsafe { &mut *(Arc::as_ptr(&channel0) as *mut Channel) };
-        c0_mut.peer = Arc::downgrade(&channel1);
-        c0_mut.peer_koid = channel1.id();
+        // #536: both ends exist before either escapes — setting the
+        // peers through the interior-mutable pair is safe, replacing
+        // the previous Arc::as_ptr mutable-aliasing cast.
+        *channel0.peer.write() = (Arc::downgrade(&channel1), channel1.id());
+        *channel1.peer.write() = (Arc::downgrade(&channel0), channel0.id());
         (channel0, channel1)
     }
 
@@ -118,7 +110,7 @@ impl Channel {
     /// Check whether the peer's queue has room for another message.
     /// Returns `SHOULD_WAIT` if full, `PEER_CLOSED` if peer is gone.
     pub fn check_write_capacity(&self) -> ZxResult {
-        let peer = self.peer.upgrade().ok_or(ZxError::PEER_CLOSED)?;
+        let peer = self.peer.read().0.upgrade().ok_or(ZxError::PEER_CLOSED)?;
         let queue = peer.recv_queue.lock();
         if queue.len() >= Self::MAX_PENDING_MSG_COUNT {
             return Err(ZxError::SHOULD_WAIT);
@@ -135,7 +127,7 @@ impl Channel {
         if msg.handles.len() > Self::MAX_MSG_HANDLES {
             return Err(ZxError::OUT_OF_RANGE);
         }
-        let peer = self.peer.upgrade().ok_or(ZxError::PEER_CLOSED)?;
+        let peer = self.peer.read().0.upgrade().ok_or(ZxError::PEER_CLOSED)?;
         // check first 4 bytes: whether it is a call reply?
         let txid = msg.get_txid();
         if txid != 0 {
@@ -157,7 +149,7 @@ impl Channel {
     /// `msg.data` must have at lease a length of 4 bytes.
     pub async fn call(self: &Arc<Self>, mut msg: T) -> ZxResult<T> {
         assert!(msg.data.len() >= 4);
-        let peer = self.peer.upgrade().ok_or(ZxError::PEER_CLOSED)?;
+        let peer = self.peer.read().0.upgrade().ok_or(ZxError::PEER_CLOSED)?;
         let txid = self.new_txid();
         msg.set_txid(txid);
         // Register the reply handler BEFORE pushing the message.
@@ -245,7 +237,7 @@ impl Channel {
 
     /// Is peer channel closed?
     fn peer_closed(&self) -> bool {
-        self.peer.strong_count() == 0
+        self.peer.read().0.strong_count() == 0
     }
 }
 
@@ -280,7 +272,7 @@ impl Drop for CallReplyGuard {
 
 impl Drop for Channel {
     fn drop(&mut self) {
-        if let Some(peer) = self.peer.upgrade() {
+        if let Some(peer) = self.peer.read().0.upgrade() {
             peer.base
                 .signal_change(Signal::WRITABLE, Signal::PEER_CLOSED);
             // INV-CHANNEL-3: closing an endpoint marks the peer

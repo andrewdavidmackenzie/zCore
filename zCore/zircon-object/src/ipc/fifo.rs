@@ -3,6 +3,7 @@ use {
     alloc::collections::VecDeque,
     alloc::sync::{Arc, Weak},
     lock::KernelMutex,
+    spin::RwLock,
 };
 
 /// First-In First-Out inter-process queue.
@@ -17,9 +18,12 @@ use {
 /// [`channels`]: ../channel/struct.Channel.html
 pub struct Fifo {
     base: KObjectBase,
-    peer: Weak<Fifo>,
-    /// Cached peer KOID, set at creation time. Survives peer closure.
-    peer_koid: KoID,
+    /// The peer endpoint and its cached KOID, set once at creation
+    /// (both ends exist before either escapes, so the write happens
+    /// under exclusive construction access; the RwLock makes the
+    /// late initialization SAFE — no Arc::as_ptr cast needed). The
+    /// KOID survives peer closure.
+    peer: RwLock<(Weak<Fifo>, KoID)>,
     elem_count: usize,
     elem_size: usize,
     recv_queue: KernelMutex<VecDeque<u8>>,
@@ -27,39 +31,36 @@ pub struct Fifo {
 
 impl_kobject!(Fifo
     fn peer(&self) -> ZxResult<Arc<dyn KernelObject>> {
-        let peer = self.peer.upgrade().ok_or(ZxError::PEER_CLOSED)?;
+        let peer = self.peer.read().0.upgrade().ok_or(ZxError::PEER_CLOSED)?;
         Ok(peer)
     }
     fn related_koid(&self) -> KoID {
-        self.peer_koid
+        self.peer.read().1
     }
 );
 
 impl Fifo {
     /// Create a FIFO.
-    #[allow(unsafe_code)]
     pub fn create(elem_count: usize, elem_size: usize) -> (Arc<Self>, Arc<Self>) {
         let end0 = Arc::new(Fifo {
             base: KObjectBase::with_signal(Signal::WRITABLE),
-            peer: Weak::default(),
-            peer_koid: 0,
+            peer: RwLock::new((Weak::default(), 0)),
             elem_count,
             elem_size,
             recv_queue: KernelMutex::new(VecDeque::with_capacity(elem_count * elem_size)),
         });
         let end1 = Arc::new(Fifo {
             base: KObjectBase::with_signal(Signal::WRITABLE),
-            peer: Arc::downgrade(&end0),
-            peer_koid: end0.id(),
+            peer: RwLock::new((Weak::default(), 0)),
             elem_count,
             elem_size,
             recv_queue: KernelMutex::new(VecDeque::with_capacity(elem_count * elem_size)),
         });
-        // SAFETY: end0 was just created with strong_count=1.
-        // We need to set the peer and peer_koid before returning.
-        let e0_mut = unsafe { &mut *(Arc::as_ptr(&end0) as *mut Fifo) };
-        e0_mut.peer = Arc::downgrade(&end1);
-        e0_mut.peer_koid = end1.id();
+        // #536: both ends exist before either escapes — setting the
+        // peers through the interior-mutable pair is safe, replacing
+        // the previous Arc::as_ptr mutable-aliasing cast.
+        *end0.peer.write() = (Arc::downgrade(&end1), end1.id());
+        *end1.peer.write() = (Arc::downgrade(&end0), end0.id());
         (end0, end1)
     }
 
@@ -81,7 +82,7 @@ impl Fifo {
         let count_size = count * elem_size;
         assert_eq!(data.len(), count_size);
 
-        let peer = self.peer.upgrade().ok_or(ZxError::PEER_CLOSED)?;
+        let peer = self.peer.read().0.upgrade().ok_or(ZxError::PEER_CLOSED)?;
         let mut recv_queue = peer.recv_queue.lock();
         let rest_capacity = self.capacity() - recv_queue.len();
         if rest_capacity == 0 {
@@ -118,7 +119,7 @@ impl Fifo {
         let count_size = count * elem_size;
         assert_eq!(data.len(), count_size);
 
-        let peer = self.peer.upgrade();
+        let peer = self.peer.read().0.upgrade();
         let mut recv_queue = self.recv_queue.lock();
         if recv_queue.is_empty() {
             if peer.is_none() {
@@ -156,7 +157,7 @@ impl Fifo {
         }
         // If the queue is now full, clear WRITABLE on peer.
         if recv_queue.len() == self.capacity() {
-            if let Some(peer) = self.peer.upgrade() {
+            if let Some(peer) = self.peer.read().0.upgrade() {
                 peer.base.signal_clear(Signal::WRITABLE);
             }
         }
@@ -170,7 +171,7 @@ impl Fifo {
 
 impl Drop for Fifo {
     fn drop(&mut self) {
-        if let Some(peer) = self.peer.upgrade() {
+        if let Some(peer) = self.peer.read().0.upgrade() {
             peer.base
                 .signal_change(Signal::WRITABLE, Signal::PEER_CLOSED);
         }
