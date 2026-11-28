@@ -20,7 +20,7 @@ pub struct SpinMutexGuard<'a, T: ?Sized + 'a> {
     lock: &'a AtomicBool,
     data: &'a mut T,
     /// Whether interrupts were enabled before this lock was acquired.
-    irq_was_enabled: bool,
+    irq_was_enabled: crate::interrupt::IrqState,
 }
 
 unsafe impl<T: ?Sized + Send> Sync for SpinMutex<T> {}
