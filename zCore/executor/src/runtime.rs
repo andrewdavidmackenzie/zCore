@@ -60,6 +60,25 @@ impl ExecutorRuntime {
         self.weak_executors.push(Some(weak_executor));
     }
 
+    /// #909: retire an executor abandoned by a kernel-trap fatal path
+    /// (`abandon_current_poll`). Marks it KILLED and parks it in the
+    /// weak list solely so the upcoming `retain` drops it (freeing
+    /// the 512 KiB stack) — it is never resumed. Contrast with
+    /// [`Self::downgrade_strong_executor`], which keeps a preempted
+    /// executor runnable so it can finish and release its locks.
+    fn retire_abandoned_executor(&mut self) {
+        let mut old = self.strong_executor.clone();
+        // SAFETY: same discipline as downgrade_strong_executor —
+        // run_until_idle runs with interrupts disabled on this CPU
+        // and current_executor is None, so no other reference to this
+        // Arc is reachable while the uniqueness assumption is used.
+        unsafe {
+            Arc::get_mut_unchecked(&mut old).mark_killed();
+        }
+        self.add_weak_executor(old);
+        self.strong_executor = Arc::new(Executor::new(self.task_collection.clone()));
+    }
+
     fn downgrade_strong_executor(&mut self) {
         let mut old = self.strong_executor.clone();
         // SAFETY: downgrade_strong_executor is called from
@@ -305,10 +324,21 @@ pub fn run_until_idle() -> bool {
         // a fresh strong executor. Fall through to run all weak
         // executors so the preempted one can finish and release locks.
         if runtime.strong_executor.is_running_future() {
-            crate::cpu_stats(crate::arch::cpu_id() as usize)
-                .preempts
-                .fetch_add(1, core::sync::atomic::Ordering::Relaxed);
-            runtime.downgrade_strong_executor();
+            if runtime.strong_executor.is_abandoned() {
+                // #909: the poll was abandoned by a kernel-trap fatal
+                // path (abandon_current_poll) — its saved context
+                // points into the faulted poll's frames and must
+                // never be resumed. Retire the executor; the
+                // weak-list retain below drops it and frees the
+                // stack. The orphaned task's staged death is
+                // completed by the kernel-trap reaper.
+                runtime.retire_abandoned_executor();
+            } else {
+                crate::cpu_stats(crate::arch::cpu_id() as usize)
+                    .preempts
+                    .fetch_add(1, core::sync::atomic::Ordering::Relaxed);
+                runtime.downgrade_strong_executor();
+            }
         }
         // Run all pending weak executors. This is critical for
         // preemption correctness: a demoted executor may hold a
@@ -606,6 +636,14 @@ pub fn abandon_current_poll() -> bool {
         if !running {
             return false; // not mid-poll — nothing to abandon
         }
+        // #909: mark the executor so run_until_idle RETIRES it
+        // instead of downgrading it to a weak executor — the weak
+        // loop would resume it at a context pointing into the
+        // faulted poll's consumed stack (re-fault or corrupted
+        // state). Retiring parks it as KILLED; the weak-list retain
+        // drops it and frees the stack. The orphaned task's staged
+        // death is completed by the kernel-trap reaper.
+        runtime.current_executor.as_ref().unwrap().mark_abandoned();
         let runtime_cx = runtime.get_context();
         drop(runtime);
         switch_no_save(runtime_cx as _);

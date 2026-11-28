@@ -28,6 +28,12 @@ pub struct Executor {
     context_data: ContextData,
     task_id: usize,
     state: ExecutorState,
+    /// #909: set by `abandon_current_poll` before the no-save switch
+    /// to the runtime context. The faulted poll's frames must never
+    /// be resumed: `run_until_idle` retires the executor instead of
+    /// downgrading it to a weak executor (which the weak loop would
+    /// resume at a context pointing into the consumed stack).
+    abandoned: core::sync::atomic::AtomicBool,
 }
 
 /// Executor coroutine stack size (128 KiB).
@@ -56,6 +62,7 @@ impl Executor {
             context_data: ContextData::default(),
             task_id: 0,
             state: ExecutorState::UNUSED,
+            abandoned: core::sync::atomic::AtomicBool::new(false),
         }));
 
         pin_executor.init_stack_and_context();
@@ -253,8 +260,27 @@ impl Executor {
         self.state == ExecutorState::KILLED
     }
 
+    /// #909: mark this executor as abandoned by a kernel-trap fatal
+    /// path (`abandon_current_poll`). `run_until_idle` retires it
+    /// (never resumes it) instead of downgrading it to weak.
+    pub fn mark_abandoned(&self) {
+        self.abandoned
+            .store(true, core::sync::atomic::Ordering::Release);
+    }
+
+    /// #909: whether this executor was abandoned mid-poll.
+    pub fn is_abandoned(&self) -> bool {
+        self.abandoned.load(core::sync::atomic::Ordering::Acquire)
+    }
+
     pub fn mark_weak(&mut self) {
         self.state = ExecutorState::WEAK;
+    }
+
+    /// #909: mark this executor KILLED — the weak-list retain drops
+    /// it (freeing its stack) and the resume loop skips it.
+    pub fn mark_killed(&mut self) {
+        self.state = ExecutorState::KILLED;
     }
 
     pub fn id(&self) -> usize {
