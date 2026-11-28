@@ -395,6 +395,15 @@ pub struct VmObjectInner {
     /// When wait_for_page registers a waiter for a failed page, it
     /// returns the error immediately instead of blocking.
     pager_failed_pages: alloc::collections::BTreeMap<usize, ZxError>,
+    /// Set when the pager is detached from this VMO
+    /// (`zx_pager_detach_vmo`, or the Pager object being dropped).
+    /// After detach no page will ever be supplied or dirtied again:
+    /// waiters that arrive after `fail_pager_requests` drained the
+    /// existing ones must fail with BAD_STATE immediately instead of
+    /// parking forever (#862: the drain only wakes waiters that are
+    /// already registered — a waiter registering between the drain and
+    /// its own park has no wake source left).
+    pager_detached: bool,
     /// Outstanding pager requests. Each entry represents a range sent
     /// to the pager port. New requests whose range falls within an
     /// existing outstanding request are absorbed (no new port packet
@@ -1507,6 +1516,13 @@ impl VmObject {
         let mut inner = self.inner.lock();
         inner.pager_port = None;
         inner.pager_key = 0;
+        // Record the detach so waiters that register after
+        // `fail_pager_requests` drained the existing ones fail with
+        // BAD_STATE instead of parking forever (#862). Set in the same
+        // critical section as clearing pager_port, so there is no
+        // window where a waiter can observe both "port cleared" and
+        // "not detached".
+        inner.pager_detached = true;
         // Keep pager_backed flag set so unsupplied pages return
         // BAD_STATE instead of silently allocating zero frames.
         // The VMO was pager-backed; after detach it's in a
@@ -1729,13 +1745,25 @@ impl VmObject {
         let rx = {
             let mut inner = self.inner.lock();
             let page_idx = offset / PAGE_SIZE;
-            // Already dirty — return immediately.
+            // Already dirty — return immediately. (Dirty pages survive
+            // detach, so this check comes before the detached check.)
             if page_idx < inner.dirty_pages.len() && inner.dirty_pages[page_idx] == PAGE_DIRTY {
                 return Ok(());
             }
             // If the page was failed, return the error.
             if let Some(&err) = inner.pager_failed_pages.get(&page_idx) {
                 return Err(err);
+            }
+            // Detached pager: no page will ever be dirtied again. The
+            // detach path (`fail_pager_requests`) only drains waiters
+            // that registered before it ran — a waiter arriving after
+            // the drain has no wake source and would park forever
+            // (#862, PagerWriteback.DetachWithPendingDirtyRequest:
+            // the faulting thread stalls between computing
+            // is_dirty_wait and registering here while the pager is
+            // detached underneath it).
+            if inner.pager_detached {
+                return Err(ZxError::BAD_STATE);
             }
             let (tx, rx) = futures::channel::oneshot::channel();
             inner

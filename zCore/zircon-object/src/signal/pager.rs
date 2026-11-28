@@ -435,8 +435,12 @@ impl Drop for Pager {
         let inner = self.inner.lock();
         for pv in &inner.vmos {
             if let Some(vmo) = pv.vmo.upgrade() {
-                vmo.fail_pager_requests(ZxError::BAD_STATE);
+                // Same order as detach_vmo: clear the pager association
+                // FIRST (sets pager_detached so waiters arriving after
+                // the drain fail with BAD_STATE instead of parking
+                // forever), THEN drain the already-registered waiters.
                 vmo.clear_pager();
+                vmo.fail_pager_requests(ZxError::BAD_STATE);
             }
         }
     }
