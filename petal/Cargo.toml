@@ -41,6 +41,7 @@ path = "src/bin/exception_test.rs"
 skip_package = true
 
 [dependencies]
+zerocopy = { version = "0.8", default-features = false, features = ["derive"] }
 zx = { path = "../zCore/zx" }
 zircon-abi = { path = "../zCore/zircon-abi", default-features = false }
 embedded-io = "0.6"

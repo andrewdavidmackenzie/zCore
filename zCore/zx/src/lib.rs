@@ -25,6 +25,8 @@
 #![no_std]
 #![deny(warnings)]
 
+extern crate alloc;
+
 /// Raw syscall bindings re-exported from `zircon-abi`.
 pub mod sys {
     pub use zircon_abi::consts::*;

@@ -54,7 +54,7 @@ fn assert_status(got: ZxStatus, expected: ZxStatus, name: &[u8], msg: &[u8]) {
 fn eventpair_create() -> (HandleValue, HandleValue) {
     let mut h0: HandleValue = 0;
     let mut h1: HandleValue = 0;
-    let s = unsafe { zx_eventpair_create(0, &mut h0, &mut h1) };
+    let s = zx_eventpair_create(0, &mut h0, &mut h1);
     if s != ZX_OK {
         fail(b"eventpair_create", b"failed");
     }
@@ -64,7 +64,7 @@ fn eventpair_create() -> (HandleValue, HandleValue) {
 fn get_pending_signals(h: HandleValue) -> u32 {
     let mut pending: u32 = 0;
     // Wait with 0 timeout to query current signals
-    let _ = unsafe { zx_object_wait_one(h, 0xFFFF_FFFF, 0, &mut pending) };
+    let _ = zx_object_wait_one(h, 0xFFFF_FFFF, 0, Some(&mut pending));
     pending
 }
 
@@ -75,8 +75,8 @@ fn handles_not_invalid() {
     if h0 == 0 || h1 == 0 {
         fail(name, b"handles are 0");
     }
-    unsafe { zx_handle_close(h0) };
-    unsafe { zx_handle_close(h1) };
+    zx_handle_close(h0);
+    zx_handle_close(h1);
     pass(name);
 }
 
@@ -90,16 +90,13 @@ fn handle_rights_are_correct() {
     let mut actual: usize = 0;
     let mut avail: usize = 0;
     assert_ok(
-        unsafe {
-            zx_object_get_info(
-                h0,
-                ZX_INFO_HANDLE_BASIC,
-                buf.as_mut_ptr(),
-                32,
-                &mut actual,
-                &mut avail,
-            )
-        },
+        zx_object_get_info(
+            h0,
+            ZX_INFO_HANDLE_BASIC,
+            &mut buf[..32],
+            &mut actual,
+            &mut avail,
+        ),
         name,
         b"get_info h0",
     );
@@ -110,8 +107,8 @@ fn handle_rights_are_correct() {
         fail(name, b"wrong obj_type");
     }
 
-    unsafe { zx_handle_close(h0) };
-    unsafe { zx_handle_close(h1) };
+    zx_handle_close(h0);
+    zx_handle_close(h1);
     pass(name);
 }
 
@@ -126,30 +123,24 @@ fn koids_are_correct() {
     let mut avail: usize = 0;
 
     assert_ok(
-        unsafe {
-            zx_object_get_info(
-                h0,
-                ZX_INFO_HANDLE_BASIC,
-                buf0.as_mut_ptr(),
-                32,
-                &mut actual,
-                &mut avail,
-            )
-        },
+        zx_object_get_info(
+            h0,
+            ZX_INFO_HANDLE_BASIC,
+            &mut buf0[..32],
+            &mut actual,
+            &mut avail,
+        ),
         name,
         b"get_info h0",
     );
     assert_ok(
-        unsafe {
-            zx_object_get_info(
-                h1,
-                ZX_INFO_HANDLE_BASIC,
-                buf1.as_mut_ptr(),
-                32,
-                &mut actual,
-                &mut avail,
-            )
-        },
+        zx_object_get_info(
+            h1,
+            ZX_INFO_HANDLE_BASIC,
+            &mut buf1[..32],
+            &mut actual,
+            &mut avail,
+        ),
         name,
         b"get_info h1",
     );
@@ -169,8 +160,8 @@ fn koids_are_correct() {
         fail(name, b"h1.related != h0.koid");
     }
 
-    unsafe { zx_handle_close(h0) };
-    unsafe { zx_handle_close(h1) };
+    zx_handle_close(h0);
+    zx_handle_close(h1);
     pass(name);
 }
 
@@ -179,7 +170,7 @@ fn check_no_flags_supported() {
     let name = b"check_no_flags_supported";
     let mut h0: HandleValue = 0;
     let mut h1: HandleValue = 0;
-    let s = unsafe { zx_eventpair_create(1, &mut h0, &mut h1) };
+    let s = zx_eventpair_create(1, &mut h0, &mut h1);
     if s != ZX_ERR_NOT_SUPPORTED && s != ZX_ERR_INVALID_ARGS {
         fail(name, b"expected NOT_SUPPORTED or INVALID_ARGS");
     }
@@ -193,7 +184,7 @@ fn signal_event_pair_and_clear_verify_signals() {
 
     // Set USER_SIGNAL_0 on h0
     assert_ok(
-        unsafe { zx_object_signal(h0, 0, ZX_USER_SIGNAL_0) },
+        zx_object_signal(h0, 0, ZX_USER_SIGNAL_0),
         name,
         b"set signal",
     );
@@ -210,7 +201,7 @@ fn signal_event_pair_and_clear_verify_signals() {
 
     // Clear
     assert_ok(
-        unsafe { zx_object_signal(h0, ZX_USER_SIGNAL_0, 0) },
+        zx_object_signal(h0, ZX_USER_SIGNAL_0, 0),
         name,
         b"clear signal",
     );
@@ -219,8 +210,8 @@ fn signal_event_pair_and_clear_verify_signals() {
         fail(name, b"signal not cleared");
     }
 
-    unsafe { zx_handle_close(h0) };
-    unsafe { zx_handle_close(h1) };
+    zx_handle_close(h0);
+    zx_handle_close(h1);
     pass(name);
 }
 
@@ -231,7 +222,7 @@ fn signal_peer_and_verify_received() {
 
     // h0 signals peer (h1) with USER_SIGNAL_0
     assert_ok(
-        unsafe { zx_object_signal_peer(h0, 0, ZX_USER_SIGNAL_0) },
+        zx_object_signal_peer(h0, 0, ZX_USER_SIGNAL_0),
         name,
         b"signal peer",
     );
@@ -245,8 +236,8 @@ fn signal_peer_and_verify_received() {
         fail(name, b"signal should not be on self");
     }
 
-    unsafe { zx_handle_close(h0) };
-    unsafe { zx_handle_close(h1) };
+    zx_handle_close(h0);
+    zx_handle_close(h1);
     pass(name);
 }
 
@@ -257,13 +248,13 @@ fn signal_peer_then_close() {
 
     // Signal peer with USER_SIGNAL_3 | USER_SIGNAL_4
     assert_ok(
-        unsafe { zx_object_signal_peer(h0, 0, ZX_USER_SIGNAL_3 | ZX_USER_SIGNAL_4) },
+        zx_object_signal_peer(h0, 0, ZX_USER_SIGNAL_3 | ZX_USER_SIGNAL_4),
         name,
         b"signal peer",
     );
 
     // Close h0
-    unsafe { zx_handle_close(h0) };
+    zx_handle_close(h0);
 
     // h1 should see PEER_CLOSED + signals
     let p = get_pending_signals(h1);
@@ -277,7 +268,7 @@ fn signal_peer_then_close() {
         fail(name, b"missing USER_SIGNAL_4");
     }
 
-    unsafe { zx_handle_close(h1) };
+    zx_handle_close(h1);
     pass(name);
 }
 
@@ -285,16 +276,16 @@ fn signal_peer_then_close() {
 fn signaling_closed_peer_returns_peer_closed() {
     let name = b"signaling_closed_peer";
     let (h0, h1) = eventpair_create();
-    unsafe { zx_handle_close(h1) };
+    zx_handle_close(h1);
 
     assert_status(
-        unsafe { zx_object_signal_peer(h0, 0, ZX_USER_SIGNAL_0) },
+        zx_object_signal_peer(h0, 0, ZX_USER_SIGNAL_0),
         ZX_ERR_PEER_CLOSED,
         name,
         b"",
     );
 
-    unsafe { zx_handle_close(h0) };
+    zx_handle_close(h0);
     pass(name);
 }
 
@@ -311,21 +302,21 @@ fn signal_access_denied_missing_signal_right() {
         | ZX_RIGHT_INSPECT;
     let mut no_signal: HandleValue = 0;
     assert_ok(
-        unsafe { zx_handle_duplicate(h0, rights, &mut no_signal) },
+        zx_handle_duplicate(h0, rights, &mut no_signal),
         name,
         b"dup",
     );
 
     assert_status(
-        unsafe { zx_object_signal(no_signal, 0, ZX_USER_SIGNAL_0) },
+        zx_object_signal(no_signal, 0, ZX_USER_SIGNAL_0),
         ZX_ERR_ACCESS_DENIED,
         name,
         b"",
     );
 
-    unsafe { zx_handle_close(no_signal) };
-    unsafe { zx_handle_close(h0) };
-    unsafe { zx_handle_close(h1) };
+    zx_handle_close(no_signal);
+    zx_handle_close(h0);
+    zx_handle_close(h1);
     pass(name);
 }
 
@@ -338,22 +329,18 @@ fn signal_peer_access_denied() {
     let rights =
         ZX_RIGHT_DUPLICATE | ZX_RIGHT_TRANSFER | ZX_RIGHT_SIGNAL | ZX_RIGHT_WAIT | ZX_RIGHT_INSPECT;
     let mut no_peer: HandleValue = 0;
-    assert_ok(
-        unsafe { zx_handle_duplicate(h0, rights, &mut no_peer) },
-        name,
-        b"dup",
-    );
+    assert_ok(zx_handle_duplicate(h0, rights, &mut no_peer), name, b"dup");
 
     assert_status(
-        unsafe { zx_object_signal_peer(no_peer, 0, ZX_USER_SIGNAL_0) },
+        zx_object_signal_peer(no_peer, 0, ZX_USER_SIGNAL_0),
         ZX_ERR_ACCESS_DENIED,
         name,
         b"",
     );
 
-    unsafe { zx_handle_close(no_peer) };
-    unsafe { zx_handle_close(h0) };
-    unsafe { zx_handle_close(h1) };
+    zx_handle_close(no_peer);
+    zx_handle_close(h0);
+    zx_handle_close(h1);
     pass(name);
 }
 
@@ -369,23 +356,19 @@ fn wait_access_denied_missing_wait_right() {
         | ZX_RIGHT_SIGNAL_PEER
         | ZX_RIGHT_INSPECT;
     let mut no_wait: HandleValue = 0;
-    assert_ok(
-        unsafe { zx_handle_duplicate(h0, rights, &mut no_wait) },
-        name,
-        b"dup",
-    );
+    assert_ok(zx_handle_duplicate(h0, rights, &mut no_wait), name, b"dup");
 
     let mut observed: u32 = 0;
     assert_status(
-        unsafe { zx_object_wait_one(no_wait, ZX_USER_SIGNAL_0, 0, &mut observed) },
+        zx_object_wait_one(no_wait, ZX_USER_SIGNAL_0, 0, Some(&mut observed)),
         ZX_ERR_ACCESS_DENIED,
         name,
         b"",
     );
 
-    unsafe { zx_handle_close(no_wait) };
-    unsafe { zx_handle_close(h0) };
-    unsafe { zx_handle_close(h1) };
+    zx_handle_close(no_wait);
+    zx_handle_close(h0);
+    zx_handle_close(h1);
     pass(name);
 }
 
@@ -398,25 +381,25 @@ fn duplicate_handles_and_peer_closed() {
     let mut dup_a: HandleValue = 0;
     let mut dup_b: HandleValue = 0;
     assert_ok(
-        unsafe { zx_handle_duplicate(h0, ZX_RIGHT_SAME_RIGHTS, &mut dup_a) },
+        zx_handle_duplicate(h0, ZX_RIGHT_SAME_RIGHTS, &mut dup_a),
         name,
         b"dup a",
     );
     assert_ok(
-        unsafe { zx_handle_duplicate(h0, ZX_RIGHT_SAME_RIGHTS, &mut dup_b) },
+        zx_handle_duplicate(h0, ZX_RIGHT_SAME_RIGHTS, &mut dup_b),
         name,
         b"dup b",
     );
 
     // Close original — dups still alive, no PEER_CLOSED on h1
-    unsafe { zx_handle_close(h0) };
+    zx_handle_close(h0);
     let p = get_pending_signals(h1);
     if p & ZX_EVENTPAIR_PEER_CLOSED != 0 {
         fail(name, b"premature PEER_CLOSED");
     }
 
     // Close first dup — second still alive
-    unsafe { zx_handle_close(dup_a) };
+    zx_handle_close(dup_a);
     let p = get_pending_signals(h1);
     if p & ZX_EVENTPAIR_PEER_CLOSED != 0 {
         fail(name, b"premature PEER_CLOSED after dup_a close");
@@ -424,13 +407,13 @@ fn duplicate_handles_and_peer_closed() {
 
     // Surviving dup can still signal peer
     assert_ok(
-        unsafe { zx_object_signal_peer(dup_b, 0, ZX_USER_SIGNAL_0) },
+        zx_object_signal_peer(dup_b, 0, ZX_USER_SIGNAL_0),
         name,
         b"signal from surviving dup",
     );
 
     // Close last dup — PEER_CLOSED fires on h1
-    unsafe { zx_handle_close(dup_b) };
+    zx_handle_close(dup_b);
     let p = get_pending_signals(h1);
     if p & ZX_EVENTPAIR_PEER_CLOSED == 0 {
         fail(name, b"missing PEER_CLOSED after all closed");
@@ -439,7 +422,7 @@ fn duplicate_handles_and_peer_closed() {
         fail(name, b"signal lost after close");
     }
 
-    unsafe { zx_handle_close(h1) };
+    zx_handle_close(h1);
     pass(name);
 }
 
@@ -450,19 +433,19 @@ fn invalid_signal_bits() {
 
     // PEER_CLOSED cannot be asserted by userspace
     assert_status(
-        unsafe { zx_object_signal(h0, 0, ZX_EVENTPAIR_PEER_CLOSED) },
+        zx_object_signal(h0, 0, ZX_EVENTPAIR_PEER_CLOSED),
         ZX_ERR_INVALID_ARGS,
         name,
         b"set PEER_CLOSED",
     );
     assert_status(
-        unsafe { zx_object_signal(h0, ZX_EVENTPAIR_PEER_CLOSED, 0) },
+        zx_object_signal(h0, ZX_EVENTPAIR_PEER_CLOSED, 0),
         ZX_ERR_INVALID_ARGS,
         name,
         b"clear PEER_CLOSED",
     );
     assert_status(
-        unsafe { zx_object_signal_peer(h0, 0, ZX_EVENTPAIR_PEER_CLOSED) },
+        zx_object_signal_peer(h0, 0, ZX_EVENTPAIR_PEER_CLOSED),
         ZX_ERR_INVALID_ARGS,
         name,
         b"peer set PEER_CLOSED",
@@ -470,7 +453,7 @@ fn invalid_signal_bits() {
 
     // Non-user signal bits (bit 4) return INVALID_ARGS
     assert_status(
-        unsafe { zx_object_signal(h0, 0, 1 << 4) },
+        zx_object_signal(h0, 0, 1 << 4),
         ZX_ERR_INVALID_ARGS,
         name,
         b"non-user bit 4",
@@ -478,18 +461,18 @@ fn invalid_signal_bits() {
 
     // SIGNALED (bit 3) is allowed on eventpairs
     assert_ok(
-        unsafe { zx_object_signal(h0, 0, ZX_EVENTPAIR_SIGNALED) },
+        zx_object_signal(h0, 0, ZX_EVENTPAIR_SIGNALED),
         name,
         b"set SIGNALED",
     );
     assert_ok(
-        unsafe { zx_object_signal(h0, ZX_EVENTPAIR_SIGNALED, 0) },
+        zx_object_signal(h0, ZX_EVENTPAIR_SIGNALED, 0),
         name,
         b"clear SIGNALED",
     );
 
-    unsafe { zx_handle_close(h0) };
-    unsafe { zx_handle_close(h1) };
+    zx_handle_close(h0);
+    zx_handle_close(h1);
     pass(name);
 }
 
@@ -499,7 +482,7 @@ fn invalid_handle_and_wrong_type() {
 
     // Invalid handle
     assert_status(
-        unsafe { zx_object_signal_peer(0, 0, ZX_USER_SIGNAL_0) },
+        zx_object_signal_peer(0, 0, ZX_USER_SIGNAL_0),
         ZX_ERR_BAD_HANDLE,
         name,
         b"bad handle",
@@ -507,19 +490,15 @@ fn invalid_handle_and_wrong_type() {
 
     // Event (not eventpair) — has no SIGNAL_PEER right
     let mut event_h: HandleValue = 0;
-    assert_ok(
-        unsafe { zx_event_create(0, &mut event_h) },
-        name,
-        b"event create",
-    );
+    assert_ok(zx_event_create(0, &mut event_h), name, b"event create");
     assert_status(
-        unsafe { zx_object_signal_peer(event_h, 0, ZX_USER_SIGNAL_0) },
+        zx_object_signal_peer(event_h, 0, ZX_USER_SIGNAL_0),
         ZX_ERR_ACCESS_DENIED,
         name,
         b"event signal_peer",
     );
 
-    unsafe { zx_handle_close(event_h) };
+    zx_handle_close(event_h);
     pass(name);
 }
 

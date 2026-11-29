@@ -40,15 +40,11 @@ fn empty_name_succeeds(proc_h: HandleValue) {
     let name = b"empty_name_succeeds";
     let tname = b"\0";
     let mut h: HandleValue = 0;
-    assert_ok(
-        unsafe { zx_thread_create(proc_h, tname.as_ptr(), 0, 0, &mut h) },
-        name,
-        b"create",
-    );
+    assert_ok(zx_thread_create(proc_h, tname, 0, &mut h), name, b"create");
     if h == 0 {
         fail(name, b"handle is 0");
     }
-    unsafe { zx_handle_close(h) };
+    zx_handle_close(h);
     pass(name);
 }
 
@@ -58,7 +54,7 @@ fn long_name_succeeds(proc_h: HandleValue) {
     let long = b"this-is-a-very-long-thread-name-that-exceeds-the-limit\0";
     let mut h: HandleValue = 0;
     assert_ok(
-        unsafe { zx_thread_create(proc_h, long.as_ptr(), long.len() - 1, 0, &mut h) },
+        zx_thread_create(proc_h, &long[..long.len() - 1], 0, &mut h),
         name,
         b"create",
     );
@@ -66,7 +62,7 @@ fn long_name_succeeds(proc_h: HandleValue) {
     // Get name back
     let mut buf = [0u8; 64];
     assert_ok(
-        unsafe { zx_object_get_property(h, ZX_PROP_NAME, buf.as_mut_ptr(), 64) },
+        zx_object_get_property(h, ZX_PROP_NAME, &mut buf[..64]),
         name,
         b"get name",
     );
@@ -74,7 +70,7 @@ fn long_name_succeeds(proc_h: HandleValue) {
         fail(name, b"name prefix wrong");
     }
 
-    unsafe { zx_handle_close(h) };
+    zx_handle_close(h);
     pass(name);
 }
 
@@ -84,7 +80,7 @@ fn nonstarted_thread(proc_h: HandleValue) {
     let tname = b"unstarted\0";
     let mut h: HandleValue = 0;
     assert_ok(
-        unsafe { zx_thread_create(proc_h, tname.as_ptr(), 9, 0, &mut h) },
+        zx_thread_create(proc_h, &tname[..9], 0, &mut h),
         name,
         b"create",
     );
@@ -94,16 +90,13 @@ fn nonstarted_thread(proc_h: HandleValue) {
     let mut actual: usize = 0;
     let mut avail: usize = 0;
     assert_ok(
-        unsafe {
-            zx_object_get_info(
-                h,
-                ZX_INFO_HANDLE_BASIC,
-                buf.as_mut_ptr(),
-                32,
-                &mut actual,
-                &mut avail,
-            )
-        },
+        zx_object_get_info(
+            h,
+            ZX_INFO_HANDLE_BASIC,
+            &mut buf[..32],
+            &mut actual,
+            &mut avail,
+        ),
         name,
         b"get_info",
     );
@@ -119,7 +112,7 @@ fn nonstarted_thread(proc_h: HandleValue) {
         fail(name, b"koid is 0");
     }
 
-    unsafe { zx_handle_close(h) };
+    zx_handle_close(h);
     pass(name);
 }
 
@@ -128,7 +121,7 @@ fn create_bad_handle() {
     let name = b"create_bad_handle";
     let tname = b"test\0";
     let mut h: HandleValue = 0;
-    let s = unsafe { zx_thread_create(0xDEAD, tname.as_ptr(), 4, 0, &mut h) };
+    let s = zx_thread_create(0xDEAD, &tname[..4], 0, &mut h);
     if s != ZX_ERR_BAD_HANDLE {
         fail(name, b"expected BAD_HANDLE");
     }
@@ -139,18 +132,14 @@ fn create_bad_handle() {
 fn create_wrong_type() {
     let name = b"create_wrong_type";
     let mut event: HandleValue = 0;
-    assert_ok(
-        unsafe { zx_event_create(0, &mut event) },
-        name,
-        b"event create",
-    );
+    assert_ok(zx_event_create(0, &mut event), name, b"event create");
     let tname = b"test\0";
     let mut h: HandleValue = 0;
-    let s = unsafe { zx_thread_create(event, tname.as_ptr(), 4, 0, &mut h) };
+    let s = zx_thread_create(event, &tname[..4], 0, &mut h);
     if s != ZX_ERR_WRONG_TYPE {
         fail(name, b"expected WRONG_TYPE");
     }
-    unsafe { zx_handle_close(event) };
+    zx_handle_close(event);
     pass(name);
 }
 

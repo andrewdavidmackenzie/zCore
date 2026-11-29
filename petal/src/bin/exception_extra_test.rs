@@ -45,11 +45,11 @@ fn create_exception_channel_process(proc_h: HandleValue) {
     let name = b"exc_channel_process";
     let mut ch: HandleValue = 0;
     assert_ok(
-        unsafe { zx_task_create_exception_channel(proc_h, 0, &mut ch) },
+        zx_task_create_exception_channel(proc_h, 0, &mut ch),
         name,
         b"create",
     );
-    unsafe { zx_handle_close(ch) };
+    zx_handle_close(ch);
     pass(name);
 }
 
@@ -58,11 +58,11 @@ fn create_debug_exception_channel(proc_h: HandleValue) {
     let name = b"debug_exc_channel";
     let mut ch: HandleValue = 0;
     assert_ok(
-        unsafe { zx_task_create_exception_channel(proc_h, 1, &mut ch) },
+        zx_task_create_exception_channel(proc_h, 1, &mut ch),
         name,
         b"create debugger",
     );
-    unsafe { zx_handle_close(ch) };
+    zx_handle_close(ch);
     pass(name);
 }
 
@@ -71,11 +71,11 @@ fn create_exception_channel_job(job_h: HandleValue) {
     let name = b"exc_channel_job";
     let mut ch: HandleValue = 0;
     assert_ok(
-        unsafe { zx_task_create_exception_channel(job_h, 0, &mut ch) },
+        zx_task_create_exception_channel(job_h, 0, &mut ch),
         name,
         b"create",
     );
-    unsafe { zx_handle_close(ch) };
+    zx_handle_close(ch);
     pass(name);
 }
 
@@ -85,18 +85,18 @@ fn create_exception_channel_thread(proc_h: HandleValue) {
     let mut thread: HandleValue = 0;
     let tname = b"exc-t\0";
     assert_ok(
-        unsafe { zx_thread_create(proc_h, tname.as_ptr(), 5, 0, &mut thread) },
+        zx_thread_create(proc_h, &tname[..5], 0, &mut thread),
         name,
         b"thread create",
     );
     let mut ch: HandleValue = 0;
     assert_ok(
-        unsafe { zx_task_create_exception_channel(thread, 0, &mut ch) },
+        zx_task_create_exception_channel(thread, 0, &mut ch),
         name,
         b"create",
     );
-    unsafe { zx_handle_close(ch) };
-    unsafe { zx_handle_close(thread) };
+    zx_handle_close(ch);
+    zx_handle_close(thread);
     pass(name);
 }
 
@@ -106,18 +106,18 @@ fn debugger_on_thread_fails(proc_h: HandleValue) {
     let mut thread: HandleValue = 0;
     let tname = b"exc-t2\0";
     assert_ok(
-        unsafe { zx_thread_create(proc_h, tname.as_ptr(), 6, 0, &mut thread) },
+        zx_thread_create(proc_h, &tname[..6], 0, &mut thread),
         name,
         b"thread create",
     );
     let mut ch: HandleValue = 0;
     assert_status(
-        unsafe { zx_task_create_exception_channel(thread, 1, &mut ch) },
+        zx_task_create_exception_channel(thread, 1, &mut ch),
         ZX_ERR_INVALID_ARGS,
         name,
         b"",
     );
-    unsafe { zx_handle_close(thread) };
+    zx_handle_close(thread);
     pass(name);
 }
 
@@ -126,7 +126,7 @@ fn invalid_option_fails(proc_h: HandleValue) {
     let name = b"invalid_option_fails";
     let mut ch: HandleValue = 0;
     assert_status(
-        unsafe { zx_task_create_exception_channel(proc_h, 99, &mut ch) },
+        zx_task_create_exception_channel(proc_h, 99, &mut ch),
         ZX_ERR_INVALID_ARGS,
         name,
         b"",
@@ -139,7 +139,7 @@ fn bad_handle_fails() {
     let name = b"bad_handle_fails";
     let mut ch: HandleValue = 0;
     assert_status(
-        unsafe { zx_task_create_exception_channel(0xDEAD, 0, &mut ch) },
+        zx_task_create_exception_channel(0xDEAD, 0, &mut ch),
         ZX_ERR_BAD_HANDLE,
         name,
         b"",
@@ -151,17 +151,13 @@ fn bad_handle_fails() {
 fn wrong_type_fails() {
     let name = b"wrong_type_fails";
     let mut event: HandleValue = 0;
-    assert_ok(
-        unsafe { zx_event_create(0, &mut event) },
-        name,
-        b"event create",
-    );
+    assert_ok(zx_event_create(0, &mut event), name, b"event create");
     let mut ch: HandleValue = 0;
-    let s = unsafe { zx_task_create_exception_channel(event, 0, &mut ch) };
+    let s = zx_task_create_exception_channel(event, 0, &mut ch);
     if s == ZX_OK {
         fail(name, b"event should fail");
     }
-    unsafe { zx_handle_close(event) };
+    zx_handle_close(event);
     pass(name);
 }
 
@@ -171,17 +167,17 @@ fn double_bind_fails(proc_h: HandleValue) {
     let mut ch1: HandleValue = 0;
     let mut ch2: HandleValue = 0;
     assert_ok(
-        unsafe { zx_task_create_exception_channel(proc_h, 0, &mut ch1) },
+        zx_task_create_exception_channel(proc_h, 0, &mut ch1),
         name,
         b"first bind",
     );
     assert_status(
-        unsafe { zx_task_create_exception_channel(proc_h, 0, &mut ch2) },
+        zx_task_create_exception_channel(proc_h, 0, &mut ch2),
         ZX_ERR_ALREADY_BOUND,
         name,
         b"second bind",
     );
-    unsafe { zx_handle_close(ch1) };
+    zx_handle_close(ch1);
     pass(name);
 }
 

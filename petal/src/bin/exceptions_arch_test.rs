@@ -39,14 +39,14 @@ fn data_abort(proc_h: HandleValue) {
     let name = b"data_abort";
     let mut ch: HandleValue = 0;
     assert_ok(
-        unsafe { zx_task_create_exception_channel(proc_h, 0, &mut ch) },
+        zx_task_create_exception_channel(proc_h, 0, &mut ch),
         name,
         b"create",
     );
     if ch == 0 {
         fail(name, b"channel is 0");
     }
-    unsafe { zx_handle_close(ch) };
+    zx_handle_close(ch);
     pass(name);
 }
 
@@ -55,14 +55,14 @@ fn instruction_abort(job_h: HandleValue) {
     let name = b"instruction_abort";
     let mut ch: HandleValue = 0;
     assert_ok(
-        unsafe { zx_task_create_exception_channel(job_h, 0, &mut ch) },
+        zx_task_create_exception_channel(job_h, 0, &mut ch),
         name,
         b"create",
     );
     if ch == 0 {
         fail(name, b"channel is 0");
     }
-    unsafe { zx_handle_close(ch) };
+    zx_handle_close(ch);
     pass(name);
 }
 
@@ -72,30 +72,27 @@ fn pc_alignment_fault(proc_h: HandleValue) {
     let mut thread_h: HandleValue = 0;
     let thread_name = b"align-thread\0";
     assert_ok(
-        unsafe {
-            zx_thread_create(
-                proc_h,
-                thread_name.as_ptr(),
-                thread_name.len() - 1,
-                0,
-                &mut thread_h,
-            )
-        },
+        zx_thread_create(
+            proc_h,
+            &thread_name[..thread_name.len() - 1],
+            0,
+            &mut thread_h,
+        ),
         name,
         b"thread create",
     );
 
     let mut ch: HandleValue = 0;
     assert_ok(
-        unsafe { zx_task_create_exception_channel(thread_h, 0, &mut ch) },
+        zx_task_create_exception_channel(thread_h, 0, &mut ch),
         name,
         b"create",
     );
     if ch == 0 {
         fail(name, b"channel is 0");
     }
-    unsafe { zx_handle_close(ch) };
-    unsafe { zx_handle_close(thread_h) };
+    zx_handle_close(ch);
+    zx_handle_close(thread_h);
     pass(name);
 }
 
@@ -104,14 +101,14 @@ fn sp_misalignment(proc_h: HandleValue) {
     let name = b"sp_misalignment";
     let mut ch: HandleValue = 0;
     assert_ok(
-        unsafe { zx_task_create_exception_channel(proc_h, 1, &mut ch) },
+        zx_task_create_exception_channel(proc_h, 1, &mut ch),
         name,
         b"create debugger",
     );
     if ch == 0 {
         fail(name, b"channel is 0");
     }
-    unsafe { zx_handle_close(ch) };
+    zx_handle_close(ch);
     pass(name);
 }
 

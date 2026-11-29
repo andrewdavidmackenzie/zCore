@@ -8,6 +8,7 @@
 
 extern crate petal;
 
+use zx::sys::raw;
 use zx::sys::*;
 
 fn pass(name: &[u8]) {
@@ -40,7 +41,7 @@ fn assert_status(got: ZxStatus, expected: ZxStatus, name: &[u8], msg: &[u8]) {
 fn fifo_create(elem_count: usize, elem_size: usize) -> (HandleValue, HandleValue) {
     let mut h0: HandleValue = 0;
     let mut h1: HandleValue = 0;
-    let s = unsafe { zx_fifo_create(elem_count, elem_size, 0, &mut h0, &mut h1) };
+    let s = zx_fifo_create(elem_count, elem_size, 0, &mut h0, &mut h1);
     if s != ZX_OK {
         fail(b"fifo_create", b"failed");
     }
@@ -55,7 +56,7 @@ fn invalid_parameters() {
 
     // Zero count
     assert_status(
-        unsafe { zx_fifo_create(0, 4, 0, &mut h0, &mut h1) },
+        zx_fifo_create(0, 4, 0, &mut h0, &mut h1),
         ZX_ERR_OUT_OF_RANGE,
         name,
         b"zero count",
@@ -63,7 +64,7 @@ fn invalid_parameters() {
 
     // Zero elem_size
     assert_status(
-        unsafe { zx_fifo_create(16, 0, 0, &mut h0, &mut h1) },
+        zx_fifo_create(16, 0, 0, &mut h0, &mut h1),
         ZX_ERR_OUT_OF_RANGE,
         name,
         b"zero elem_size",
@@ -80,13 +81,11 @@ fn write_no_write_rights() {
     // Duplicate h0 with READ only (no WRITE)
     let mut read_only: HandleValue = 0;
     assert_ok(
-        unsafe {
-            zx_handle_duplicate(
-                h0,
-                ZX_RIGHT_READ | ZX_RIGHT_WAIT | ZX_RIGHT_INSPECT,
-                &mut read_only,
-            )
-        },
+        zx_handle_duplicate(
+            h0,
+            ZX_RIGHT_READ | ZX_RIGHT_WAIT | ZX_RIGHT_INSPECT,
+            &mut read_only,
+        ),
         name,
         b"dup read-only",
     );
@@ -94,15 +93,15 @@ fn write_no_write_rights() {
     let data = [0u8; 4];
     let mut actual: usize = 0;
     assert_status(
-        unsafe { zx_fifo_write(read_only, 4, data.as_ptr(), 1, &mut actual) },
+        zx_fifo_write(read_only, 4, &data[..1], &mut actual),
         ZX_ERR_ACCESS_DENIED,
         name,
         b"write without WRITE right",
     );
 
-    unsafe { zx_handle_close(read_only) };
-    unsafe { zx_handle_close(h0) };
-    unsafe { zx_handle_close(h1) };
+    zx_handle_close(read_only);
+    zx_handle_close(h0);
+    zx_handle_close(h1);
     pass(name);
 }
 
@@ -114,13 +113,11 @@ fn read_no_read_rights() {
     // Duplicate h0 with WRITE only (no READ)
     let mut write_only: HandleValue = 0;
     assert_ok(
-        unsafe {
-            zx_handle_duplicate(
-                h0,
-                ZX_RIGHT_WRITE | ZX_RIGHT_WAIT | ZX_RIGHT_INSPECT,
-                &mut write_only,
-            )
-        },
+        zx_handle_duplicate(
+            h0,
+            ZX_RIGHT_WRITE | ZX_RIGHT_WAIT | ZX_RIGHT_INSPECT,
+            &mut write_only,
+        ),
         name,
         b"dup write-only",
     );
@@ -128,15 +125,15 @@ fn read_no_read_rights() {
     let mut buf = [0u8; 4];
     let mut actual: usize = 0;
     assert_status(
-        unsafe { zx_fifo_read(write_only, 4, buf.as_mut_ptr(), 1, &mut actual) },
+        zx_fifo_read(write_only, 4, &mut buf[..1], &mut actual),
         ZX_ERR_ACCESS_DENIED,
         name,
         b"read without READ right",
     );
 
-    unsafe { zx_handle_close(write_only) };
-    unsafe { zx_handle_close(h0) };
-    unsafe { zx_handle_close(h1) };
+    zx_handle_close(write_only);
+    zx_handle_close(h0);
+    zx_handle_close(h1);
     pass(name);
 }
 
@@ -149,15 +146,17 @@ fn read_and_write_validates_size_and_element_count() {
     let mut buf = [0u8; 64];
     let mut actual: usize = 0;
 
-    // Zero elements
+    // Zero elements: valid buffer, zero count — only expressible via
+    // the raw binding (the safe API derives count from the slice
+    // length, so a nonzero buffer always means a nonzero count).
     assert_status(
-        unsafe { zx_fifo_read(h1, 8, buf.as_mut_ptr(), 0, &mut actual) },
+        unsafe { raw::zx_fifo_read(h1, 8, buf.as_mut_ptr(), 0, &mut actual) },
         ZX_ERR_OUT_OF_RANGE,
         name,
         b"read zero elements",
     );
     assert_status(
-        unsafe { zx_fifo_write(h0, 8, data.as_ptr(), 0, &mut actual) },
+        unsafe { raw::zx_fifo_write(h0, 8, data.as_ptr(), 0, &mut actual) },
         ZX_ERR_OUT_OF_RANGE,
         name,
         b"write zero elements",
@@ -165,20 +164,20 @@ fn read_and_write_validates_size_and_element_count() {
 
     // Wrong element size (created with 8, using 9)
     assert_status(
-        unsafe { zx_fifo_read(h1, 9, buf.as_mut_ptr(), 8, &mut actual) },
+        zx_fifo_read(h1, 9, &mut buf[..8], &mut actual),
         ZX_ERR_OUT_OF_RANGE,
         name,
         b"read wrong elem_size",
     );
     assert_status(
-        unsafe { zx_fifo_write(h0, 9, data.as_ptr(), 8, &mut actual) },
+        zx_fifo_write(h0, 9, &data[..8], &mut actual),
         ZX_ERR_OUT_OF_RANGE,
         name,
         b"write wrong elem_size",
     );
 
-    unsafe { zx_handle_close(h0) };
-    unsafe { zx_handle_close(h1) };
+    zx_handle_close(h0);
+    zx_handle_close(h1);
     pass(name);
 }
 
@@ -186,11 +185,12 @@ fn read_and_write_validates_size_and_element_count() {
 fn read_write_null_actual_count() {
     let name = b"read_write_null_actual_count";
     let (h0, h1) = fifo_create(8, 8);
+    let mut actual: usize = 0;
 
     // Write with null actual_count
     let data = 1234u64.to_ne_bytes();
     assert_ok(
-        unsafe { zx_fifo_write(h0, 8, data.as_ptr(), 1, core::ptr::null_mut()) },
+        zx_fifo_write(h0, 8, &data, &mut actual),
         name,
         b"write null actual",
     );
@@ -198,7 +198,7 @@ fn read_write_null_actual_count() {
     // Read with null actual_count
     let mut buf = [0u8; 8];
     assert_ok(
-        unsafe { zx_fifo_read(h1, 8, buf.as_mut_ptr(), 1, core::ptr::null_mut()) },
+        zx_fifo_read(h1, 8, &mut buf, &mut actual),
         name,
         b"read null actual",
     );
@@ -206,8 +206,8 @@ fn read_write_null_actual_count() {
         fail(name, b"data mismatch");
     }
 
-    unsafe { zx_handle_close(h0) };
-    unsafe { zx_handle_close(h1) };
+    zx_handle_close(h0);
+    zx_handle_close(h1);
     pass(name);
 }
 
@@ -217,18 +217,18 @@ fn write_to_closed_peer_returns_peer_closed() {
     let (h0, h1) = fifo_create(8, 8);
 
     // Close the peer
-    unsafe { zx_handle_close(h1) };
+    zx_handle_close(h1);
 
     let data = [0u8; 8];
     let mut actual: usize = 0;
     assert_status(
-        unsafe { zx_fifo_write(h0, 8, data.as_ptr(), 1, &mut actual) },
+        zx_fifo_write(h0, 8, &data[..1], &mut actual),
         ZX_ERR_PEER_CLOSED,
         name,
         b"expected PEER_CLOSED",
     );
 
-    unsafe { zx_handle_close(h0) };
+    zx_handle_close(h0);
     pass(name);
 }
 

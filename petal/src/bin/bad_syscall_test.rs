@@ -28,7 +28,7 @@ fn fail(name: &[u8], msg: &[u8]) {
 /// Bad handle value should return BAD_HANDLE
 fn bad_syscall_invalid_number() {
     let name = b"invalid_number";
-    let s = unsafe { zx_handle_close(0xBAD_CAFE) };
+    let s = zx_handle_close(0xBAD_CAFE);
     if s != ZX_ERR_BAD_HANDLE {
         fail(name, b"expected BAD_HANDLE");
     }
@@ -40,13 +40,13 @@ fn bad_syscall_invalid_handle() {
     let name = b"invalid_handle";
     let bad_h: HandleValue = 0xDEAD_BEEF;
 
-    let s = unsafe { zx_handle_close(bad_h) };
+    let s = zx_handle_close(bad_h);
     if s != ZX_ERR_BAD_HANDLE {
         fail(name, b"close bad handle");
     }
 
     let mut out: HandleValue = 0;
-    let s = unsafe { zx_handle_duplicate(bad_h, 0, &mut out) };
+    let s = zx_handle_duplicate(bad_h, 0, &mut out);
     if s != ZX_ERR_BAD_HANDLE {
         fail(name, b"dup bad handle");
     }
@@ -59,14 +59,14 @@ fn bad_syscall_zero_handle() {
     let name = b"zero_handle";
 
     // Close ZX_HANDLE_INVALID is a no-op
-    let s = unsafe { zx_handle_close(0) };
+    let s = zx_handle_close(0);
     if s != ZX_OK {
         fail(name, b"close 0 should succeed");
     }
 
     // Dup ZX_HANDLE_INVALID should fail
     let mut out: HandleValue = 0;
-    let s = unsafe { zx_handle_duplicate(0, 0, &mut out) };
+    let s = zx_handle_duplicate(0, 0, &mut out);
     if s != ZX_ERR_BAD_HANDLE {
         fail(name, b"dup 0 should fail");
     }
@@ -77,7 +77,7 @@ fn bad_syscall_zero_handle() {
 /// u32::MAX as handle
 fn bad_syscall_negative_handle() {
     let name = b"negative_handle";
-    let s = unsafe { zx_handle_close(u32::MAX) };
+    let s = zx_handle_close(u32::MAX);
     if s != ZX_ERR_BAD_HANDLE {
         fail(name, b"expected BAD_HANDLE");
     }

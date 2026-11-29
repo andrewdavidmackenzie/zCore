@@ -8,10 +8,12 @@
 
 extern crate petal;
 
+use zerocopy::IntoBytes;
 use zx::sys::*;
 
 /// Channel call args struct (matches kernel ABI)
 #[repr(C)]
+#[derive(zerocopy::IntoBytes, zerocopy::Immutable)]
 struct ChannelCallArgs {
     wr_bytes: usize,
     wr_handles: usize,
@@ -57,14 +59,12 @@ fn call_finish_without_call() {
     let mut act_bytes: u32 = 0xFFFFFFFF;
     let mut act_handles: u32 = 0xFFFFFFFF;
 
-    let s = unsafe {
-        zx_channel_call_finish(
-            0, // deadline
-            &args as *const _ as *const u8,
-            &mut act_bytes,
-            &mut act_handles,
-        )
-    };
+    let s = zx_channel_call_finish(
+        0, // deadline
+        args.as_bytes(),
+        &mut act_bytes,
+        &mut act_handles,
+    );
     if s != ZX_ERR_BAD_STATE {
         fail(name, b"expected BAD_STATE");
     }
@@ -91,14 +91,12 @@ fn call_etc_finish_without_call() {
     let mut act_bytes: u32 = 0xFFFFFFFF;
     let mut act_handles: u32 = 0xFFFFFFFF;
 
-    let s = unsafe {
-        zx_channel_call_etc_finish(
-            0, // deadline
-            &args as *const _ as *const u8,
-            &mut act_bytes,
-            &mut act_handles,
-        )
-    };
+    let s = zx_channel_call_etc_finish(
+        0, // deadline
+        args.as_bytes(),
+        &mut act_bytes,
+        &mut act_handles,
+    );
     if s != ZX_ERR_BAD_STATE {
         fail(name, b"expected BAD_STATE");
     }
@@ -115,24 +113,24 @@ fn transfer_channel_with_pending_call() {
     let mut a1: HandleValue = 0;
     let mut b0: HandleValue = 0;
     let mut b1: HandleValue = 0;
-    let s = unsafe { zx_channel_create(0, &mut a0, &mut a1) };
+    let s = zx_channel_create(0, &mut a0, &mut a1);
     if s != ZX_OK {
         fail(name, b"create a");
     }
-    let s = unsafe { zx_channel_create(0, &mut b0, &mut b1) };
+    let s = zx_channel_create(0, &mut b0, &mut b1);
     if s != ZX_OK {
         fail(name, b"create b");
     }
 
     // Write a0 as a handle through b0
     let handles = [a0];
-    let s = unsafe { zx_channel_write(b0, 0, core::ptr::null(), 0, handles.as_ptr(), 1) };
+    let s = zx_channel_write(b0, 0, &[], &handles[..1]);
     if s != ZX_OK {
         fail(name, b"write handle");
     }
 
     // a0 should be consumed
-    let s = unsafe { zx_handle_check_valid(a0) };
+    let s = zx_handle_check_valid(a0);
     if s == ZX_OK {
         fail(name, b"a0 should be consumed");
     }
@@ -141,18 +139,7 @@ fn transfer_channel_with_pending_call() {
     let mut recv = [0u32; 1];
     let mut ab: u32 = 0;
     let mut ah: u32 = 0;
-    let s = unsafe {
-        zx_channel_read(
-            b1,
-            0,
-            core::ptr::null_mut(),
-            recv.as_mut_ptr(),
-            0,
-            1,
-            &mut ab,
-            &mut ah,
-        )
-    };
+    let s = zx_channel_read(b1, 0, &mut [], &mut recv, Some(&mut ab), Some(&mut ah));
     if s != ZX_OK {
         fail(name, b"read handle");
     }
@@ -161,15 +148,15 @@ fn transfer_channel_with_pending_call() {
     }
 
     // The received handle should be valid
-    let s = unsafe { zx_handle_check_valid(recv[0]) };
+    let s = zx_handle_check_valid(recv[0]);
     if s != ZX_OK {
         fail(name, b"received handle invalid");
     }
 
-    unsafe { zx_handle_close(recv[0]) };
-    unsafe { zx_handle_close(a1) };
-    unsafe { zx_handle_close(b0) };
-    unsafe { zx_handle_close(b1) };
+    zx_handle_close(recv[0]);
+    zx_handle_close(a1);
+    zx_handle_close(b0);
+    zx_handle_close(b1);
     pass(name);
 }
 

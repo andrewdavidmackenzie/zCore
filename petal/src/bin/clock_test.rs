@@ -44,7 +44,7 @@ fn assert_ok(status: ZxStatus, name: &[u8], msg: &[u8]) {
 
 fn clock_create(options: u64) -> Result<HandleValue, ZxStatus> {
     let mut h: HandleValue = 0;
-    let s = unsafe { zx_clock_create(options, core::ptr::null(), &mut h) };
+    let s = zx_clock_create(options, None, &mut h);
     if s == ZX_OK {
         Ok(h)
     } else {
@@ -55,13 +55,13 @@ fn clock_create(options: u64) -> Result<HandleValue, ZxStatus> {
 /// C++: TEST(ClockTest, ClockMonotonic)
 fn clock_monotonic() {
     let name = b"clock_monotonic";
-    let mut previous = unsafe { zx_clock_get_monotonic_via_kernel() };
+    let mut previous = zx_clock_get_monotonic_via_kernel();
     if previous <= 0 {
         fail(name, b"initial time not positive");
     }
 
     for _ in 0..100 {
-        let current = unsafe { zx_clock_get_monotonic_via_kernel() };
+        let current = zx_clock_get_monotonic_via_kernel();
         if current <= 0 {
             fail(name, b"time not positive");
         }
@@ -79,9 +79,9 @@ fn deadline_after() {
     let offsets: &[i64] = &[0, 20_000_000]; // 0ms, 20ms
 
     for &offset in offsets {
-        let before = unsafe { zx_clock_get_monotonic_via_kernel() }.saturating_add(offset);
-        let deadline = unsafe { zx_clock_get_monotonic_via_kernel() }.saturating_add(offset);
-        let after = unsafe { zx_clock_get_monotonic_via_kernel() }.saturating_add(offset);
+        let before = zx_clock_get_monotonic_via_kernel().saturating_add(offset);
+        let deadline = zx_clock_get_monotonic_via_kernel().saturating_add(offset);
+        let after = zx_clock_get_monotonic_via_kernel().saturating_add(offset);
         if deadline < before {
             fail(name, b"deadline < before");
         }
@@ -108,21 +108,19 @@ fn fault_beyond_stream_size_returns_error(root_vmar: HandleValue) {
 
     // This should fail with INVALID_ARGS (clock state VMOs have no
     // stream-size manager, so fault-beyond-stream-size is rejected).
-    let s = unsafe {
-        zx_vmar_map_clock(
-            root_vmar,
-            options,
-            0,
-            clock_h,
-            page_size as u64,
-            &mut mapped_addr,
-        )
-    };
+    let s = zx_vmar_map_clock(
+        root_vmar,
+        options,
+        0,
+        clock_h,
+        page_size as u64,
+        &mut mapped_addr,
+    );
     if s != ZX_ERR_INVALID_ARGS {
         fail(name, b"expected INVALID_ARGS for FAULT_BEYOND_STREAM_SIZE");
     }
 
-    unsafe { zx_handle_close(clock_h) };
+    zx_handle_close(clock_h);
     pass(name);
 }
 
@@ -140,16 +138,14 @@ fn mappable_clock_padding_leak(root_vmar: HandleValue) {
     let mut mapped_addr: usize = 0;
 
     assert_ok(
-        unsafe {
-            zx_vmar_map_clock(
-                root_vmar,
-                options,
-                0,
-                clock_h,
-                page_size as u64,
-                &mut mapped_addr,
-            )
-        },
+        zx_vmar_map_clock(
+            root_vmar,
+            options,
+            0,
+            clock_h,
+            page_size as u64,
+            &mut mapped_addr,
+        ),
         name,
         b"map_clock",
     );
@@ -195,8 +191,8 @@ fn mappable_clock_padding_leak(root_vmar: HandleValue) {
     }
 
     // Unmap
-    unsafe { zx_vmar_unmap(root_vmar, mapped_addr, page_size) };
-    unsafe { zx_handle_close(clock_h) };
+    zx_vmar_unmap(root_vmar, mapped_addr, page_size);
+    zx_handle_close(clock_h);
     pass(name);
 }
 
@@ -206,16 +202,14 @@ fn map_clock(root_vmar: HandleValue, clock_h: HandleValue, name: &[u8]) -> usize
     let page_size = zx_system_get_page_size();
     let mut mapped_addr: usize = 0;
     assert_ok(
-        unsafe {
-            zx_vmar_map_clock(
-                root_vmar,
-                options,
-                0,
-                clock_h,
-                page_size as u64,
-                &mut mapped_addr,
-            )
-        },
+        zx_vmar_map_clock(
+            root_vmar,
+            options,
+            0,
+            clock_h,
+            page_size as u64,
+            &mut mapped_addr,
+        ),
         name,
         b"map_clock",
     );
@@ -231,7 +225,7 @@ fn clock_update_value(h: HandleValue, value: i64) -> ZxStatus {
     let mut args = [0u8; 32];
     args[8..16].copy_from_slice(&value.to_le_bytes());
     // ZX_CLOCK_UPDATE_OPTION_SYNTHETIC_VALUE_VALID = 1 << 0
-    unsafe { zx_clock_update(h, 1 << 0, args.as_ptr()) }
+    zx_clock_update(h, 1 << 0, &args)
 }
 
 /// Update a clock's rate adjustment (ppm).
@@ -240,7 +234,7 @@ fn clock_update_rate(h: HandleValue, ppm: i32) -> ZxStatus {
     let mut args = [0u8; 32];
     args[0..4].copy_from_slice(&ppm.to_le_bytes());
     // ZX_CLOCK_UPDATE_OPTION_RATE_ADJUST_VALID = 1 << 1
-    unsafe { zx_clock_update(h, 1 << 1, args.as_ptr()) }
+    zx_clock_update(h, 1 << 1, &args)
 }
 
 /// Update a clock's error bound (ns).
@@ -249,7 +243,7 @@ fn clock_update_error(h: HandleValue, error: u64) -> ZxStatus {
     let mut args = [0u8; 32];
     args[24..32].copy_from_slice(&error.to_le_bytes());
     // ZX_CLOCK_UPDATE_OPTION_ERROR_BOUND_VALID = 1 << 2
-    unsafe { zx_clock_update(h, 1 << 2, args.as_ptr()) }
+    zx_clock_update(h, 1 << 2, &args)
 }
 
 /// zCore regression test for issue #831 (no C++ counterpart).
@@ -360,18 +354,14 @@ fn mappable_clock_update_after_map(root_vmar: HandleValue) {
     //    the mapped transformation to elapsed monotonic time, so it
     //    must be at least the mapped synthetic offset.
     let mut now: i64 = 0;
-    assert_ok(
-        unsafe { zx_clock_read(clock_h, &mut now) },
-        name,
-        b"clock read",
-    );
+    assert_ok(zx_clock_read(clock_h, &mut now), name, b"clock read");
     if now < 2000 {
         fail(name, b"zx_clock_read disagrees with mapped transformation");
     }
 
-    unsafe { zx_vmar_unmap(root_vmar, addr, page_size) };
-    unsafe { zx_vmar_unmap(root_vmar, addr2, page_size) };
-    unsafe { zx_handle_close(clock_h) };
+    zx_vmar_unmap(root_vmar, addr, page_size);
+    zx_vmar_unmap(root_vmar, addr2, page_size);
+    zx_handle_close(clock_h);
     pass(name);
 }
 
@@ -387,7 +377,7 @@ fn multithreaded_contention_clock_monotonic() {
     for _ in 0..NUM_BATCHES {
         timestamps.clear();
         for _ in 0..LIST_SIZE {
-            timestamps.push(unsafe { zx_clock_get_monotonic_via_kernel() });
+            timestamps.push(zx_clock_get_monotonic_via_kernel());
         }
         for i in 0..timestamps.len() - 1 {
             if timestamps[i] > timestamps[i + 1] {

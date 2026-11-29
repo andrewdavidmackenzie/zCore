@@ -54,7 +54,7 @@ fn assert_status(got: ZxStatus, expected: ZxStatus, name: &[u8], msg: &[u8]) {
 
 fn counter_create(options: u32) -> Result<HandleValue, ZxStatus> {
     let mut h: HandleValue = 0;
-    let s = unsafe { zx_counter_create(options as u64, &mut h) };
+    let s = zx_counter_create(options as u64, &mut h);
     if s == ZX_OK {
         Ok(h)
     } else {
@@ -64,7 +64,7 @@ fn counter_create(options: u32) -> Result<HandleValue, ZxStatus> {
 
 fn counter_read(handle: HandleValue) -> Result<i64, ZxStatus> {
     let mut val: i64 = 0;
-    let s = unsafe { zx_counter_read(handle, &mut val) };
+    let s = zx_counter_read(handle, &mut val);
     if s == ZX_OK {
         Ok(val)
     } else {
@@ -74,7 +74,7 @@ fn counter_read(handle: HandleValue) -> Result<i64, ZxStatus> {
 
 fn event_create() -> HandleValue {
     let mut h: HandleValue = 0;
-    let s = unsafe { zx_event_create(0, &mut h) };
+    let s = zx_event_create(0, &mut h);
     if s != ZX_OK {
         fail(b"event_create", b"failed");
     }
@@ -83,7 +83,7 @@ fn event_create() -> HandleValue {
 
 fn dup_with_rights(handle: HandleValue, rights: u32) -> HandleValue {
     let mut h: HandleValue = 0;
-    let s = unsafe { zx_handle_duplicate(handle, rights, &mut h) };
+    let s = zx_handle_duplicate(handle, rights, &mut h);
     if s != ZX_OK {
         fail(b"dup_with_rights", b"failed");
     }
@@ -106,7 +106,7 @@ fn create_initial() {
     }
     // Check signals via wait_one with zero timeout
     let mut pending: u32 = 0;
-    let s = unsafe { zx_object_wait_one(h, ZX_COUNTER_NON_POSITIVE, 0, &mut pending) };
+    let s = zx_object_wait_one(h, ZX_COUNTER_NON_POSITIVE, 0, Some(&mut pending));
     // ZX_ERR_TIMED_OUT (-21) is expected with deadline=0 if signal is present
     if s != ZX_OK && s != -21 {
         fail(name, b"wait_one failed");
@@ -114,7 +114,7 @@ fn create_initial() {
     if pending & ZX_COUNTER_NON_POSITIVE == 0 {
         fail(name, b"missing NON_POSITIVE");
     }
-    unsafe { zx_handle_close(h) };
+    zx_handle_close(h);
     pass(name);
 }
 
@@ -133,12 +133,7 @@ fn create_invalid_options() {
 /// C++: TEST(CounterTest, AddInvalidHandle)
 fn add_invalid_handle() {
     let name = b"add_invalid_handle";
-    assert_status(
-        unsafe { zx_counter_add(0xDEAD, 0) },
-        ZX_ERR_BAD_HANDLE,
-        name,
-        b"",
-    );
+    assert_status(zx_counter_add(0xDEAD, 0), ZX_ERR_BAD_HANDLE, name, b"");
     pass(name);
 }
 
@@ -146,13 +141,8 @@ fn add_invalid_handle() {
 fn add_wrong_type() {
     let name = b"add_wrong_type";
     let ev = event_create();
-    assert_status(
-        unsafe { zx_counter_add(ev, 0) },
-        ZX_ERR_WRONG_TYPE,
-        name,
-        b"",
-    );
-    unsafe { zx_handle_close(ev) };
+    assert_status(zx_counter_add(ev, 0), ZX_ERR_WRONG_TYPE, name, b"");
+    zx_handle_close(ev);
     pass(name);
 }
 
@@ -167,24 +157,24 @@ fn add_missing_rights() {
     // Without READ
     let no_read = dup_with_rights(h, ZX_RIGHTS_DEFAULT_COUNTER & !ZX_RIGHT_READ);
     assert_status(
-        unsafe { zx_counter_add(no_read, 0) },
+        zx_counter_add(no_read, 0),
         ZX_ERR_ACCESS_DENIED,
         name,
         b"no read",
     );
-    unsafe { zx_handle_close(no_read) };
+    zx_handle_close(no_read);
 
     // Without WRITE
     let no_write = dup_with_rights(h, ZX_RIGHTS_DEFAULT_COUNTER & !ZX_RIGHT_WRITE);
     assert_status(
-        unsafe { zx_counter_add(no_write, 0) },
+        zx_counter_add(no_write, 0),
         ZX_ERR_ACCESS_DENIED,
         name,
         b"no write",
     );
-    unsafe { zx_handle_close(no_write) };
+    zx_handle_close(no_write);
 
-    unsafe { zx_handle_close(h) };
+    zx_handle_close(h);
     pass(name);
 }
 
@@ -195,13 +185,8 @@ fn add_overflow() {
         fail(name, b"create");
         0
     });
-    assert_ok(unsafe { zx_counter_add(h, i64::MAX) }, name, b"add MAX");
-    assert_status(
-        unsafe { zx_counter_add(h, 1) },
-        ZX_ERR_OUT_OF_RANGE,
-        name,
-        b"overflow",
-    );
+    assert_ok(zx_counter_add(h, i64::MAX), name, b"add MAX");
+    assert_status(zx_counter_add(h, 1), ZX_ERR_OUT_OF_RANGE, name, b"overflow");
     let val = counter_read(h).unwrap_or_else(|_| {
         fail(name, b"read");
         0
@@ -209,7 +194,7 @@ fn add_overflow() {
     if val != i64::MAX {
         fail(name, b"value changed after overflow");
     }
-    unsafe { zx_handle_close(h) };
+    zx_handle_close(h);
     pass(name);
 }
 
@@ -220,9 +205,9 @@ fn add_underflow() {
         fail(name, b"create");
         0
     });
-    assert_ok(unsafe { zx_counter_add(h, i64::MIN) }, name, b"add MIN");
+    assert_ok(zx_counter_add(h, i64::MIN), name, b"add MIN");
     assert_status(
-        unsafe { zx_counter_add(h, -1) },
+        zx_counter_add(h, -1),
         ZX_ERR_OUT_OF_RANGE,
         name,
         b"underflow",
@@ -234,7 +219,7 @@ fn add_underflow() {
     if val != i64::MIN {
         fail(name, b"value changed after underflow");
     }
-    unsafe { zx_handle_close(h) };
+    zx_handle_close(h);
     pass(name);
 }
 
@@ -252,30 +237,30 @@ fn add_happy_case() {
     }
 
     // Add 0: still 0
-    assert_ok(unsafe { zx_counter_add(h, 0) }, name, b"add 0");
+    assert_ok(zx_counter_add(h, 0), name, b"add 0");
     if counter_read(h) != Ok(0) {
         fail(name, b"after add 0");
     }
 
     // Add -1: value = -1
-    assert_ok(unsafe { zx_counter_add(h, -1) }, name, b"add -1");
+    assert_ok(zx_counter_add(h, -1), name, b"add -1");
     if counter_read(h) != Ok(-1) {
         fail(name, b"after add -1");
     }
 
     // Add 1: value = 0
-    assert_ok(unsafe { zx_counter_add(h, 1) }, name, b"add 1");
+    assert_ok(zx_counter_add(h, 1), name, b"add 1");
     if counter_read(h) != Ok(0) {
         fail(name, b"after add 1");
     }
 
     // Add 1: value = 1, transitions to POSITIVE
-    assert_ok(unsafe { zx_counter_add(h, 1) }, name, b"add 1 again");
+    assert_ok(zx_counter_add(h, 1), name, b"add 1 again");
     if counter_read(h) != Ok(1) {
         fail(name, b"after second add 1");
     }
 
-    unsafe { zx_handle_close(h) };
+    zx_handle_close(h);
     pass(name);
 }
 
@@ -295,7 +280,7 @@ fn read_wrong_type() {
     if counter_read(ev) != Err(ZX_ERR_WRONG_TYPE) {
         fail(name, b"expected WRONG_TYPE");
     }
-    unsafe { zx_handle_close(ev) };
+    zx_handle_close(ev);
     pass(name);
 }
 
@@ -310,8 +295,8 @@ fn read_missing_rights() {
     if counter_read(no_read) != Err(ZX_ERR_ACCESS_DENIED) {
         fail(name, b"expected ACCESS_DENIED");
     }
-    unsafe { zx_handle_close(no_read) };
-    unsafe { zx_handle_close(h) };
+    zx_handle_close(no_read);
+    zx_handle_close(h);
     pass(name);
 }
 
@@ -325,23 +310,18 @@ fn read_happy_case() {
     if counter_read(h) != Ok(0) {
         fail(name, b"initial");
     }
-    assert_ok(unsafe { zx_counter_write(h, 42) }, name, b"write 42");
+    assert_ok(zx_counter_write(h, 42), name, b"write 42");
     if counter_read(h) != Ok(42) {
         fail(name, b"after write 42");
     }
-    unsafe { zx_handle_close(h) };
+    zx_handle_close(h);
     pass(name);
 }
 
 /// C++: TEST(CounterTest, WriteInvalidHandle)
 fn write_invalid_handle() {
     let name = b"write_invalid_handle";
-    assert_status(
-        unsafe { zx_counter_write(0xDEAD, 0) },
-        ZX_ERR_BAD_HANDLE,
-        name,
-        b"",
-    );
+    assert_status(zx_counter_write(0xDEAD, 0), ZX_ERR_BAD_HANDLE, name, b"");
     pass(name);
 }
 
@@ -349,13 +329,8 @@ fn write_invalid_handle() {
 fn write_wrong_type() {
     let name = b"write_wrong_type";
     let ev = event_create();
-    assert_status(
-        unsafe { zx_counter_write(ev, 0) },
-        ZX_ERR_WRONG_TYPE,
-        name,
-        b"",
-    );
-    unsafe { zx_handle_close(ev) };
+    assert_status(zx_counter_write(ev, 0), ZX_ERR_WRONG_TYPE, name, b"");
+    zx_handle_close(ev);
     pass(name);
 }
 
@@ -370,23 +345,23 @@ fn write_missing_rights() {
     // Without WRITE -> ACCESS_DENIED
     let no_write = dup_with_rights(h, ZX_RIGHTS_DEFAULT_COUNTER & !ZX_RIGHT_WRITE);
     assert_status(
-        unsafe { zx_counter_write(no_write, 0) },
+        zx_counter_write(no_write, 0),
         ZX_ERR_ACCESS_DENIED,
         name,
         b"no write",
     );
-    unsafe { zx_handle_close(no_write) };
+    zx_handle_close(no_write);
 
     // Without READ -> OK (write doesn't require READ)
     let no_read = dup_with_rights(h, ZX_RIGHTS_DEFAULT_COUNTER & !ZX_RIGHT_READ);
     assert_ok(
-        unsafe { zx_counter_write(no_read, 0) },
+        zx_counter_write(no_read, 0),
         name,
         b"no read should succeed",
     );
-    unsafe { zx_handle_close(no_read) };
+    zx_handle_close(no_read);
 
-    unsafe { zx_handle_close(h) };
+    zx_handle_close(h);
     pass(name);
 }
 
@@ -402,22 +377,22 @@ fn write_happy_case() {
         fail(name, b"initial");
     }
 
-    assert_ok(unsafe { zx_counter_write(h, 0) }, name, b"write 0");
+    assert_ok(zx_counter_write(h, 0), name, b"write 0");
     if counter_read(h) != Ok(0) {
         fail(name, b"after write 0");
     }
 
-    assert_ok(unsafe { zx_counter_write(h, -1) }, name, b"write -1");
+    assert_ok(zx_counter_write(h, -1), name, b"write -1");
     if counter_read(h) != Ok(-1) {
         fail(name, b"after write -1");
     }
 
-    assert_ok(unsafe { zx_counter_write(h, 1) }, name, b"write 1");
+    assert_ok(zx_counter_write(h, 1), name, b"write 1");
     if counter_read(h) != Ok(1) {
         fail(name, b"after write 1");
     }
 
-    unsafe { zx_handle_close(h) };
+    zx_handle_close(h);
     pass(name);
 }
 
@@ -431,19 +406,19 @@ fn signal() {
 
     // Set USER_SIGNAL_0
     assert_ok(
-        unsafe { zx_object_signal(h, 0, ZX_USER_SIGNAL_0) },
+        zx_object_signal(h, 0, ZX_USER_SIGNAL_0),
         name,
         b"set signal",
     );
 
     // Clear USER_SIGNAL_0
     assert_ok(
-        unsafe { zx_object_signal(h, ZX_USER_SIGNAL_0, 0) },
+        zx_object_signal(h, ZX_USER_SIGNAL_0, 0),
         name,
         b"clear signal",
     );
 
-    unsafe { zx_handle_close(h) };
+    zx_handle_close(h);
     pass(name);
 }
 
@@ -454,11 +429,11 @@ fn read_invalid_pointer() {
         fail(name, b"create");
         0
     });
-    let s = unsafe { zx_counter_read(h, core::ptr::null_mut()) };
+    let s = unsafe { raw::zx_counter_read(h, core::ptr::null_mut()) };
     if s == ZX_OK {
         fail(name, b"null pointer read should fail");
     }
-    unsafe { zx_handle_close(h) };
+    zx_handle_close(h);
     pass(name);
 }
 

@@ -106,30 +106,22 @@ fn test_map_read_write(root_vmar: HandleValue, page_size: usize) {
     zx::debug_write(b"  map_read_write: ");
 
     let mut vmo: HandleValue = 0;
-    check(
-        unsafe { zx_vmo_create(page_size as u64, 0, &mut vmo) },
-        b"vmo_create",
-    );
+    check(zx_vmo_create(page_size as u64, 0, &mut vmo), b"vmo_create");
 
     let data = [0xAAu8; 8];
-    check(
-        unsafe { zx_vmo_write(vmo, data.as_ptr(), 0, 8) },
-        b"vmo_write",
-    );
+    check(zx_vmo_write(vmo, &data, 8), b"vmo_write");
 
     let mut addr: usize = 0;
     check(
-        unsafe {
-            zx_vmar_map(
-                root_vmar,
-                ZX_VM_PERM_READ | ZX_VM_PERM_WRITE,
-                0,
-                vmo,
-                0,
-                page_size,
-                &mut addr,
-            )
-        },
+        zx_vmar_map(
+            root_vmar,
+            ZX_VM_PERM_READ | ZX_VM_PERM_WRITE,
+            0,
+            vmo,
+            0,
+            page_size,
+            &mut addr,
+        ),
         b"vmar_map",
     );
 
@@ -141,10 +133,7 @@ fn test_map_read_write(root_vmar: HandleValue, page_size: usize) {
     unsafe { core::ptr::write_volatile(addr as *mut u8, 0xBB) };
     assert_eq_u8(unsafe { core::ptr::read_volatile(ptr) }, 0xBB, b"write");
 
-    check(
-        unsafe { zx_vmar_unmap(root_vmar, addr, page_size) },
-        b"unmap",
-    );
+    check(zx_vmar_unmap(root_vmar, addr, page_size), b"unmap");
     zx::debug_write(b"ok\n");
 }
 
@@ -153,36 +142,28 @@ fn test_protect(root_vmar: HandleValue, page_size: usize) {
     zx::debug_write(b"  protect: ");
 
     let mut vmo: HandleValue = 0;
-    check(
-        unsafe { zx_vmo_create(page_size as u64, 0, &mut vmo) },
-        b"vmo_create",
-    );
+    check(zx_vmo_create(page_size as u64, 0, &mut vmo), b"vmo_create");
 
     let data = [0xCCu8; 8];
-    check(
-        unsafe { zx_vmo_write(vmo, data.as_ptr(), 0, 8) },
-        b"vmo_write",
-    );
+    check(zx_vmo_write(vmo, &data, 8), b"vmo_write");
 
     let mut addr: usize = 0;
     check(
-        unsafe {
-            zx_vmar_map(
-                root_vmar,
-                ZX_VM_PERM_READ | ZX_VM_PERM_WRITE,
-                0,
-                vmo,
-                0,
-                page_size,
-                &mut addr,
-            )
-        },
+        zx_vmar_map(
+            root_vmar,
+            ZX_VM_PERM_READ | ZX_VM_PERM_WRITE,
+            0,
+            vmo,
+            0,
+            page_size,
+            &mut addr,
+        ),
         b"vmar_map",
     );
 
     // Protect to read-only
     check(
-        unsafe { zx_vmar_protect(root_vmar, ZX_VM_PERM_READ, addr, page_size) },
+        zx_vmar_protect(root_vmar, ZX_VM_PERM_READ, addr, page_size),
         b"protect_ro",
     );
 
@@ -195,20 +176,15 @@ fn test_protect(root_vmar: HandleValue, page_size: usize) {
 
     // Restore and cleanup
     check(
-        unsafe {
-            zx_vmar_protect(
-                root_vmar,
-                ZX_VM_PERM_READ | ZX_VM_PERM_WRITE,
-                addr,
-                page_size,
-            )
-        },
+        zx_vmar_protect(
+            root_vmar,
+            ZX_VM_PERM_READ | ZX_VM_PERM_WRITE,
+            addr,
+            page_size,
+        ),
         b"protect_rw",
     );
-    check(
-        unsafe { zx_vmar_unmap(root_vmar, addr, page_size) },
-        b"unmap",
-    );
+    check(zx_vmar_unmap(root_vmar, addr, page_size), b"unmap");
     zx::debug_write(b"ok\n");
 }
 
@@ -218,43 +194,36 @@ fn test_cow_clone_map(root_vmar: HandleValue, page_size: usize) {
 
     let mut parent: HandleValue = 0;
     check(
-        unsafe { zx_vmo_create(page_size as u64, 0, &mut parent) },
+        zx_vmo_create(page_size as u64, 0, &mut parent),
         b"vmo_create parent",
     );
 
     let data = [0xDDu8; 8];
-    check(
-        unsafe { zx_vmo_write(parent, data.as_ptr(), 0, 8) },
-        b"vmo_write parent",
-    );
+    check(zx_vmo_write(parent, &data, 8), b"vmo_write parent");
 
     let mut child: HandleValue = 0;
     check(
-        unsafe {
-            zx_vmo_create_child(
-                parent,
-                ZX_VMO_CHILD_SNAPSHOT,
-                0,
-                page_size as u64,
-                &mut child,
-            )
-        },
+        zx_vmo_create_child(
+            parent,
+            ZX_VMO_CHILD_SNAPSHOT,
+            0,
+            page_size as u64,
+            &mut child,
+        ),
         b"vmo_create_child",
     );
 
     let mut addr: usize = 0;
     check(
-        unsafe {
-            zx_vmar_map(
-                root_vmar,
-                ZX_VM_PERM_READ | ZX_VM_PERM_WRITE,
-                0,
-                child,
-                0,
-                page_size,
-                &mut addr,
-            )
-        },
+        zx_vmar_map(
+            root_vmar,
+            ZX_VM_PERM_READ | ZX_VM_PERM_WRITE,
+            0,
+            child,
+            0,
+            page_size,
+            &mut addr,
+        ),
         b"vmar_map child",
     );
 
@@ -273,10 +242,7 @@ fn test_cow_clone_map(root_vmar: HandleValue, page_size: usize) {
         b"write cow clone",
     );
 
-    check(
-        unsafe { zx_vmar_unmap(root_vmar, addr, page_size) },
-        b"unmap",
-    );
+    check(zx_vmar_unmap(root_vmar, addr, page_size), b"unmap");
     zx::debug_write(b"ok\n");
 }
 
@@ -285,33 +251,25 @@ fn test_unmap(root_vmar: HandleValue, page_size: usize) {
     zx::debug_write(b"  unmap: ");
 
     let mut vmo: HandleValue = 0;
-    check(
-        unsafe { zx_vmo_create(page_size as u64, 0, &mut vmo) },
-        b"vmo_create",
-    );
+    check(zx_vmo_create(page_size as u64, 0, &mut vmo), b"vmo_create");
 
     let mut addr: usize = 0;
     check(
-        unsafe {
-            zx_vmar_map(
-                root_vmar,
-                ZX_VM_PERM_READ | ZX_VM_PERM_WRITE,
-                0,
-                vmo,
-                0,
-                page_size,
-                &mut addr,
-            )
-        },
+        zx_vmar_map(
+            root_vmar,
+            ZX_VM_PERM_READ | ZX_VM_PERM_WRITE,
+            0,
+            vmo,
+            0,
+            page_size,
+            &mut addr,
+        ),
         b"vmar_map",
     );
 
     unsafe { core::ptr::write_volatile(addr as *mut u8, 0xFF) };
 
-    check(
-        unsafe { zx_vmar_unmap(root_vmar, addr, page_size) },
-        b"unmap",
-    );
+    check(zx_vmar_unmap(root_vmar, addr, page_size), b"unmap");
     zx::debug_write(b"ok\n");
 }
 
@@ -320,19 +278,13 @@ fn test_read_only_map(root_vmar: HandleValue, page_size: usize) {
     zx::debug_write(b"  read_only_map: ");
 
     let mut vmo: HandleValue = 0;
-    check(
-        unsafe { zx_vmo_create(page_size as u64, 0, &mut vmo) },
-        b"vmo_create",
-    );
+    check(zx_vmo_create(page_size as u64, 0, &mut vmo), b"vmo_create");
     let data = [0xAAu8; 8];
-    check(
-        unsafe { zx_vmo_write(vmo, data.as_ptr(), 0, 8) },
-        b"vmo_write",
-    );
+    check(zx_vmo_write(vmo, &data, 8), b"vmo_write");
 
     let mut addr: usize = 0;
     check(
-        unsafe { zx_vmar_map(root_vmar, ZX_VM_PERM_READ, 0, vmo, 0, page_size, &mut addr) },
+        zx_vmar_map(root_vmar, ZX_VM_PERM_READ, 0, vmo, 0, page_size, &mut addr),
         b"vmar_map ro",
     );
 
@@ -342,10 +294,7 @@ fn test_read_only_map(root_vmar: HandleValue, page_size: usize) {
         b"read ro",
     );
 
-    check(
-        unsafe { zx_vmar_unmap(root_vmar, addr, page_size) },
-        b"unmap",
-    );
+    check(zx_vmar_unmap(root_vmar, addr, page_size), b"unmap");
     zx::debug_write(b"ok\n");
 }
 
@@ -356,23 +305,21 @@ fn test_resize_hazard(root_vmar: HandleValue, page_size: usize) {
     let mut vmo: HandleValue = 0;
     // ZX_VMO_RESIZABLE = 2
     check(
-        unsafe { zx_vmo_create((page_size * 2) as u64, 2, &mut vmo) },
+        zx_vmo_create((page_size * 2) as u64, 2, &mut vmo),
         b"vmo_create resizable",
     );
 
     let mut addr: usize = 0;
     check(
-        unsafe {
-            zx_vmar_map(
-                root_vmar,
-                ZX_VM_PERM_READ | ZX_VM_PERM_WRITE,
-                0,
-                vmo,
-                0,
-                page_size * 2,
-                &mut addr,
-            )
-        },
+        zx_vmar_map(
+            root_vmar,
+            ZX_VM_PERM_READ | ZX_VM_PERM_WRITE,
+            0,
+            vmo,
+            0,
+            page_size * 2,
+            &mut addr,
+        ),
         b"vmar_map",
     );
 
@@ -384,10 +331,7 @@ fn test_resize_hazard(root_vmar: HandleValue, page_size: usize) {
         b"write",
     );
 
-    check(
-        unsafe { zx_vmar_unmap(root_vmar, addr, page_size * 2) },
-        b"unmap",
-    );
+    check(zx_vmar_unmap(root_vmar, addr, page_size * 2), b"unmap");
     zx::debug_write(b"ok\n");
 }
 
@@ -397,23 +341,21 @@ fn test_commit_via_write(root_vmar: HandleValue, page_size: usize) {
 
     let mut vmo: HandleValue = 0;
     check(
-        unsafe { zx_vmo_create((page_size * 2) as u64, 0, &mut vmo) },
+        zx_vmo_create((page_size * 2) as u64, 0, &mut vmo),
         b"vmo_create",
     );
 
     let mut addr: usize = 0;
     check(
-        unsafe {
-            zx_vmar_map(
-                root_vmar,
-                ZX_VM_PERM_READ | ZX_VM_PERM_WRITE,
-                0,
-                vmo,
-                0,
-                page_size * 2,
-                &mut addr,
-            )
-        },
+        zx_vmar_map(
+            root_vmar,
+            ZX_VM_PERM_READ | ZX_VM_PERM_WRITE,
+            0,
+            vmo,
+            0,
+            page_size * 2,
+            &mut addr,
+        ),
         b"vmar_map",
     );
 
@@ -433,10 +375,7 @@ fn test_commit_via_write(root_vmar: HandleValue, page_size: usize) {
         b"page1",
     );
 
-    check(
-        unsafe { zx_vmar_unmap(root_vmar, addr, page_size * 2) },
-        b"unmap",
-    );
+    check(zx_vmar_unmap(root_vmar, addr, page_size * 2), b"unmap");
     zx::debug_write(b"ok\n");
 }
 
@@ -446,31 +385,29 @@ fn test_map_with_offset(root_vmar: HandleValue, page_size: usize) {
 
     let mut vmo: HandleValue = 0;
     check(
-        unsafe { zx_vmo_create((page_size * 2) as u64, 0, &mut vmo) },
+        zx_vmo_create((page_size * 2) as u64, 0, &mut vmo),
         b"vmo_create",
     );
 
     // Write to second page via VMO API
     let data = [0xCCu8; 8];
     check(
-        unsafe { zx_vmo_write(vmo, data.as_ptr(), page_size as u64, 8) },
+        zx_vmo_write(vmo, &data, page_size as u64),
         b"vmo_write page1",
     );
 
     // Map only the second page
     let mut addr: usize = 0;
     check(
-        unsafe {
-            zx_vmar_map(
-                root_vmar,
-                ZX_VM_PERM_READ,
-                0,
-                vmo,
-                page_size,
-                page_size,
-                &mut addr,
-            )
-        },
+        zx_vmar_map(
+            root_vmar,
+            ZX_VM_PERM_READ,
+            0,
+            vmo,
+            page_size,
+            page_size,
+            &mut addr,
+        ),
         b"vmar_map offset",
     );
 
@@ -480,10 +417,7 @@ fn test_map_with_offset(root_vmar: HandleValue, page_size: usize) {
         b"read offset",
     );
 
-    check(
-        unsafe { zx_vmar_unmap(root_vmar, addr, page_size) },
-        b"unmap",
-    );
+    check(zx_vmar_unmap(root_vmar, addr, page_size), b"unmap");
     zx::debug_write(b"ok\n");
 }
 
@@ -493,34 +427,29 @@ fn test_protect_subrange(root_vmar: HandleValue, page_size: usize) {
 
     let mut vmo: HandleValue = 0;
     check(
-        unsafe { zx_vmo_create((page_size * 2) as u64, 0, &mut vmo) },
+        zx_vmo_create((page_size * 2) as u64, 0, &mut vmo),
         b"vmo_create",
     );
     let data = [0xEEu8; 8];
-    check(
-        unsafe { zx_vmo_write(vmo, data.as_ptr(), 0, 8) },
-        b"vmo_write",
-    );
+    check(zx_vmo_write(vmo, &data, 8), b"vmo_write");
 
     let mut addr: usize = 0;
     check(
-        unsafe {
-            zx_vmar_map(
-                root_vmar,
-                ZX_VM_PERM_READ | ZX_VM_PERM_WRITE,
-                0,
-                vmo,
-                0,
-                page_size * 2,
-                &mut addr,
-            )
-        },
+        zx_vmar_map(
+            root_vmar,
+            ZX_VM_PERM_READ | ZX_VM_PERM_WRITE,
+            0,
+            vmo,
+            0,
+            page_size * 2,
+            &mut addr,
+        ),
         b"vmar_map",
     );
 
     // Protect first page to read-only
     check(
-        unsafe { zx_vmar_protect(root_vmar, ZX_VM_PERM_READ, addr, page_size) },
+        zx_vmar_protect(root_vmar, ZX_VM_PERM_READ, addr, page_size),
         b"protect ro",
     );
 
@@ -539,10 +468,7 @@ fn test_protect_subrange(root_vmar: HandleValue, page_size: usize) {
         b"write unprotected",
     );
 
-    check(
-        unsafe { zx_vmar_unmap(root_vmar, addr, page_size * 2) },
-        b"unmap",
-    );
+    check(zx_vmar_unmap(root_vmar, addr, page_size * 2), b"unmap");
     zx::debug_write(b"ok\n");
 }
 
@@ -552,22 +478,20 @@ fn test_map_multi_page(root_vmar: HandleValue, page_size: usize) {
     let pages = 4;
     let mut vmo: HandleValue = 0;
     check(
-        unsafe { zx_vmo_create((page_size * pages) as u64, 0, &mut vmo) },
+        zx_vmo_create((page_size * pages) as u64, 0, &mut vmo),
         b"create",
     );
     let mut addr: usize = 0;
     check(
-        unsafe {
-            zx_vmar_map(
-                root_vmar,
-                ZX_VM_PERM_READ | ZX_VM_PERM_WRITE,
-                0,
-                vmo,
-                0,
-                page_size * pages,
-                &mut addr,
-            )
-        },
+        zx_vmar_map(
+            root_vmar,
+            ZX_VM_PERM_READ | ZX_VM_PERM_WRITE,
+            0,
+            vmo,
+            0,
+            page_size * pages,
+            &mut addr,
+        ),
         b"map",
     );
     for i in 0..pages {
@@ -580,10 +504,7 @@ fn test_map_multi_page(root_vmar: HandleValue, page_size: usize) {
             b"verify",
         );
     }
-    check(
-        unsafe { zx_vmar_unmap(root_vmar, addr, page_size * pages) },
-        b"unmap",
-    );
+    check(zx_vmar_unmap(root_vmar, addr, page_size * pages), b"unmap");
     zx::debug_write(b"ok\n");
 }
 
@@ -591,23 +512,18 @@ fn test_map_multi_page(root_vmar: HandleValue, page_size: usize) {
 fn test_map_range_resizable(root_vmar: HandleValue, page_size: usize) {
     zx::debug_write(b"  map_range_resizable: ");
     let mut vmo: HandleValue = 0;
-    check(
-        unsafe { zx_vmo_create(page_size as u64, 2, &mut vmo) },
-        b"create",
-    ); // RESIZABLE=2
+    check(zx_vmo_create(page_size as u64, 2, &mut vmo), b"create"); // RESIZABLE=2
     let mut addr: usize = 0;
     check(
-        unsafe {
-            zx_vmar_map(
-                root_vmar,
-                ZX_VM_PERM_READ | ZX_VM_PERM_WRITE,
-                0,
-                vmo,
-                0,
-                page_size,
-                &mut addr,
-            )
-        },
+        zx_vmar_map(
+            root_vmar,
+            ZX_VM_PERM_READ | ZX_VM_PERM_WRITE,
+            0,
+            vmo,
+            0,
+            page_size,
+            &mut addr,
+        ),
         b"map",
     );
     unsafe { core::ptr::write_volatile(addr as *mut u8, 0xAB) };
@@ -616,10 +532,7 @@ fn test_map_range_resizable(root_vmar: HandleValue, page_size: usize) {
         0xAB,
         b"read",
     );
-    check(
-        unsafe { zx_vmar_unmap(root_vmar, addr, page_size) },
-        b"unmap",
-    );
+    check(zx_vmar_unmap(root_vmar, addr, page_size), b"unmap");
     zx::debug_write(b"ok\n");
 }
 
@@ -627,28 +540,20 @@ fn test_map_range_resizable(root_vmar: HandleValue, page_size: usize) {
 fn test_mapped_vmo_smaller_than_mapping(root_vmar: HandleValue, page_size: usize) {
     zx::debug_write(b"  mapped_smaller: ");
     let mut vmo: HandleValue = 0;
-    check(
-        unsafe { zx_vmo_create(page_size as u64, 0, &mut vmo) },
-        b"create",
-    );
+    check(zx_vmo_create(page_size as u64, 0, &mut vmo), b"create");
     let mut addr: usize = 0;
-    let status = unsafe {
-        zx_vmar_map(
-            root_vmar,
-            ZX_VM_PERM_READ,
-            0,
-            vmo,
-            0,
-            page_size * 2,
-            &mut addr,
-        )
-    };
+    let status = zx_vmar_map(
+        root_vmar,
+        ZX_VM_PERM_READ,
+        0,
+        vmo,
+        0,
+        page_size * 2,
+        &mut addr,
+    );
     // Should fail — can't map beyond VMO size
     if status == ZX_OK {
-        check(
-            unsafe { zx_vmar_unmap(root_vmar, addr, page_size * 2) },
-            b"unmap",
-        );
+        check(zx_vmar_unmap(root_vmar, addr, page_size * 2), b"unmap");
     }
     zx::debug_write(b"ok\n");
 }
@@ -658,22 +563,20 @@ fn test_commit(root_vmar: HandleValue, page_size: usize) {
     zx::debug_write(b"  commit: ");
     let mut vmo: HandleValue = 0;
     check(
-        unsafe { zx_vmo_create((page_size * 2) as u64, 0, &mut vmo) },
+        zx_vmo_create((page_size * 2) as u64, 0, &mut vmo),
         b"create",
     );
     let mut addr: usize = 0;
     check(
-        unsafe {
-            zx_vmar_map(
-                root_vmar,
-                ZX_VM_PERM_READ | ZX_VM_PERM_WRITE,
-                0,
-                vmo,
-                0,
-                page_size * 2,
-                &mut addr,
-            )
-        },
+        zx_vmar_map(
+            root_vmar,
+            ZX_VM_PERM_READ | ZX_VM_PERM_WRITE,
+            0,
+            vmo,
+            0,
+            page_size * 2,
+            &mut addr,
+        ),
         b"map",
     );
     // Write through mapping commits pages
@@ -681,19 +584,13 @@ fn test_commit(root_vmar: HandleValue, page_size: usize) {
     unsafe { core::ptr::write_volatile((addr + page_size) as *mut u64, 0xCAFEBABE) };
     // Read back through VMO API
     let mut buf = [0u8; 8];
-    check(
-        unsafe { zx::sys::zx_vmo_read(vmo, buf.as_mut_ptr(), 0, 8) },
-        b"vmo_read",
-    );
+    check(zx::sys::zx_vmo_read(vmo, &mut buf, 8), b"vmo_read");
     let val = u64::from_ne_bytes(buf);
     if val != 0xDEADBEEF {
         zx::debug_write(b"FAIL commit value\n");
         zx::Process::exit(1);
     }
-    check(
-        unsafe { zx_vmar_unmap(root_vmar, addr, page_size * 2) },
-        b"unmap",
-    );
+    check(zx_vmar_unmap(root_vmar, addr, page_size * 2), b"unmap");
     zx::debug_write(b"ok\n");
 }
 
@@ -702,30 +599,25 @@ fn test_prefetch(root_vmar: HandleValue, page_size: usize) {
     zx::debug_write(b"  prefetch: ");
     let mut vmo: HandleValue = 0;
     check(
-        unsafe { zx_vmo_create((page_size * 4) as u64, 0, &mut vmo) },
+        zx_vmo_create((page_size * 4) as u64, 0, &mut vmo),
         b"create",
     );
     // Write to commit pages
     let zeros = [0u8; 8];
     for i in 0..4 {
-        check(
-            unsafe { zx_vmo_write(vmo, zeros.as_ptr(), (i * page_size) as u64, 8) },
-            b"write",
-        );
+        check(zx_vmo_write(vmo, &zeros, (i * page_size) as u64), b"write");
     }
     let mut addr: usize = 0;
     check(
-        unsafe {
-            zx_vmar_map(
-                root_vmar,
-                ZX_VM_PERM_READ,
-                0,
-                vmo,
-                0,
-                page_size * 4,
-                &mut addr,
-            )
-        },
+        zx_vmar_map(
+            root_vmar,
+            ZX_VM_PERM_READ,
+            0,
+            vmo,
+            0,
+            page_size * 4,
+            &mut addr,
+        ),
         b"map",
     );
     for i in 0..4 {
@@ -735,10 +627,7 @@ fn test_prefetch(root_vmar: HandleValue, page_size: usize) {
             b"zero",
         );
     }
-    check(
-        unsafe { zx_vmar_unmap(root_vmar, addr, page_size * 4) },
-        b"unmap",
-    );
+    check(zx_vmar_unmap(root_vmar, addr, page_size * 4), b"unmap");
     zx::debug_write(b"ok\n");
 }
 
@@ -747,43 +636,36 @@ fn test_clone_write_isolation(root_vmar: HandleValue, page_size: usize) {
     zx::debug_write(b"  clone_write_isolation: ");
     let mut parent: HandleValue = 0;
     check(
-        unsafe { zx_vmo_create(page_size as u64, 0, &mut parent) },
+        zx_vmo_create(page_size as u64, 0, &mut parent),
         b"create parent",
     );
     let data = [0xAAu8; 8];
-    check(
-        unsafe { zx_vmo_write(parent, data.as_ptr(), 0, 8) },
-        b"write parent",
-    );
+    check(zx_vmo_write(parent, &data, 8), b"write parent");
 
     let mut child: HandleValue = 0;
     check(
-        unsafe {
-            zx_vmo_create_child(
-                parent,
-                ZX_VMO_CHILD_SNAPSHOT,
-                0,
-                page_size as u64,
-                &mut child,
-            )
-        },
+        zx_vmo_create_child(
+            parent,
+            ZX_VMO_CHILD_SNAPSHOT,
+            0,
+            page_size as u64,
+            &mut child,
+        ),
         b"create_child",
     );
 
     // Map child, write different data
     let mut addr: usize = 0;
     check(
-        unsafe {
-            zx_vmar_map(
-                root_vmar,
-                ZX_VM_PERM_READ | ZX_VM_PERM_WRITE,
-                0,
-                child,
-                0,
-                page_size,
-                &mut addr,
-            )
-        },
+        zx_vmar_map(
+            root_vmar,
+            ZX_VM_PERM_READ | ZX_VM_PERM_WRITE,
+            0,
+            child,
+            0,
+            page_size,
+            &mut addr,
+        ),
         b"map child",
     );
     unsafe { core::ptr::write_volatile(addr as *mut u8, 0xBB) };
@@ -792,17 +674,11 @@ fn test_clone_write_isolation(root_vmar: HandleValue, page_size: usize) {
         0xBB,
         b"child write",
     );
-    check(
-        unsafe { zx_vmar_unmap(root_vmar, addr, page_size) },
-        b"unmap child",
-    );
+    check(zx_vmar_unmap(root_vmar, addr, page_size), b"unmap child");
 
     // Parent should be unchanged
     let mut buf = [0u8; 1];
-    check(
-        unsafe { zx::sys::zx_vmo_read(parent, buf.as_mut_ptr(), 0, 1) },
-        b"read parent",
-    );
+    check(zx::sys::zx_vmo_read(parent, &mut buf, 1), b"read parent");
     if buf[0] != 0xAA {
         zx::debug_write(b"FAIL parent changed\n");
         zx::Process::exit(1);
@@ -816,43 +692,36 @@ fn test_protect_large_uncommitted(root_vmar: HandleValue, page_size: usize) {
     let pages = 16;
     let mut vmo: HandleValue = 0;
     check(
-        unsafe { zx_vmo_create((page_size * pages) as u64, 0, &mut vmo) },
+        zx_vmo_create((page_size * pages) as u64, 0, &mut vmo),
         b"create",
     );
     let mut addr: usize = 0;
     check(
-        unsafe {
-            zx_vmar_map(
-                root_vmar,
-                ZX_VM_PERM_READ | ZX_VM_PERM_WRITE,
-                0,
-                vmo,
-                0,
-                page_size * pages,
-                &mut addr,
-            )
-        },
+        zx_vmar_map(
+            root_vmar,
+            ZX_VM_PERM_READ | ZX_VM_PERM_WRITE,
+            0,
+            vmo,
+            0,
+            page_size * pages,
+            &mut addr,
+        ),
         b"map",
     );
     check(
-        unsafe { zx_vmar_protect(root_vmar, ZX_VM_PERM_READ, addr, page_size * pages) },
+        zx_vmar_protect(root_vmar, ZX_VM_PERM_READ, addr, page_size * pages),
         b"protect ro",
     );
     check(
-        unsafe {
-            zx_vmar_protect(
-                root_vmar,
-                ZX_VM_PERM_READ | ZX_VM_PERM_WRITE,
-                addr,
-                page_size * pages,
-            )
-        },
+        zx_vmar_protect(
+            root_vmar,
+            ZX_VM_PERM_READ | ZX_VM_PERM_WRITE,
+            addr,
+            page_size * pages,
+        ),
         b"protect rw",
     );
-    check(
-        unsafe { zx_vmar_unmap(root_vmar, addr, page_size * pages) },
-        b"unmap",
-    );
+    check(zx_vmar_unmap(root_vmar, addr, page_size * pages), b"unmap");
     zx::debug_write(b"ok\n");
 }
 
@@ -862,28 +731,23 @@ fn test_unmap_large_uncommitted(root_vmar: HandleValue, page_size: usize) {
     let pages = 16;
     let mut vmo: HandleValue = 0;
     check(
-        unsafe { zx_vmo_create((page_size * pages) as u64, 0, &mut vmo) },
+        zx_vmo_create((page_size * pages) as u64, 0, &mut vmo),
         b"create",
     );
     let mut addr: usize = 0;
     check(
-        unsafe {
-            zx_vmar_map(
-                root_vmar,
-                ZX_VM_PERM_READ | ZX_VM_PERM_WRITE,
-                0,
-                vmo,
-                0,
-                page_size * pages,
-                &mut addr,
-            )
-        },
+        zx_vmar_map(
+            root_vmar,
+            ZX_VM_PERM_READ | ZX_VM_PERM_WRITE,
+            0,
+            vmo,
+            0,
+            page_size * pages,
+            &mut addr,
+        ),
         b"map",
     );
-    check(
-        unsafe { zx_vmar_unmap(root_vmar, addr, page_size * pages) },
-        b"unmap",
-    );
+    check(zx_vmar_unmap(root_vmar, addr, page_size * pages), b"unmap");
     zx::debug_write(b"ok\n");
 }
 
@@ -891,25 +755,20 @@ fn test_unmap_large_uncommitted(root_vmar: HandleValue, page_size: usize) {
 fn test_cache_flush(root_vmar: HandleValue, page_size: usize) {
     zx::debug_write(b"  cache_flush: ");
     let mut vmo: HandleValue = 0;
-    check(
-        unsafe { zx_vmo_create(page_size as u64, 0, &mut vmo) },
-        b"create",
-    );
+    check(zx_vmo_create(page_size as u64, 0, &mut vmo), b"create");
     let data = [0x55u8; 8];
-    check(unsafe { zx_vmo_write(vmo, data.as_ptr(), 0, 8) }, b"write");
+    check(zx_vmo_write(vmo, &data, 8), b"write");
     let mut addr: usize = 0;
     check(
-        unsafe {
-            zx_vmar_map(
-                root_vmar,
-                ZX_VM_PERM_READ | ZX_VM_PERM_WRITE,
-                0,
-                vmo,
-                0,
-                page_size,
-                &mut addr,
-            )
-        },
+        zx_vmar_map(
+            root_vmar,
+            ZX_VM_PERM_READ | ZX_VM_PERM_WRITE,
+            0,
+            vmo,
+            0,
+            page_size,
+            &mut addr,
+        ),
         b"map",
     );
     assert_eq_u8(
@@ -917,10 +776,7 @@ fn test_cache_flush(root_vmar: HandleValue, page_size: usize) {
         0x55,
         b"read",
     );
-    check(
-        unsafe { zx_vmar_unmap(root_vmar, addr, page_size) },
-        b"unmap",
-    );
+    check(zx_vmar_unmap(root_vmar, addr, page_size), b"unmap");
     zx::debug_write(b"ok\n");
 }
 
@@ -928,15 +784,12 @@ fn test_cache_flush(root_vmar: HandleValue, page_size: usize) {
 fn test_no_write_resizable(root_vmar: HandleValue, page_size: usize) {
     zx::debug_write(b"  no_write_resizable: ");
     let mut vmo: HandleValue = 0;
-    check(
-        unsafe { zx_vmo_create(page_size as u64, 2, &mut vmo) },
-        b"create",
-    ); // RESIZABLE
+    check(zx_vmo_create(page_size as u64, 2, &mut vmo), b"create"); // RESIZABLE
     let data = [0x77u8; 8];
-    check(unsafe { zx_vmo_write(vmo, data.as_ptr(), 0, 8) }, b"write");
+    check(zx_vmo_write(vmo, &data, 8), b"write");
     let mut addr: usize = 0;
     check(
-        unsafe { zx_vmar_map(root_vmar, ZX_VM_PERM_READ, 0, vmo, 0, page_size, &mut addr) },
+        zx_vmar_map(root_vmar, ZX_VM_PERM_READ, 0, vmo, 0, page_size, &mut addr),
         b"map ro",
     );
     assert_eq_u8(
@@ -944,10 +797,7 @@ fn test_no_write_resizable(root_vmar: HandleValue, page_size: usize) {
         0x77,
         b"read",
     );
-    check(
-        unsafe { zx_vmar_unmap(root_vmar, addr, page_size) },
-        b"unmap",
-    );
+    check(zx_vmar_unmap(root_vmar, addr, page_size), b"unmap");
     zx::debug_write(b"ok\n");
 }
 
@@ -955,25 +805,20 @@ fn test_no_write_resizable(root_vmar: HandleValue, page_size: usize) {
 fn test_grow_mapped_vmo(root_vmar: HandleValue, page_size: usize) {
     zx::debug_write(b"  grow_mapped: ");
     let mut vmo: HandleValue = 0;
-    check(
-        unsafe { zx_vmo_create(page_size as u64, 2, &mut vmo) },
-        b"create",
-    ); // RESIZABLE
+    check(zx_vmo_create(page_size as u64, 2, &mut vmo), b"create"); // RESIZABLE
     let data = [0x99u8; 8];
-    check(unsafe { zx_vmo_write(vmo, data.as_ptr(), 0, 8) }, b"write");
+    check(zx_vmo_write(vmo, &data, 8), b"write");
     let mut addr: usize = 0;
     check(
-        unsafe {
-            zx_vmar_map(
-                root_vmar,
-                ZX_VM_PERM_READ | ZX_VM_PERM_WRITE,
-                0,
-                vmo,
-                0,
-                page_size,
-                &mut addr,
-            )
-        },
+        zx_vmar_map(
+            root_vmar,
+            ZX_VM_PERM_READ | ZX_VM_PERM_WRITE,
+            0,
+            vmo,
+            0,
+            page_size,
+            &mut addr,
+        ),
         b"map",
     );
     assert_eq_u8(
@@ -983,7 +828,7 @@ fn test_grow_mapped_vmo(root_vmar: HandleValue, page_size: usize) {
     );
     // Resize VMO to 2 pages
     check(
-        unsafe { zx::sys::zx_vmo_set_size(vmo, (page_size * 2) as u64) },
+        zx::sys::zx_vmo_set_size(vmo, (page_size * 2) as u64),
         b"resize",
     );
     // First page still intact
@@ -992,10 +837,7 @@ fn test_grow_mapped_vmo(root_vmar: HandleValue, page_size: usize) {
         0x99,
         b"read after grow",
     );
-    check(
-        unsafe { zx_vmar_unmap(root_vmar, addr, page_size) },
-        b"unmap",
-    );
+    check(zx_vmar_unmap(root_vmar, addr, page_size), b"unmap");
     zx::debug_write(b"ok\n");
 }
 
@@ -1004,36 +846,28 @@ fn test_decommit_middle(root_vmar: HandleValue, page_size: usize) {
     zx::debug_write(b"  decommit_middle: ");
     let mut vmo: HandleValue = 0;
     check(
-        unsafe { zx_vmo_create((page_size * 3) as u64, 0, &mut vmo) },
+        zx_vmo_create((page_size * 3) as u64, 0, &mut vmo),
         b"create",
     );
     // Write data to all 3 pages
     let d0 = [0xAAu8; 8];
     let d1 = [0xBBu8; 8];
     let d2 = [0xCCu8; 8];
-    check(unsafe { zx_vmo_write(vmo, d0.as_ptr(), 0, 8) }, b"w0");
-    check(
-        unsafe { zx_vmo_write(vmo, d1.as_ptr(), page_size as u64, 8) },
-        b"w1",
-    );
-    check(
-        unsafe { zx_vmo_write(vmo, d2.as_ptr(), (page_size * 2) as u64, 8) },
-        b"w2",
-    );
+    check(zx_vmo_write(vmo, &d0, 8), b"w0");
+    check(zx_vmo_write(vmo, &d1, page_size as u64), b"w1");
+    check(zx_vmo_write(vmo, &d2, (page_size * 2) as u64), b"w2");
 
     let mut addr: usize = 0;
     check(
-        unsafe {
-            zx_vmar_map(
-                root_vmar,
-                ZX_VM_PERM_READ | ZX_VM_PERM_WRITE,
-                0,
-                vmo,
-                0,
-                page_size * 3,
-                &mut addr,
-            )
-        },
+        zx_vmar_map(
+            root_vmar,
+            ZX_VM_PERM_READ | ZX_VM_PERM_WRITE,
+            0,
+            vmo,
+            0,
+            page_size * 3,
+            &mut addr,
+        ),
         b"map",
     );
     assert_eq_u8(
@@ -1051,10 +885,7 @@ fn test_decommit_middle(root_vmar: HandleValue, page_size: usize) {
         0xCC,
         b"p2",
     );
-    check(
-        unsafe { zx_vmar_unmap(root_vmar, addr, page_size * 3) },
-        b"unmap",
-    );
+    check(zx_vmar_unmap(root_vmar, addr, page_size * 3), b"unmap");
     zx::debug_write(b"ok\n");
 }
 
@@ -1062,25 +893,20 @@ fn test_decommit_middle(root_vmar: HandleValue, page_size: usize) {
 fn test_basic_allocate(root_vmar: HandleValue, page_size: usize) {
     zx::debug_write(b"  basic_allocate: ");
     let mut vmo: HandleValue = 0;
-    check(
-        unsafe { zx_vmo_create(page_size as u64, 0, &mut vmo) },
-        b"create",
-    );
+    check(zx_vmo_create(page_size as u64, 0, &mut vmo), b"create");
     let data = [0x11u8; 8];
-    check(unsafe { zx_vmo_write(vmo, data.as_ptr(), 0, 8) }, b"write");
+    check(zx_vmo_write(vmo, &data, 8), b"write");
     let mut addr: usize = 0;
     check(
-        unsafe {
-            zx_vmar_map(
-                root_vmar,
-                ZX_VM_PERM_READ | ZX_VM_PERM_WRITE,
-                0,
-                vmo,
-                0,
-                page_size,
-                &mut addr,
-            )
-        },
+        zx_vmar_map(
+            root_vmar,
+            ZX_VM_PERM_READ | ZX_VM_PERM_WRITE,
+            0,
+            vmo,
+            0,
+            page_size,
+            &mut addr,
+        ),
         b"map",
     );
     assert_eq_u8(
@@ -1088,10 +914,7 @@ fn test_basic_allocate(root_vmar: HandleValue, page_size: usize) {
         0x11,
         b"read",
     );
-    check(
-        unsafe { zx_vmar_unmap(root_vmar, addr, page_size) },
-        b"unmap",
-    );
+    check(zx_vmar_unmap(root_vmar, addr, page_size), b"unmap");
     zx::debug_write(b"ok\n");
 }
 
@@ -1099,41 +922,31 @@ fn test_basic_allocate(root_vmar: HandleValue, page_size: usize) {
 fn test_protect_cow_writable(root_vmar: HandleValue, page_size: usize) {
     zx::debug_write(b"  protect_cow_writable: ");
     let mut parent: HandleValue = 0;
-    check(
-        unsafe { zx_vmo_create(page_size as u64, 0, &mut parent) },
-        b"create",
-    );
+    check(zx_vmo_create(page_size as u64, 0, &mut parent), b"create");
     let data = [0x22u8; 8];
-    check(
-        unsafe { zx_vmo_write(parent, data.as_ptr(), 0, 8) },
-        b"write",
-    );
+    check(zx_vmo_write(parent, &data, 8), b"write");
     let mut child: HandleValue = 0;
     check(
-        unsafe {
-            zx_vmo_create_child(
-                parent,
-                ZX_VMO_CHILD_SNAPSHOT,
-                0,
-                page_size as u64,
-                &mut child,
-            )
-        },
+        zx_vmo_create_child(
+            parent,
+            ZX_VMO_CHILD_SNAPSHOT,
+            0,
+            page_size as u64,
+            &mut child,
+        ),
         b"clone",
     );
     let mut addr: usize = 0;
     check(
-        unsafe {
-            zx_vmar_map(
-                root_vmar,
-                ZX_VM_PERM_READ,
-                0,
-                child,
-                0,
-                page_size,
-                &mut addr,
-            )
-        },
+        zx_vmar_map(
+            root_vmar,
+            ZX_VM_PERM_READ,
+            0,
+            child,
+            0,
+            page_size,
+            &mut addr,
+        ),
         b"map ro",
     );
     assert_eq_u8(
@@ -1143,14 +956,12 @@ fn test_protect_cow_writable(root_vmar: HandleValue, page_size: usize) {
     );
     // Protect to writable
     check(
-        unsafe {
-            zx_vmar_protect(
-                root_vmar,
-                ZX_VM_PERM_READ | ZX_VM_PERM_WRITE,
-                addr,
-                page_size,
-            )
-        },
+        zx_vmar_protect(
+            root_vmar,
+            ZX_VM_PERM_READ | ZX_VM_PERM_WRITE,
+            addr,
+            page_size,
+        ),
         b"protect rw",
     );
     unsafe { core::ptr::write_volatile(addr as *mut u8, 0x33) };
@@ -1159,10 +970,7 @@ fn test_protect_cow_writable(root_vmar: HandleValue, page_size: usize) {
         0x33,
         b"write cow",
     );
-    check(
-        unsafe { zx_vmar_unmap(root_vmar, addr, page_size) },
-        b"unmap",
-    );
+    check(zx_vmar_unmap(root_vmar, addr, page_size), b"unmap");
     zx::debug_write(b"ok\n");
 }
 
@@ -1171,28 +979,23 @@ fn test_map_range_offset(root_vmar: HandleValue, page_size: usize) {
     zx::debug_write(b"  map_range_offset: ");
     let mut vmo: HandleValue = 0;
     check(
-        unsafe { zx_vmo_create((page_size * 4) as u64, 0, &mut vmo) },
+        zx_vmo_create((page_size * 4) as u64, 0, &mut vmo),
         b"create",
     );
     // Write to page 2
     let data = [0x44u8; 8];
-    check(
-        unsafe { zx_vmo_write(vmo, data.as_ptr(), (page_size * 2) as u64, 8) },
-        b"write",
-    );
+    check(zx_vmo_write(vmo, &data, (page_size * 2) as u64), b"write");
     let mut addr: usize = 0;
     check(
-        unsafe {
-            zx_vmar_map(
-                root_vmar,
-                ZX_VM_PERM_READ,
-                0,
-                vmo,
-                page_size * 2,
-                page_size,
-                &mut addr,
-            )
-        },
+        zx_vmar_map(
+            root_vmar,
+            ZX_VM_PERM_READ,
+            0,
+            vmo,
+            page_size * 2,
+            page_size,
+            &mut addr,
+        ),
         b"map offset",
     );
     assert_eq_u8(
@@ -1200,10 +1003,7 @@ fn test_map_range_offset(root_vmar: HandleValue, page_size: usize) {
         0x44,
         b"read",
     );
-    check(
-        unsafe { zx_vmar_unmap(root_vmar, addr, page_size) },
-        b"unmap",
-    );
+    check(zx_vmar_unmap(root_vmar, addr, page_size), b"unmap");
     zx::debug_write(b"ok\n");
 }
 
@@ -1213,41 +1013,37 @@ fn test_overwrite_merge(root_vmar: HandleValue, page_size: usize) {
     let pages = 4;
     let mut vmo: HandleValue = 0;
     check(
-        unsafe { zx_vmo_create((page_size * pages) as u64, 0, &mut vmo) },
+        zx_vmo_create((page_size * pages) as u64, 0, &mut vmo),
         b"create",
     );
     let data = [0x55u8; 8];
-    check(unsafe { zx_vmo_write(vmo, data.as_ptr(), 0, 8) }, b"write");
+    check(zx_vmo_write(vmo, &data, 8), b"write");
     let mut addr: usize = 0;
     check(
-        unsafe {
-            zx_vmar_map(
-                root_vmar,
-                ZX_VM_PERM_READ | ZX_VM_PERM_WRITE,
-                0,
-                vmo,
-                0,
-                page_size * pages,
-                &mut addr,
-            )
-        },
+        zx_vmar_map(
+            root_vmar,
+            ZX_VM_PERM_READ | ZX_VM_PERM_WRITE,
+            0,
+            vmo,
+            0,
+            page_size * pages,
+            &mut addr,
+        ),
         b"map",
     );
     // Protect middle pages to RO
     check(
-        unsafe { zx_vmar_protect(root_vmar, ZX_VM_PERM_READ, addr + page_size, page_size * 2) },
+        zx_vmar_protect(root_vmar, ZX_VM_PERM_READ, addr + page_size, page_size * 2),
         b"protect mid ro",
     );
     // Re-protect back to RW (merge)
     check(
-        unsafe {
-            zx_vmar_protect(
-                root_vmar,
-                ZX_VM_PERM_READ | ZX_VM_PERM_WRITE,
-                addr,
-                page_size * pages,
-            )
-        },
+        zx_vmar_protect(
+            root_vmar,
+            ZX_VM_PERM_READ | ZX_VM_PERM_WRITE,
+            addr,
+            page_size * pages,
+        ),
         b"protect all rw",
     );
     // All pages writable again
@@ -1261,10 +1057,7 @@ fn test_overwrite_merge(root_vmar: HandleValue, page_size: usize) {
             b"verify merge",
         );
     }
-    check(
-        unsafe { zx_vmar_unmap(root_vmar, addr, page_size * pages) },
-        b"unmap",
-    );
+    check(zx_vmar_unmap(root_vmar, addr, page_size * pages), b"unmap");
     zx::debug_write(b"ok\n");
 }
 
@@ -1272,59 +1065,43 @@ fn test_overwrite_merge(root_vmar: HandleValue, page_size: usize) {
 fn test_clone_commit_via_mapping(root_vmar: HandleValue, page_size: usize) {
     zx::debug_write(b"  clone_commit_mapping: ");
     let mut parent: HandleValue = 0;
-    check(
-        unsafe { zx_vmo_create(page_size as u64, 0, &mut parent) },
-        b"create",
-    );
+    check(zx_vmo_create(page_size as u64, 0, &mut parent), b"create");
     let data = [0x66u8; 8];
-    check(
-        unsafe { zx_vmo_write(parent, data.as_ptr(), 0, 8) },
-        b"write",
-    );
+    check(zx_vmo_write(parent, &data, 8), b"write");
     let mut child: HandleValue = 0;
     check(
-        unsafe {
-            zx_vmo_create_child(
-                parent,
-                ZX_VMO_CHILD_SNAPSHOT,
-                0,
-                page_size as u64,
-                &mut child,
-            )
-        },
+        zx_vmo_create_child(
+            parent,
+            ZX_VMO_CHILD_SNAPSHOT,
+            0,
+            page_size as u64,
+            &mut child,
+        ),
         b"clone",
     );
     let mut addr: usize = 0;
     check(
-        unsafe {
-            zx_vmar_map(
-                root_vmar,
-                ZX_VM_PERM_READ | ZX_VM_PERM_WRITE,
-                0,
-                child,
-                0,
-                page_size,
-                &mut addr,
-            )
-        },
+        zx_vmar_map(
+            root_vmar,
+            ZX_VM_PERM_READ | ZX_VM_PERM_WRITE,
+            0,
+            child,
+            0,
+            page_size,
+            &mut addr,
+        ),
         b"map",
     );
     // Write to clone triggers COW commit
     unsafe { core::ptr::write_volatile(addr as *mut u8, 0x77) };
     // Read back from clone via VMO API
     let mut buf = [0u8; 1];
-    check(
-        unsafe { zx::sys::zx_vmo_read(child, buf.as_mut_ptr(), 0, 1) },
-        b"vmo_read",
-    );
+    check(zx::sys::zx_vmo_read(child, &mut buf, 1), b"vmo_read");
     if buf[0] != 0x77 {
         zx::debug_write(b"FAIL commit\n");
         zx::Process::exit(1);
     }
-    check(
-        unsafe { zx_vmar_unmap(root_vmar, addr, page_size) },
-        b"unmap",
-    );
+    check(zx_vmar_unmap(root_vmar, addr, page_size), b"unmap");
     zx::debug_write(b"ok\n");
 }
 
@@ -1332,43 +1109,33 @@ fn test_clone_commit_via_mapping(root_vmar: HandleValue, page_size: usize) {
 fn test_many_clone_mapping(root_vmar: HandleValue, page_size: usize) {
     zx::debug_write(b"  many_clone_mapping: ");
     let mut parent: HandleValue = 0;
-    check(
-        unsafe { zx_vmo_create(page_size as u64, 0, &mut parent) },
-        b"create",
-    );
+    check(zx_vmo_create(page_size as u64, 0, &mut parent), b"create");
     let data = [0x88u8; 8];
-    check(
-        unsafe { zx_vmo_write(parent, data.as_ptr(), 0, 8) },
-        b"write",
-    );
+    check(zx_vmo_write(parent, &data, 8), b"write");
 
     let mut addrs = [0usize; 4];
     let mut children = [0u32; 4];
     for i in 0..4 {
         check(
-            unsafe {
-                zx_vmo_create_child(
-                    parent,
-                    ZX_VMO_CHILD_SNAPSHOT,
-                    0,
-                    page_size as u64,
-                    &mut children[i],
-                )
-            },
+            zx_vmo_create_child(
+                parent,
+                ZX_VMO_CHILD_SNAPSHOT,
+                0,
+                page_size as u64,
+                &mut children[i],
+            ),
             b"clone",
         );
         check(
-            unsafe {
-                zx_vmar_map(
-                    root_vmar,
-                    ZX_VM_PERM_READ,
-                    0,
-                    children[i],
-                    0,
-                    page_size,
-                    &mut addrs[i],
-                )
-            },
+            zx_vmar_map(
+                root_vmar,
+                ZX_VM_PERM_READ,
+                0,
+                children[i],
+                0,
+                page_size,
+                &mut addrs[i],
+            ),
             b"map",
         );
         assert_eq_u8(
@@ -1378,10 +1145,7 @@ fn test_many_clone_mapping(root_vmar: HandleValue, page_size: usize) {
         );
     }
     for addr in &addrs {
-        check(
-            unsafe { zx_vmar_unmap(root_vmar, *addr, page_size) },
-            b"unmap",
-        );
+        check(zx_vmar_unmap(root_vmar, *addr, page_size), b"unmap");
     }
     zx::debug_write(b"ok\n");
 }
@@ -1390,25 +1154,20 @@ fn test_many_clone_mapping(root_vmar: HandleValue, page_size: usize) {
 fn test_unaligned_sub_page(root_vmar: HandleValue, page_size: usize) {
     zx::debug_write(b"  unaligned_sub_page: ");
     let mut vmo: HandleValue = 0;
-    check(
-        unsafe { zx_vmo_create(page_size as u64, 0, &mut vmo) },
-        b"create",
-    );
+    check(zx_vmo_create(page_size as u64, 0, &mut vmo), b"create");
     let data = [0xFFu8; 64];
-    check(unsafe { zx_vmo_write(vmo, data.as_ptr(), 0, 64) }, b"write");
+    check(zx_vmo_write(vmo, &data, 64), b"write");
     let mut addr: usize = 0;
     check(
-        unsafe {
-            zx_vmar_map(
-                root_vmar,
-                ZX_VM_PERM_READ | ZX_VM_PERM_WRITE,
-                0,
-                vmo,
-                0,
-                page_size,
-                &mut addr,
-            )
-        },
+        zx_vmar_map(
+            root_vmar,
+            ZX_VM_PERM_READ | ZX_VM_PERM_WRITE,
+            0,
+            vmo,
+            0,
+            page_size,
+            &mut addr,
+        ),
         b"map",
     );
     // First byte should be 0xFF
@@ -1419,10 +1178,7 @@ fn test_unaligned_sub_page(root_vmar: HandleValue, page_size: usize) {
     );
     // Zero via VMO op
     let zeros = [0u8; 16];
-    check(
-        unsafe { zx_vmo_write(vmo, zeros.as_ptr(), 8, 16) },
-        b"zero write",
-    );
+    check(zx_vmo_write(vmo, &zeros[..8], 16), b"zero write");
     // Byte at offset 8 should now be 0
     assert_eq_u8(
         unsafe { core::ptr::read_volatile((addr + 8) as *const u8) },
@@ -1435,10 +1191,7 @@ fn test_unaligned_sub_page(root_vmar: HandleValue, page_size: usize) {
         0xFF,
         b"unchanged",
     );
-    check(
-        unsafe { zx_vmar_unmap(root_vmar, addr, page_size) },
-        b"unmap",
-    );
+    check(zx_vmar_unmap(root_vmar, addr, page_size), b"unmap");
     zx::debug_write(b"ok\n");
 }
 
@@ -1447,25 +1200,20 @@ fn test_contiguous_map_unmap(root_vmar: HandleValue, page_size: usize) {
     zx::debug_write(b"  contiguous_map_unmap: ");
     // Create a regular VMO (contiguous needs BTI, use regular for mapping test)
     let mut vmo: HandleValue = 0;
-    check(
-        unsafe { zx_vmo_create(page_size as u64, 0, &mut vmo) },
-        b"create",
-    );
+    check(zx_vmo_create(page_size as u64, 0, &mut vmo), b"create");
     let data = [0xDDu8; 8];
-    check(unsafe { zx_vmo_write(vmo, data.as_ptr(), 0, 8) }, b"write");
+    check(zx_vmo_write(vmo, &data, 8), b"write");
     let mut addr: usize = 0;
     check(
-        unsafe {
-            zx_vmar_map(
-                root_vmar,
-                ZX_VM_PERM_READ | ZX_VM_PERM_WRITE,
-                0,
-                vmo,
-                0,
-                page_size,
-                &mut addr,
-            )
-        },
+        zx_vmar_map(
+            root_vmar,
+            ZX_VM_PERM_READ | ZX_VM_PERM_WRITE,
+            0,
+            vmo,
+            0,
+            page_size,
+            &mut addr,
+        ),
         b"map",
     );
     assert_eq_u8(
@@ -1473,10 +1221,7 @@ fn test_contiguous_map_unmap(root_vmar: HandleValue, page_size: usize) {
         0xDD,
         b"read",
     );
-    check(
-        unsafe { zx_vmar_unmap(root_vmar, addr, page_size) },
-        b"unmap",
-    );
+    check(zx_vmar_unmap(root_vmar, addr, page_size), b"unmap");
     zx::debug_write(b"ok\n");
 }
 
@@ -1485,43 +1230,36 @@ fn test_many_clone_mapping_offset(root_vmar: HandleValue, page_size: usize) {
     zx::debug_write(b"  clone_mapping_offset: ");
     let mut parent: HandleValue = 0;
     check(
-        unsafe { zx_vmo_create((page_size * 2) as u64, 0, &mut parent) },
+        zx_vmo_create((page_size * 2) as u64, 0, &mut parent),
         b"create",
     );
     let d0 = [0xA1u8; 8];
     let d1 = [0xB2u8; 8];
-    check(unsafe { zx_vmo_write(parent, d0.as_ptr(), 0, 8) }, b"w0");
-    check(
-        unsafe { zx_vmo_write(parent, d1.as_ptr(), page_size as u64, 8) },
-        b"w1",
-    );
+    check(zx_vmo_write(parent, &d0, 8), b"w0");
+    check(zx_vmo_write(parent, &d1, page_size as u64), b"w1");
     let mut child: HandleValue = 0;
     check(
-        unsafe {
-            zx_vmo_create_child(
-                parent,
-                ZX_VMO_CHILD_SNAPSHOT,
-                0,
-                (page_size * 2) as u64,
-                &mut child,
-            )
-        },
+        zx_vmo_create_child(
+            parent,
+            ZX_VMO_CHILD_SNAPSHOT,
+            0,
+            (page_size * 2) as u64,
+            &mut child,
+        ),
         b"clone",
     );
     // Map only second page of clone
     let mut addr: usize = 0;
     check(
-        unsafe {
-            zx_vmar_map(
-                root_vmar,
-                ZX_VM_PERM_READ,
-                0,
-                child,
-                page_size,
-                page_size,
-                &mut addr,
-            )
-        },
+        zx_vmar_map(
+            root_vmar,
+            ZX_VM_PERM_READ,
+            0,
+            child,
+            page_size,
+            page_size,
+            &mut addr,
+        ),
         b"map offset",
     );
     assert_eq_u8(
@@ -1529,10 +1267,7 @@ fn test_many_clone_mapping_offset(root_vmar: HandleValue, page_size: usize) {
         0xB2,
         b"read",
     );
-    check(
-        unsafe { zx_vmar_unmap(root_vmar, addr, page_size) },
-        b"unmap",
-    );
+    check(zx_vmar_unmap(root_vmar, addr, page_size), b"unmap");
     zx::debug_write(b"ok\n");
 }
 
@@ -1540,57 +1275,45 @@ fn test_many_clone_mapping_offset(root_vmar: HandleValue, page_size: usize) {
 fn test_vmar_write_clone_and_parent(root_vmar: HandleValue, page_size: usize) {
     zx::debug_write(b"  write_clone_parent: ");
     let mut parent: HandleValue = 0;
-    check(
-        unsafe { zx_vmo_create(page_size as u64, 0, &mut parent) },
-        b"create",
-    );
+    check(zx_vmo_create(page_size as u64, 0, &mut parent), b"create");
     let data = [0x10u8; 8];
-    check(
-        unsafe { zx_vmo_write(parent, data.as_ptr(), 0, 8) },
-        b"write",
-    );
+    check(zx_vmo_write(parent, &data, 8), b"write");
     let mut child: HandleValue = 0;
     check(
-        unsafe {
-            zx_vmo_create_child(
-                parent,
-                ZX_VMO_CHILD_SNAPSHOT,
-                0,
-                page_size as u64,
-                &mut child,
-            )
-        },
+        zx_vmo_create_child(
+            parent,
+            ZX_VMO_CHILD_SNAPSHOT,
+            0,
+            page_size as u64,
+            &mut child,
+        ),
         b"clone",
     );
     // Map both
     let mut parent_addr: usize = 0;
     let mut child_addr: usize = 0;
     check(
-        unsafe {
-            zx_vmar_map(
-                root_vmar,
-                ZX_VM_PERM_READ | ZX_VM_PERM_WRITE,
-                0,
-                parent,
-                0,
-                page_size,
-                &mut parent_addr,
-            )
-        },
+        zx_vmar_map(
+            root_vmar,
+            ZX_VM_PERM_READ | ZX_VM_PERM_WRITE,
+            0,
+            parent,
+            0,
+            page_size,
+            &mut parent_addr,
+        ),
         b"map parent",
     );
     check(
-        unsafe {
-            zx_vmar_map(
-                root_vmar,
-                ZX_VM_PERM_READ | ZX_VM_PERM_WRITE,
-                0,
-                child,
-                0,
-                page_size,
-                &mut child_addr,
-            )
-        },
+        zx_vmar_map(
+            root_vmar,
+            ZX_VM_PERM_READ | ZX_VM_PERM_WRITE,
+            0,
+            child,
+            0,
+            page_size,
+            &mut child_addr,
+        ),
         b"map child",
     );
     // Write different values
@@ -1608,11 +1331,11 @@ fn test_vmar_write_clone_and_parent(root_vmar: HandleValue, page_size: usize) {
         b"parent",
     );
     check(
-        unsafe { zx_vmar_unmap(root_vmar, parent_addr, page_size) },
+        zx_vmar_unmap(root_vmar, parent_addr, page_size),
         b"unmap parent",
     );
     check(
-        unsafe { zx_vmar_unmap(root_vmar, child_addr, page_size) },
+        zx_vmar_unmap(root_vmar, child_addr, page_size),
         b"unmap child",
     );
     zx::debug_write(b"ok\n");
@@ -1623,44 +1346,36 @@ fn test_protect_over_demand_paged(root_vmar: HandleValue, page_size: usize) {
     zx::debug_write(b"  protect_demand_paged: ");
     let mut vmo: HandleValue = 0;
     check(
-        unsafe { zx_vmo_create((page_size * 4) as u64, 0, &mut vmo) },
+        zx_vmo_create((page_size * 4) as u64, 0, &mut vmo),
         b"create",
     );
     let mut addr: usize = 0;
     check(
-        unsafe {
-            zx_vmar_map(
-                root_vmar,
-                ZX_VM_PERM_READ | ZX_VM_PERM_WRITE,
-                0,
-                vmo,
-                0,
-                page_size * 4,
-                &mut addr,
-            )
-        },
+        zx_vmar_map(
+            root_vmar,
+            ZX_VM_PERM_READ | ZX_VM_PERM_WRITE,
+            0,
+            vmo,
+            0,
+            page_size * 4,
+            &mut addr,
+        ),
         b"map",
     );
     // Protect without committing first
     check(
-        unsafe { zx_vmar_protect(root_vmar, ZX_VM_PERM_READ, addr, page_size * 4) },
+        zx_vmar_protect(root_vmar, ZX_VM_PERM_READ, addr, page_size * 4),
         b"protect ro",
     );
     // Now commit by writing via VMO API, then verify read through mapping
     let data = [0x99u8; 8];
-    check(
-        unsafe { zx_vmo_write(vmo, data.as_ptr(), 0, 8) },
-        b"vmo_write",
-    );
+    check(zx_vmo_write(vmo, &data, 8), b"vmo_write");
     assert_eq_u8(
         unsafe { core::ptr::read_volatile(addr as *const u8) },
         0x99,
         b"read",
     );
-    check(
-        unsafe { zx_vmar_unmap(root_vmar, addr, page_size * 4) },
-        b"unmap",
-    );
+    check(zx_vmar_unmap(root_vmar, addr, page_size * 4), b"unmap");
     zx::debug_write(b"ok\n");
 }
 
@@ -1668,16 +1383,13 @@ fn test_protect_over_demand_paged(root_vmar: HandleValue, page_size: usize) {
 fn test_op_range_rights(root_vmar: HandleValue, page_size: usize) {
     zx::debug_write(b"  op_range_rights: ");
     let mut vmo: HandleValue = 0;
-    check(
-        unsafe { zx_vmo_create(page_size as u64, 0, &mut vmo) },
-        b"create",
-    );
+    check(zx_vmo_create(page_size as u64, 0, &mut vmo), b"create");
     let data = [0xABu8; 8];
-    check(unsafe { zx_vmo_write(vmo, data.as_ptr(), 0, 8) }, b"write");
+    check(zx_vmo_write(vmo, &data, 8), b"write");
     // Map read-only
     let mut addr: usize = 0;
     check(
-        unsafe { zx_vmar_map(root_vmar, ZX_VM_PERM_READ, 0, vmo, 0, page_size, &mut addr) },
+        zx_vmar_map(root_vmar, ZX_VM_PERM_READ, 0, vmo, 0, page_size, &mut addr),
         b"map ro",
     );
     assert_eq_u8(
@@ -1685,10 +1397,7 @@ fn test_op_range_rights(root_vmar: HandleValue, page_size: usize) {
         0xAB,
         b"read",
     );
-    check(
-        unsafe { zx_vmar_unmap(root_vmar, addr, page_size) },
-        b"unmap",
-    );
+    check(zx_vmar_unmap(root_vmar, addr, page_size), b"unmap");
     zx::debug_write(b"ok\n");
 }
 
@@ -1698,22 +1407,20 @@ fn test_allow_faults(root_vmar: HandleValue, page_size: usize) {
     let pages = 8;
     let mut vmo: HandleValue = 0;
     check(
-        unsafe { zx_vmo_create((page_size * pages) as u64, 0, &mut vmo) },
+        zx_vmo_create((page_size * pages) as u64, 0, &mut vmo),
         b"create",
     );
     let mut addr: usize = 0;
     check(
-        unsafe {
-            zx_vmar_map(
-                root_vmar,
-                ZX_VM_PERM_READ | ZX_VM_PERM_WRITE,
-                0,
-                vmo,
-                0,
-                page_size * pages,
-                &mut addr,
-            )
-        },
+        zx_vmar_map(
+            root_vmar,
+            ZX_VM_PERM_READ | ZX_VM_PERM_WRITE,
+            0,
+            vmo,
+            0,
+            page_size * pages,
+            &mut addr,
+        ),
         b"map",
     );
     // Touch each page (demand fault)
@@ -1727,10 +1434,7 @@ fn test_allow_faults(root_vmar: HandleValue, page_size: usize) {
             b"verify fault",
         );
     }
-    check(
-        unsafe { zx_vmar_unmap(root_vmar, addr, page_size * pages) },
-        b"unmap",
-    );
+    check(zx_vmar_unmap(root_vmar, addr, page_size * pages), b"unmap");
     zx::debug_write(b"ok\n");
 }
 
@@ -1740,22 +1444,20 @@ fn test_range_op_commit(root_vmar: HandleValue, page_size: usize) {
     let pages = 4;
     let mut vmo: HandleValue = 0;
     check(
-        unsafe { zx_vmo_create((page_size * pages) as u64, 0, &mut vmo) },
+        zx_vmo_create((page_size * pages) as u64, 0, &mut vmo),
         b"create",
     );
     let mut addr: usize = 0;
     check(
-        unsafe {
-            zx_vmar_map(
-                root_vmar,
-                ZX_VM_PERM_READ | ZX_VM_PERM_WRITE,
-                0,
-                vmo,
-                0,
-                page_size * pages,
-                &mut addr,
-            )
-        },
+        zx_vmar_map(
+            root_vmar,
+            ZX_VM_PERM_READ | ZX_VM_PERM_WRITE,
+            0,
+            vmo,
+            0,
+            page_size * pages,
+            &mut addr,
+        ),
         b"map",
     );
     // Commit by writing
@@ -1770,10 +1472,7 @@ fn test_range_op_commit(root_vmar: HandleValue, page_size: usize) {
             b"committed",
         );
     }
-    check(
-        unsafe { zx_vmar_unmap(root_vmar, addr, page_size * pages) },
-        b"unmap",
-    );
+    check(zx_vmar_unmap(root_vmar, addr, page_size * pages), b"unmap");
     zx::debug_write(b"ok\n");
 }
 
@@ -1781,19 +1480,13 @@ fn test_range_op_commit(root_vmar: HandleValue, page_size: usize) {
 fn test_unaligned_committed(root_vmar: HandleValue, page_size: usize) {
     zx::debug_write(b"  unaligned_committed: ");
     let mut vmo: HandleValue = 0;
-    check(
-        unsafe { zx_vmo_create(page_size as u64, 0, &mut vmo) },
-        b"create",
-    );
+    check(zx_vmo_create(page_size as u64, 0, &mut vmo), b"create");
     // Write at non-aligned offset
     let data = [0xBBu8; 7];
-    check(
-        unsafe { zx_vmo_write(vmo, data.as_ptr(), 13, 7) },
-        b"write unaligned",
-    );
+    check(zx_vmo_write(vmo, &data, 7), b"write unaligned");
     let mut addr: usize = 0;
     check(
-        unsafe { zx_vmar_map(root_vmar, ZX_VM_PERM_READ, 0, vmo, 0, page_size, &mut addr) },
+        zx_vmar_map(root_vmar, ZX_VM_PERM_READ, 0, vmo, 0, page_size, &mut addr),
         b"map",
     );
     assert_eq_u8(
@@ -1801,10 +1494,7 @@ fn test_unaligned_committed(root_vmar: HandleValue, page_size: usize) {
         0xBB,
         b"read",
     );
-    check(
-        unsafe { zx_vmar_unmap(root_vmar, addr, page_size) },
-        b"unmap",
-    );
+    check(zx_vmar_unmap(root_vmar, addr, page_size), b"unmap");
     zx::debug_write(b"ok\n");
 }
 
@@ -1812,25 +1502,20 @@ fn test_unaligned_committed(root_vmar: HandleValue, page_size: usize) {
 fn test_unmap_contiguous(root_vmar: HandleValue, page_size: usize) {
     zx::debug_write(b"  unmap_contiguous: ");
     let mut vmo: HandleValue = 0;
-    check(
-        unsafe { zx_vmo_create(page_size as u64, 0, &mut vmo) },
-        b"create",
-    );
+    check(zx_vmo_create(page_size as u64, 0, &mut vmo), b"create");
     let data = [0xDDu8; 8];
-    check(unsafe { zx_vmo_write(vmo, data.as_ptr(), 0, 8) }, b"write");
+    check(zx_vmo_write(vmo, &data, 8), b"write");
     let mut addr: usize = 0;
     check(
-        unsafe {
-            zx_vmar_map(
-                root_vmar,
-                ZX_VM_PERM_READ | ZX_VM_PERM_WRITE,
-                0,
-                vmo,
-                0,
-                page_size,
-                &mut addr,
-            )
-        },
+        zx_vmar_map(
+            root_vmar,
+            ZX_VM_PERM_READ | ZX_VM_PERM_WRITE,
+            0,
+            vmo,
+            0,
+            page_size,
+            &mut addr,
+        ),
         b"map",
     );
     assert_eq_u8(
@@ -1838,9 +1523,6 @@ fn test_unmap_contiguous(root_vmar: HandleValue, page_size: usize) {
         0xDD,
         b"read",
     );
-    check(
-        unsafe { zx_vmar_unmap(root_vmar, addr, page_size) },
-        b"unmap",
-    );
+    check(zx_vmar_unmap(root_vmar, addr, page_size), b"unmap");
     zx::debug_write(b"ok\n");
 }

@@ -33,7 +33,7 @@ fn assert_ok(s: ZxStatus, name: &[u8], msg: &[u8]) {
 
 fn vmo_create(size: u64) -> HandleValue {
     let mut h: HandleValue = 0;
-    let s = unsafe { zx_vmo_create(size, 0, &mut h) };
+    let s = zx_vmo_create(size, 0, &mut h);
     if s != ZX_OK {
         fail(b"vmo_create", b"failed");
     }
@@ -48,19 +48,19 @@ fn op_range_commit_decommit() {
 
     // Commit first page (op=1 = ZX_VMO_OP_COMMIT)
     assert_ok(
-        unsafe { zx_vmo_op_range(h, 1, 0, page_size, core::ptr::null_mut(), 0) },
+        zx_vmo_op_range(h, 1, 0, page_size, &mut []),
         name,
         b"commit",
     );
 
     // Decommit first page (op=2 = ZX_VMO_OP_DECOMMIT)
     assert_ok(
-        unsafe { zx_vmo_op_range(h, 2, 0, page_size, core::ptr::null_mut(), 0) },
+        zx_vmo_op_range(h, 2, 0, page_size, &mut []),
         name,
         b"decommit",
     );
 
-    unsafe { zx_handle_close(h) };
+    zx_handle_close(h);
     pass(name);
 }
 
@@ -71,12 +71,12 @@ fn op_range_out_of_bounds() {
     let h = vmo_create(page_size);
 
     // Commit beyond VMO size -> OUT_OF_RANGE
-    let s = unsafe { zx_vmo_op_range(h, 1, page_size, page_size, core::ptr::null_mut(), 0) };
+    let s = zx_vmo_op_range(h, 1, page_size, page_size, &mut []);
     if s == ZX_OK {
         fail(name, b"commit beyond size should fail");
     }
 
-    unsafe { zx_handle_close(h) };
+    zx_handle_close(h);
     pass(name);
 }
 
@@ -88,25 +88,23 @@ fn read_without_read_right() {
     // Dup without READ
     let mut wo: HandleValue = 0;
     assert_ok(
-        unsafe {
-            zx_handle_duplicate(
-                h,
-                ZX_RIGHT_WRITE | ZX_RIGHT_WAIT | ZX_RIGHT_INSPECT,
-                &mut wo,
-            )
-        },
+        zx_handle_duplicate(
+            h,
+            ZX_RIGHT_WRITE | ZX_RIGHT_WAIT | ZX_RIGHT_INSPECT,
+            &mut wo,
+        ),
         name,
         b"dup",
     );
 
     let mut buf = [0u8; 16];
-    let s = unsafe { zx_vmo_read(wo, buf.as_mut_ptr(), 0, buf.len()) };
+    let s = zx_vmo_read(wo, &mut buf, 0);
     if s != ZX_ERR_ACCESS_DENIED {
         fail(name, b"expected ACCESS_DENIED");
     }
 
-    unsafe { zx_handle_close(wo) };
-    unsafe { zx_handle_close(h) };
+    zx_handle_close(wo);
+    zx_handle_close(h);
     pass(name);
 }
 
@@ -118,21 +116,19 @@ fn write_without_write_right() {
     // Dup without WRITE
     let mut ro: HandleValue = 0;
     assert_ok(
-        unsafe {
-            zx_handle_duplicate(h, ZX_RIGHT_READ | ZX_RIGHT_WAIT | ZX_RIGHT_INSPECT, &mut ro)
-        },
+        zx_handle_duplicate(h, ZX_RIGHT_READ | ZX_RIGHT_WAIT | ZX_RIGHT_INSPECT, &mut ro),
         name,
         b"dup",
     );
 
     let data = [0xAAu8; 16];
-    let s = unsafe { zx_vmo_write(ro, data.as_ptr(), 0, data.len()) };
+    let s = zx_vmo_write(ro, &data, 0);
     if s != ZX_ERR_ACCESS_DENIED {
         fail(name, b"expected ACCESS_DENIED");
     }
 
-    unsafe { zx_handle_close(ro) };
-    unsafe { zx_handle_close(h) };
+    zx_handle_close(ro);
+    zx_handle_close(h);
     pass(name);
 }
 

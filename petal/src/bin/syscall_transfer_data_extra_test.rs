@@ -41,7 +41,7 @@ fn assert_status(got: ZxStatus, expected: ZxStatus, name: &[u8], msg: &[u8]) {
 
 fn vmo_create(size: u64) -> HandleValue {
     let mut h: HandleValue = 0;
-    let s = unsafe { zx_vmo_create(size, 0, &mut h) };
+    let s = zx_vmo_create(size, 0, &mut h);
     if s != ZX_OK {
         fail(b"vmo_create", b"failed");
     }
@@ -58,27 +58,25 @@ fn missing_write_right_on_dst() {
     // Dup dst without WRITE
     let mut dst_ro: HandleValue = 0;
     assert_ok(
-        unsafe {
-            zx_handle_duplicate(
-                dst,
-                ZX_RIGHT_READ | ZX_RIGHT_WAIT | ZX_RIGHT_INSPECT,
-                &mut dst_ro,
-            )
-        },
+        zx_handle_duplicate(
+            dst,
+            ZX_RIGHT_READ | ZX_RIGHT_WAIT | ZX_RIGHT_INSPECT,
+            &mut dst_ro,
+        ),
         name,
         b"dup dst",
     );
 
     assert_status(
-        unsafe { zx_vmo_transfer_data(dst_ro, 0, 0, page_size, src, 0) },
+        zx_vmo_transfer_data(dst_ro, 0, 0, page_size, src, 0),
         ZX_ERR_ACCESS_DENIED,
         name,
         b"",
     );
 
-    unsafe { zx_handle_close(dst_ro) };
-    unsafe { zx_handle_close(src) };
-    unsafe { zx_handle_close(dst) };
+    zx_handle_close(dst_ro);
+    zx_handle_close(src);
+    zx_handle_close(dst);
     pass(name);
 }
 
@@ -92,27 +90,25 @@ fn missing_read_right_on_src() {
     // Dup src without READ
     let mut src_wo: HandleValue = 0;
     assert_ok(
-        unsafe {
-            zx_handle_duplicate(
-                src,
-                ZX_RIGHT_WRITE | ZX_RIGHT_WAIT | ZX_RIGHT_INSPECT,
-                &mut src_wo,
-            )
-        },
+        zx_handle_duplicate(
+            src,
+            ZX_RIGHT_WRITE | ZX_RIGHT_WAIT | ZX_RIGHT_INSPECT,
+            &mut src_wo,
+        ),
         name,
         b"dup src",
     );
 
     assert_status(
-        unsafe { zx_vmo_transfer_data(dst, 0, 0, page_size, src_wo, 0) },
+        zx_vmo_transfer_data(dst, 0, 0, page_size, src_wo, 0),
         ZX_ERR_ACCESS_DENIED,
         name,
         b"",
     );
 
-    unsafe { zx_handle_close(src_wo) };
-    unsafe { zx_handle_close(src) };
-    unsafe { zx_handle_close(dst) };
+    zx_handle_close(src_wo);
+    zx_handle_close(src);
+    zx_handle_close(dst);
     pass(name);
 }
 
@@ -122,15 +118,11 @@ fn wrong_type() {
     let page_size = zx_system_get_page_size() as u64;
     let vmo = vmo_create(page_size);
     let mut event: HandleValue = 0;
-    assert_ok(
-        unsafe { zx_event_create(0, &mut event) },
-        name,
-        b"event create",
-    );
+    assert_ok(zx_event_create(0, &mut event), name, b"event create");
 
     // Event as dst
     assert_status(
-        unsafe { zx_vmo_transfer_data(event, 0, 0, page_size, vmo, 0) },
+        zx_vmo_transfer_data(event, 0, 0, page_size, vmo, 0),
         ZX_ERR_WRONG_TYPE,
         name,
         b"event as dst",
@@ -138,14 +130,14 @@ fn wrong_type() {
 
     // Event as src
     assert_status(
-        unsafe { zx_vmo_transfer_data(vmo, 0, 0, page_size, event, 0) },
+        zx_vmo_transfer_data(vmo, 0, 0, page_size, event, 0),
         ZX_ERR_WRONG_TYPE,
         name,
         b"event as src",
     );
 
-    unsafe { zx_handle_close(event) };
-    unsafe { zx_handle_close(vmo) };
+    zx_handle_close(event);
+    zx_handle_close(vmo);
     pass(name);
 }
 
@@ -158,15 +150,11 @@ fn basic_transfer() {
 
     // Write data to src
     let src_data = vec![0xAAu8; page_size];
-    assert_ok(
-        unsafe { zx_vmo_write(src, src_data.as_ptr(), 0, page_size) },
-        name,
-        b"write src",
-    );
+    assert_ok(zx_vmo_write(src, &src_data, 0), name, b"write src");
 
     // Transfer first page of src to second page of dst
     assert_ok(
-        unsafe { zx_vmo_transfer_data(dst, 0, page_size as u64, page_size as u64, src, 0) },
+        zx_vmo_transfer_data(dst, 0, page_size as u64, page_size as u64, src, 0),
         name,
         b"transfer",
     );
@@ -174,7 +162,7 @@ fn basic_transfer() {
     // Read dst second page — should have transferred data
     let mut read_buf = vec![0u8; page_size];
     assert_ok(
-        unsafe { zx_vmo_read(dst, read_buf.as_mut_ptr(), page_size as u64, page_size) },
+        zx_vmo_read(dst, &mut read_buf, page_size as u64),
         name,
         b"read dst",
     );
@@ -184,17 +172,13 @@ fn basic_transfer() {
 
     // Read src first page — should be zeroed
     let mut src_buf = vec![0xFFu8; page_size];
-    assert_ok(
-        unsafe { zx_vmo_read(src, src_buf.as_mut_ptr(), 0, page_size) },
-        name,
-        b"read src",
-    );
+    assert_ok(zx_vmo_read(src, &mut src_buf, 0), name, b"read src");
     if src_buf.iter().any(|&b| b != 0) {
         fail(name, b"src not zeroed");
     }
 
-    unsafe { zx_handle_close(src) };
-    unsafe { zx_handle_close(dst) };
+    zx_handle_close(src);
+    zx_handle_close(dst);
     pass(name);
 }
 

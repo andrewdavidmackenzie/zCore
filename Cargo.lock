@@ -1594,6 +1594,7 @@ name = "petal"
 version = "0.1.0"
 dependencies = [
  "embedded-io",
+ "zerocopy 0.8.59",
  "zircon-abi",
  "zx",
 ]
@@ -2275,6 +2276,7 @@ dependencies = [
 name = "userstart"
 version = "0.1.0"
 dependencies = [
+ "zerocopy 0.8.59",
  "zircon-abi",
 ]
 

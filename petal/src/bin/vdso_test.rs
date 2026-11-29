@@ -9,6 +9,7 @@
 
 extern crate petal;
 
+use zerocopy::IntoBytes;
 use zx::sys::ZX_OK;
 
 /// ZX_PROP_PROCESS_VDSO_BASE_ADDRESS
@@ -42,14 +43,7 @@ pub fn main() {
 
     // Query ZX_PROP_PROCESS_VDSO_BASE_ADDRESS
     let mut vdso_base: usize = 0;
-    let status = unsafe {
-        zx::sys::zx_object_get_property(
-            startup,
-            PROP_VDSO_BASE,
-            &mut vdso_base as *mut usize as *mut u8,
-            core::mem::size_of::<usize>(),
-        )
-    };
+    let status = zx::sys::zx_object_get_property(startup, PROP_VDSO_BASE, vdso_base.as_mut_bytes());
     if status != ZX_OK {
         zx::debug_write(b"vdso_test: FAIL - get_property failed\n");
         zx::Process::exit(1);
@@ -84,9 +78,6 @@ pub fn main() {
     zx::debug_write(b"vdso_test: version_string_len > 0\n");
 
     // Clean up
-    unsafe {
-        zx::sys::zx_handle_close(startup);
-    }
 
     zx::debug_write(b"vdso_test: PASS\n");
 }

@@ -104,7 +104,7 @@ pub struct WaitItem {
 /// This is an opaque 48-byte structure matching the Zircon ABI layout.
 /// The internal union fields depend on the packet type.
 #[repr(C)]
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Default)]
 pub struct PortPacket {
     /// Key associated with the packet.
     pub key: u64,

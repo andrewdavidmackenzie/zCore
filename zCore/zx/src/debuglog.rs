@@ -13,15 +13,17 @@ impl DebugLog {
     /// Create a debug log, optionally readable.
     pub fn create(resource: &Handle, options: u32) -> Result<DebugLog, Status> {
         let mut handle: RawHandle = 0;
-        Status::ok(unsafe { syscall::zx_debuglog_create(resource.raw(), options, &mut handle) })?;
-        unsafe { Ok(DebugLog(Handle::from_raw(handle))) }
+        Status::ok(syscall::zx_debuglog_create(
+            resource.raw(),
+            options,
+            &mut handle,
+        ))?;
+        Ok(DebugLog(Handle::from_syscall(handle)))
     }
 
     /// Write a message to the debug log.
     pub fn write(&self, data: &[u8]) -> Result<(), Status> {
-        Status::ok(unsafe {
-            syscall::zx_debuglog_write(self.raw_handle(), 0, data.as_ptr(), data.len())
-        })
+        Status::ok(syscall::zx_debuglog_write(self.raw_handle(), 0, data))
     }
 }
 

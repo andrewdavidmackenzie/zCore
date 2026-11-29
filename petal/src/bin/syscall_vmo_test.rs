@@ -39,14 +39,14 @@ fn stream_size_via_syscall() {
     // Create a 4-page VMO
     let mut h: HandleValue = 0;
     assert_ok(
-        unsafe { zx_vmo_create((page_size * 4) as u64, 0, &mut h) },
+        zx_vmo_create((page_size * 4) as u64, 0, &mut h),
         name,
         b"vmo create",
     );
 
     // Set stream size to 2 pages
     assert_ok(
-        unsafe { zx_vmo_set_stream_size(h, (page_size * 2) as u64) },
+        zx_vmo_set_stream_size(h, (page_size * 2) as u64),
         name,
         b"set stream size",
     );
@@ -54,7 +54,7 @@ fn stream_size_via_syscall() {
     // Get stream size -- should be 2 pages
     let mut size: u64 = 0;
     assert_ok(
-        unsafe { zx_vmo_get_stream_size(h, &mut size) },
+        zx_vmo_get_stream_size(h, &mut size),
         name,
         b"get stream size",
     );
@@ -62,7 +62,7 @@ fn stream_size_via_syscall() {
         fail(name, b"stream size mismatch");
     }
 
-    unsafe { zx_handle_close(h) };
+    zx_handle_close(h);
     pass(name);
 }
 

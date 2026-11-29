@@ -46,13 +46,13 @@ fn start_stop(resource: HandleValue) {
     let config = sampler_config(1_000_000, 4096); // 1ms period, 4K buffer
     let mut h: HandleValue = 0;
     assert_ok(
-        unsafe { zx_sampler_create(resource, 0, config.as_ptr(), &mut h) },
+        zx_sampler_create(resource, 0, &config, &mut h),
         name,
         b"create",
     );
-    assert_ok(unsafe { zx_sampler_start(h) }, name, b"start");
-    assert_ok(unsafe { zx_sampler_stop(h) }, name, b"stop");
-    unsafe { zx_handle_close(h) };
+    assert_ok(zx_sampler_start(h), name, b"start");
+    assert_ok(zx_sampler_stop(h), name, b"stop");
+    zx_handle_close(h);
     pass(name);
 }
 
@@ -61,9 +61,9 @@ fn invalid_options(resource: HandleValue) {
     let name = b"invalid_options";
     let config = sampler_config(1_000_000, 4096);
     let mut h: HandleValue = 0;
-    let s = unsafe { zx_sampler_create(resource, 0xFF, config.as_ptr(), &mut h) };
+    let s = zx_sampler_create(resource, 0xFF, &config, &mut h);
     if s == ZX_OK {
-        unsafe { zx_handle_close(h) };
+        zx_handle_close(h);
         fail(name, b"invalid options should fail");
     }
     pass(name);
@@ -75,15 +75,15 @@ fn non_running_thread(resource: HandleValue) {
     let config = sampler_config(1_000_000, 4096);
     let mut h: HandleValue = 0;
     assert_ok(
-        unsafe { zx_sampler_create(resource, 0, config.as_ptr(), &mut h) },
+        zx_sampler_create(resource, 0, &config, &mut h),
         name,
         b"create",
     );
     // Start without attaching to a thread should work (creates the sampler)
     // The sampler operates on the calling thread
-    assert_ok(unsafe { zx_sampler_start(h) }, name, b"start");
-    assert_ok(unsafe { zx_sampler_stop(h) }, name, b"stop");
-    unsafe { zx_handle_close(h) };
+    assert_ok(zx_sampler_start(h), name, b"start");
+    assert_ok(zx_sampler_stop(h), name, b"stop");
+    zx_handle_close(h);
     pass(name);
 }
 
@@ -93,13 +93,13 @@ fn dropped_sampler(resource: HandleValue) {
     let config = sampler_config(1_000_000, 4096);
     let mut h: HandleValue = 0;
     assert_ok(
-        unsafe { zx_sampler_create(resource, 0, config.as_ptr(), &mut h) },
+        zx_sampler_create(resource, 0, &config, &mut h),
         name,
         b"create",
     );
-    assert_ok(unsafe { zx_sampler_start(h) }, name, b"start");
+    assert_ok(zx_sampler_start(h), name, b"start");
     // Close without stopping — should clean up
-    unsafe { zx_handle_close(h) };
+    zx_handle_close(h);
     pass(name);
 }
 

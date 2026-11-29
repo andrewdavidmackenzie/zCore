@@ -8,6 +8,7 @@
 
 extern crate petal;
 
+use zerocopy::IntoBytes;
 use zx::sys::*;
 
 fn pass(name: &[u8]) {
@@ -31,6 +32,7 @@ fn call_finish_bad_state() {
     // ChannelCallArgs struct (matches kernel ABI)
     let msg = [0u8; 8];
     #[repr(C)]
+    #[derive(zerocopy::IntoBytes, zerocopy::Immutable)]
     struct Args {
         wr_bytes: usize,
         wr_handles: usize,
@@ -53,7 +55,7 @@ fn call_finish_bad_state() {
     };
     let mut ab: u32 = 0;
     let mut ah: u32 = 0;
-    let s = unsafe { zx_channel_call_finish(0, &args as *const _ as *const u8, &mut ab, &mut ah) };
+    let s = zx_channel_call_finish(0, args.as_bytes(), &mut ab, &mut ah);
     if s != ZX_ERR_BAD_STATE {
         fail(name, b"expected BAD_STATE");
     }
@@ -64,27 +66,25 @@ fn call_finish_bad_state() {
 fn wrong_object_type() {
     let name = b"wrong_object_type";
     let mut event: HandleValue = 0;
-    let s = unsafe { zx_event_create(0, &mut event) };
+    let s = zx_event_create(0, &mut event);
     if s != ZX_OK {
         fail(name, b"event create");
     }
 
     // Try to write_etc to an event (not a channel)
-    let s =
-        unsafe { zx_channel_write_etc(event, 0, core::ptr::null(), 0, core::ptr::null_mut(), 0) };
+    let s = zx_channel_write_etc(event, 0, &[], &mut []);
     if s != ZX_ERR_WRONG_TYPE {
         fail(name, b"expected WRONG_TYPE");
     }
 
-    unsafe { zx_handle_close(event) };
+    zx_handle_close(event);
     pass(name);
 }
 
 /// Bad handle for channel write_etc
 fn bad_handle() {
     let name = b"bad_handle";
-    let s =
-        unsafe { zx_channel_write_etc(0xDEAD, 0, core::ptr::null(), 0, core::ptr::null_mut(), 0) };
+    let s = zx_channel_write_etc(0xDEAD, 0, &[], &mut []);
     if s != ZX_ERR_BAD_HANDLE {
         fail(name, b"expected BAD_HANDLE");
     }

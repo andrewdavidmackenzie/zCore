@@ -34,19 +34,10 @@ fn invalid_prototype(job_h: HandleValue) {
     let pname = b"child\0";
     let mut proc_h: HandleValue = 0;
     let mut vmar_h: HandleValue = 0;
-    let s = unsafe {
-        zx_process_create(
-            job_h,
-            pname.as_ptr(),
-            5,
-            0xFFFF_FFFF,
-            &mut proc_h,
-            &mut vmar_h,
-        )
-    };
+    let s = zx_process_create(job_h, pname, 0xFFFF_FFFF, &mut proc_h, &mut vmar_h);
     if s == ZX_OK {
-        unsafe { zx_handle_close(proc_h) };
-        unsafe { zx_handle_close(vmar_h) };
+        zx_handle_close(proc_h);
+        zx_handle_close(vmar_h);
         fail(name, b"invalid options should fail");
     }
     pass(name);

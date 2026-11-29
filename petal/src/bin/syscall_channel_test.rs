@@ -8,6 +8,7 @@
 
 extern crate petal;
 
+use zx::sys::raw;
 use zx::sys::*;
 
 fn pass(name: &[u8]) {
@@ -40,7 +41,7 @@ fn assert_status(got: ZxStatus, expected: ZxStatus, name: &[u8], msg: &[u8]) {
 fn channel_create() -> (HandleValue, HandleValue) {
     let mut h0: HandleValue = 0;
     let mut h1: HandleValue = 0;
-    let s = unsafe { zx_channel_create(0, &mut h0, &mut h1) };
+    let s = zx_channel_create(0, &mut h0, &mut h1);
     if s != ZX_OK {
         fail(b"channel_create", b"failed");
     }
@@ -52,12 +53,13 @@ fn write_bad_bytes_pointer() {
     let name = b"write_bad_bytes_ptr";
     let (h0, h1) = channel_create();
     let bad_ptr = 4096 as *const u8;
-    let s = unsafe { zx_channel_write(h0, 0, bad_ptr, 10, core::ptr::null(), 0) };
+    // Deliberately-invalid pointer: only expressible via raw.
+    let s = unsafe { raw::zx_channel_write(h0, 0, bad_ptr, 10, core::ptr::null(), 0) };
     if s == ZX_OK {
         fail(name, b"bad ptr should fail");
     }
-    unsafe { zx_handle_close(h0) };
-    unsafe { zx_handle_close(h1) };
+    zx_handle_close(h0);
+    zx_handle_close(h1);
     pass(name);
 }
 
@@ -65,12 +67,12 @@ fn write_bad_bytes_pointer() {
 fn write_null_bytes_nonzero() {
     let name = b"write_null_bytes_nonzero";
     let (h0, h1) = channel_create();
-    let s = unsafe { zx_channel_write(h0, 0, core::ptr::null(), 10, core::ptr::null(), 0) };
+    let s = unsafe { raw::zx_channel_write(h0, 0, core::ptr::null(), 10, core::ptr::null(), 0) };
     if s == ZX_OK {
         fail(name, b"null bytes with size should fail");
     }
-    unsafe { zx_handle_close(h0) };
-    unsafe { zx_handle_close(h1) };
+    zx_handle_close(h0);
+    zx_handle_close(h1);
     pass(name);
 }
 
@@ -78,12 +80,12 @@ fn write_null_bytes_nonzero() {
 fn write_null_handles_nonzero() {
     let name = b"write_null_handles_nonzero";
     let (h0, h1) = channel_create();
-    let s = unsafe { zx_channel_write(h0, 0, core::ptr::null(), 0, core::ptr::null(), 1) };
+    let s = unsafe { raw::zx_channel_write(h0, 0, core::ptr::null(), 0, core::ptr::null(), 1) };
     if s == ZX_OK {
         fail(name, b"null handles with count should fail");
     }
-    unsafe { zx_handle_close(h0) };
-    unsafe { zx_handle_close(h1) };
+    zx_handle_close(h0);
+    zx_handle_close(h1);
     pass(name);
 }
 
@@ -92,12 +94,12 @@ fn write_invalid_options() {
     let name = b"write_invalid_options";
     let (h0, h1) = channel_create();
     let data = b"test";
-    let s = unsafe { zx_channel_write(h0, 0xFF, data.as_ptr(), 4, core::ptr::null(), 0) };
+    let s = zx_channel_write(h0, 0xFF, &data[..4], &[]);
     if s == ZX_OK {
         fail(name, b"invalid options should fail");
     }
-    unsafe { zx_handle_close(h0) };
-    unsafe { zx_handle_close(h1) };
+    zx_handle_close(h0);
+    zx_handle_close(h1);
     pass(name);
 }
 
@@ -107,17 +109,13 @@ fn read_bad_buffer() {
     let (h0, h1) = channel_create();
     // Write something first
     let data = b"hello";
-    assert_ok(
-        unsafe { zx_channel_write(h0, 0, data.as_ptr(), 5, core::ptr::null(), 0) },
-        name,
-        b"write",
-    );
+    assert_ok(zx_channel_write(h0, 0, &data[..5], &[]), name, b"write");
     // Read with bad buffer
     let bad_ptr = 4096 as *mut u8;
     let mut ab: u32 = 0;
     let mut ah: u32 = 0;
     let s = unsafe {
-        zx_channel_read(
+        raw::zx_channel_read(
             h1,
             0,
             bad_ptr,
@@ -131,8 +129,8 @@ fn read_bad_buffer() {
     if s == ZX_OK {
         fail(name, b"bad buffer should fail");
     }
-    unsafe { zx_handle_close(h0) };
-    unsafe { zx_handle_close(h1) };
+    zx_handle_close(h0);
+    zx_handle_close(h1);
     pass(name);
 }
 
@@ -140,32 +138,17 @@ fn read_bad_buffer() {
 fn read_wrong_type() {
     let name = b"read_wrong_type";
     let mut event: HandleValue = 0;
-    assert_ok(
-        unsafe { zx_event_create(0, &mut event) },
-        name,
-        b"event create",
-    );
+    assert_ok(zx_event_create(0, &mut event), name, b"event create");
     let mut buf = [0u8; 32];
     let mut ab: u32 = 0;
     let mut ah: u32 = 0;
     assert_status(
-        unsafe {
-            zx_channel_read(
-                event,
-                0,
-                buf.as_mut_ptr(),
-                core::ptr::null_mut(),
-                32,
-                0,
-                &mut ab,
-                &mut ah,
-            )
-        },
+        zx_channel_read(event, 0, &mut buf, &mut [], Some(&mut ab), Some(&mut ah)),
         ZX_ERR_WRONG_TYPE,
         name,
         b"",
     );
-    unsafe { zx_handle_close(event) };
+    zx_handle_close(event);
     pass(name);
 }
 
@@ -174,31 +157,16 @@ fn read_null_actual_pointers() {
     let name = b"read_null_actual_ptrs";
     let (h0, h1) = channel_create();
     let data = b"test";
-    assert_ok(
-        unsafe { zx_channel_write(h0, 0, data.as_ptr(), 4, core::ptr::null(), 0) },
-        name,
-        b"write",
-    );
+    assert_ok(zx_channel_write(h0, 0, &data[..4], &[]), name, b"write");
     let mut buf = [0u8; 32];
     // Null actual_bytes and actual_handles
     assert_ok(
-        unsafe {
-            zx_channel_read(
-                h1,
-                0,
-                buf.as_mut_ptr(),
-                core::ptr::null_mut(),
-                32,
-                0,
-                core::ptr::null_mut(),
-                core::ptr::null_mut(),
-            )
-        },
+        zx_channel_read(h1, 0, &mut buf, &mut [], None, None),
         name,
         b"read",
     );
-    unsafe { zx_handle_close(h0) };
-    unsafe { zx_handle_close(h1) };
+    zx_handle_close(h0);
+    zx_handle_close(h1);
     pass(name);
 }
 
@@ -210,25 +178,23 @@ fn write_without_write_right() {
     // Reduce rights via replace (Fuchsia's pattern): channels lack the
     // DUPLICATE right by default, so zx_handle_duplicate would fail.
     assert_ok(
-        unsafe {
-            zx_handle_replace(
-                h0,
-                ZX_RIGHT_READ | ZX_RIGHT_WAIT | ZX_RIGHT_INSPECT,
-                &mut ro,
-            )
-        },
+        zx_handle_replace(
+            h0,
+            ZX_RIGHT_READ | ZX_RIGHT_WAIT | ZX_RIGHT_INSPECT,
+            &mut ro,
+        ),
         name,
         b"replace",
     );
     let data = b"test";
     assert_status(
-        unsafe { zx_channel_write(ro, 0, data.as_ptr(), 4, core::ptr::null(), 0) },
+        zx_channel_write(ro, 0, &data[..4], &[]),
         ZX_ERR_ACCESS_DENIED,
         name,
         b"",
     );
-    unsafe { zx_handle_close(ro) };
-    unsafe { zx_handle_close(h1) };
+    zx_handle_close(ro);
+    zx_handle_close(h1);
     pass(name);
 }
 
@@ -240,13 +206,11 @@ fn read_without_read_right() {
     // DUPLICATE right by default, so zx_handle_duplicate would fail.
     let mut wo: HandleValue = 0;
     assert_ok(
-        unsafe {
-            zx_handle_replace(
-                h0,
-                ZX_RIGHT_WRITE | ZX_RIGHT_WAIT | ZX_RIGHT_INSPECT,
-                &mut wo,
-            )
-        },
+        zx_handle_replace(
+            h0,
+            ZX_RIGHT_WRITE | ZX_RIGHT_WAIT | ZX_RIGHT_INSPECT,
+            &mut wo,
+        ),
         name,
         b"replace",
     );
@@ -254,24 +218,13 @@ fn read_without_read_right() {
     let mut ab: u32 = 0;
     let mut ah: u32 = 0;
     assert_status(
-        unsafe {
-            zx_channel_read(
-                wo,
-                0,
-                buf.as_mut_ptr(),
-                core::ptr::null_mut(),
-                32,
-                0,
-                &mut ab,
-                &mut ah,
-            )
-        },
+        zx_channel_read(wo, 0, &mut buf, &mut [], Some(&mut ab), Some(&mut ah)),
         ZX_ERR_ACCESS_DENIED,
         name,
         b"",
     );
-    unsafe { zx_handle_close(wo) };
-    unsafe { zx_handle_close(h1) };
+    zx_handle_close(wo);
+    zx_handle_close(h1);
     pass(name);
 }
 
@@ -280,21 +233,17 @@ fn write_repeated_handles() {
     let name = b"write_repeated_handles";
     let (h0, h1) = channel_create();
     let mut event: HandleValue = 0;
-    assert_ok(
-        unsafe { zx_event_create(0, &mut event) },
-        name,
-        b"event create",
-    );
+    assert_ok(zx_event_create(0, &mut event), name, b"event create");
     // Send same handle twice
     let handles = [event, event];
-    let s = unsafe { zx_channel_write(h0, 0, core::ptr::null(), 0, handles.as_ptr(), 2) };
+    let s = zx_channel_write(h0, 0, &[], &handles[..2]);
     // The second use of the same handle should fail
     if s == ZX_OK {
         fail(name, b"repeated handles should fail");
     }
     // event may or may not be consumed depending on implementation
-    unsafe { zx_handle_close(h0) };
-    unsafe { zx_handle_close(h1) };
+    zx_handle_close(h0);
+    zx_handle_close(h1);
     pass(name);
 }
 
@@ -302,15 +251,15 @@ fn write_repeated_handles() {
 fn write_to_closed_peer() {
     let name = b"write_to_closed_peer";
     let (h0, h1) = channel_create();
-    unsafe { zx_handle_close(h1) };
+    zx_handle_close(h1);
     let data = b"test";
     assert_status(
-        unsafe { zx_channel_write(h0, 0, data.as_ptr(), 4, core::ptr::null(), 0) },
+        zx_channel_write(h0, 0, &data[..4], &[]),
         ZX_ERR_PEER_CLOSED,
         name,
         b"",
     );
-    unsafe { zx_handle_close(h0) };
+    zx_handle_close(h0);
     pass(name);
 }
 
@@ -322,24 +271,13 @@ fn read_empty_channel() {
     let mut ab: u32 = 0;
     let mut ah: u32 = 0;
     assert_status(
-        unsafe {
-            zx_channel_read(
-                h1,
-                0,
-                buf.as_mut_ptr(),
-                core::ptr::null_mut(),
-                32,
-                0,
-                &mut ab,
-                &mut ah,
-            )
-        },
+        zx_channel_read(h1, 0, &mut buf, &mut [], Some(&mut ab), Some(&mut ah)),
         ZX_ERR_SHOULD_WAIT,
         name,
         b"",
     );
-    unsafe { zx_handle_close(h0) };
-    unsafe { zx_handle_close(h1) };
+    zx_handle_close(h0);
+    zx_handle_close(h1);
     pass(name);
 }
 
@@ -350,11 +288,7 @@ fn write_read_order() {
 
     for i in 0u8..5 {
         let data = [i; 4];
-        assert_ok(
-            unsafe { zx_channel_write(h0, 0, data.as_ptr(), 4, core::ptr::null(), 0) },
-            name,
-            b"write",
-        );
+        assert_ok(zx_channel_write(h0, 0, &data[..4], &[]), name, b"write");
     }
 
     for i in 0u8..5 {
@@ -362,18 +296,7 @@ fn write_read_order() {
         let mut ab: u32 = 0;
         let mut ah: u32 = 0;
         assert_ok(
-            unsafe {
-                zx_channel_read(
-                    h1,
-                    0,
-                    buf.as_mut_ptr(),
-                    core::ptr::null_mut(),
-                    4,
-                    0,
-                    &mut ab,
-                    &mut ah,
-                )
-            },
+            zx_channel_read(h1, 0, &mut buf, &mut [], Some(&mut ab), Some(&mut ah)),
             name,
             b"read",
         );
@@ -382,8 +305,8 @@ fn write_read_order() {
         }
     }
 
-    unsafe { zx_handle_close(h0) };
-    unsafe { zx_handle_close(h1) };
+    zx_handle_close(h0);
+    zx_handle_close(h1);
     pass(name);
 }
 
@@ -392,7 +315,7 @@ fn bad_handle() {
     let name = b"bad_handle";
     let data = b"test";
     assert_status(
-        unsafe { zx_channel_write(0xDEAD, 0, data.as_ptr(), 4, core::ptr::null(), 0) },
+        zx_channel_write(0xDEAD, 0, &data[..4], &[]),
         ZX_ERR_BAD_HANDLE,
         name,
         b"write",
@@ -401,18 +324,7 @@ fn bad_handle() {
     let mut ab: u32 = 0;
     let mut ah: u32 = 0;
     assert_status(
-        unsafe {
-            zx_channel_read(
-                0xDEAD,
-                0,
-                buf.as_mut_ptr(),
-                core::ptr::null_mut(),
-                32,
-                0,
-                &mut ab,
-                &mut ah,
-            )
-        },
+        zx_channel_read(0xDEAD, 0, &mut buf, &mut [], Some(&mut ab), Some(&mut ah)),
         ZX_ERR_BAD_HANDLE,
         name,
         b"read",
@@ -426,7 +338,7 @@ fn create_invalid_options() {
     let mut h0: HandleValue = 0;
     let mut h1: HandleValue = 0;
     assert_status(
-        unsafe { zx_channel_create(0xFF, &mut h0, &mut h1) },
+        zx_channel_create(0xFF, &mut h0, &mut h1),
         ZX_ERR_INVALID_ARGS,
         name,
         b"",

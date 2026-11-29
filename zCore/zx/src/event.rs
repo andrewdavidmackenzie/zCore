@@ -13,8 +13,8 @@ impl Event {
     /// Create a new event.
     pub fn create() -> Result<Event, Status> {
         let mut handle: RawHandle = 0;
-        Status::ok(unsafe { syscall::zx_event_create(0, &mut handle) })?;
-        unsafe { Ok(Event(Handle::from_raw(handle))) }
+        Status::ok(syscall::zx_event_create(0, &mut handle))?;
+        Ok(Event(Handle::from_syscall(handle)))
     }
 }
 
@@ -28,12 +28,10 @@ impl EventPair {
     pub fn create() -> Result<(EventPair, EventPair), Status> {
         let mut h0: RawHandle = 0;
         let mut h1: RawHandle = 0;
-        Status::ok(unsafe { syscall::zx_eventpair_create(0, &mut h0, &mut h1) })?;
-        unsafe {
-            Ok((
-                EventPair(Handle::from_raw(h0)),
-                EventPair(Handle::from_raw(h1)),
-            ))
-        }
+        Status::ok(syscall::zx_eventpair_create(0, &mut h0, &mut h1))?;
+        Ok((
+            EventPair(Handle::from_syscall(h0)),
+            EventPair(Handle::from_syscall(h1)),
+        ))
     }
 }

@@ -8,6 +8,7 @@
 
 extern crate petal;
 
+use zx::sys::raw;
 use zx::sys::*;
 
 const PA_RESOURCE: u32 = 0x3F;
@@ -43,7 +44,7 @@ fn assert_status(got: ZxStatus, expected: ZxStatus, name: &[u8], msg: &[u8]) {
 fn debug_write_basic() {
     let name = b"debug_write_basic";
     let data = b"debug_write test\n";
-    let s = unsafe { zx_debug_write(data.as_ptr(), data.len()) };
+    let s = zx_debug_write(data);
     assert_ok(s, name, b"");
     pass(name);
 }
@@ -51,7 +52,7 @@ fn debug_write_basic() {
 /// debug_write with zero length
 fn debug_write_empty() {
     let name = b"debug_write_empty";
-    let s = unsafe { zx_debug_write(core::ptr::null(), 0) };
+    let s = unsafe { raw::zx_debug_write(core::ptr::null(), 0) };
     assert_ok(s, name, b"");
     pass(name);
 }
@@ -59,7 +60,7 @@ fn debug_write_empty() {
 /// debug_write oversized (> 4096)
 fn debug_write_too_large() {
     let name = b"debug_write_too_large";
-    let s = unsafe { zx_debug_write(core::ptr::null(), 5000) };
+    let s = unsafe { raw::zx_debug_write(core::ptr::null(), 5000) };
     assert_status(s, ZX_ERR_INVALID_ARGS, name, b"");
     pass(name);
 }
@@ -68,7 +69,7 @@ fn debug_write_too_large() {
 fn debug_send_command_help(resource: HandleValue) {
     let name = b"debug_send_command_help";
     let cmd = b"help";
-    let s = unsafe { zx_debug_send_command(resource, cmd.as_ptr(), cmd.len()) };
+    let s = zx_debug_send_command(resource, cmd);
     assert_ok(s, name, b"");
     pass(name);
 }
@@ -77,7 +78,7 @@ fn debug_send_command_help(resource: HandleValue) {
 fn debug_send_command_ps(resource: HandleValue) {
     let name = b"debug_send_command_ps";
     let cmd = b"ps";
-    let s = unsafe { zx_debug_send_command(resource, cmd.as_ptr(), cmd.len()) };
+    let s = zx_debug_send_command(resource, cmd);
     assert_ok(s, name, b"");
     pass(name);
 }
@@ -86,7 +87,7 @@ fn debug_send_command_ps(resource: HandleValue) {
 fn debug_send_command_unknown(resource: HandleValue) {
     let name = b"debug_send_command_unknown";
     let cmd = b"nonexistent_command";
-    let s = unsafe { zx_debug_send_command(resource, cmd.as_ptr(), cmd.len()) };
+    let s = zx_debug_send_command(resource, cmd);
     assert_status(s, ZX_ERR_INVALID_ARGS, name, b"");
     pass(name);
 }
@@ -95,7 +96,7 @@ fn debug_send_command_unknown(resource: HandleValue) {
 fn debug_send_command_bad_handle() {
     let name = b"debug_send_command_bad_handle";
     let cmd = b"help";
-    let s = unsafe { zx_debug_send_command(0xDEAD, cmd.as_ptr(), cmd.len()) };
+    let s = zx_debug_send_command(0xDEAD, cmd);
     assert_status(s, ZX_ERR_BAD_HANDLE, name, b"");
     pass(name);
 }
@@ -103,7 +104,7 @@ fn debug_send_command_bad_handle() {
 /// debug_send_command empty buffer
 fn debug_send_command_empty_buffer(resource: HandleValue) {
     let name = b"debug_send_command_empty_buffer";
-    let s = unsafe { zx_debug_send_command(resource, core::ptr::null(), 0) };
+    let s = zx_debug_send_command(resource, &[]);
     assert_status(s, ZX_ERR_INVALID_ARGS, name, b"");
     pass(name);
 }
@@ -111,7 +112,7 @@ fn debug_send_command_empty_buffer(resource: HandleValue) {
 /// debug_send_command oversized buffer
 fn debug_send_command_oversized_buffer(resource: HandleValue) {
     let name = b"debug_send_command_oversized_buffer";
-    let s = unsafe { zx_debug_send_command(resource, core::ptr::null(), 2000) };
+    let s = unsafe { raw::zx_debug_send_command(resource, core::ptr::null(), 2000) };
     assert_status(s, ZX_ERR_INVALID_ARGS, name, b"");
     pass(name);
 }

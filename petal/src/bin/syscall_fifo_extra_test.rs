@@ -34,7 +34,7 @@ fn assert_ok(s: ZxStatus, name: &[u8], msg: &[u8]) {
 fn fifo_create(count: usize, elem_size: usize) -> (HandleValue, HandleValue) {
     let mut h0: HandleValue = 0;
     let mut h1: HandleValue = 0;
-    let s = unsafe { zx_fifo_create(count, elem_size, 0, &mut h0, &mut h1) };
+    let s = zx_fifo_create(count, elem_size, 0, &mut h0, &mut h1);
     if s != ZX_OK {
         fail(b"fifo_create", b"failed");
     }
@@ -49,7 +49,12 @@ fn write_and_read() {
     let data: [u32; 3] = [1, 2, 3];
     let mut actual: usize = 0;
     assert_ok(
-        unsafe { zx_fifo_write(h0, 4, data.as_ptr() as *const u8, 3, &mut actual) },
+        zx_fifo_write(
+            h0,
+            4,
+            unsafe { core::slice::from_raw_parts(data.as_ptr() as *const u8, 3) },
+            &mut actual,
+        ),
         name,
         b"write",
     );
@@ -59,7 +64,12 @@ fn write_and_read() {
 
     let mut buf = [0u32; 3];
     assert_ok(
-        unsafe { zx_fifo_read(h1, 4, buf.as_mut_ptr() as *mut u8, 3, &mut actual) },
+        zx_fifo_read(
+            h1,
+            4,
+            unsafe { core::slice::from_raw_parts_mut(buf.as_mut_ptr() as *mut u8, 3) },
+            &mut actual,
+        ),
         name,
         b"read",
     );
@@ -70,8 +80,8 @@ fn write_and_read() {
         fail(name, b"data mismatch");
     }
 
-    unsafe { zx_handle_close(h0) };
-    unsafe { zx_handle_close(h1) };
+    zx_handle_close(h0);
+    zx_handle_close(h1);
     pass(name);
 }
 
@@ -82,13 +92,13 @@ fn elem_size_mismatch() {
 
     let data = [0u8; 8];
     let mut actual: usize = 0;
-    let s = unsafe { zx_fifo_write(h0, 8, data.as_ptr(), 1, &mut actual) };
+    let s = zx_fifo_write(h0, 8, &data[..1], &mut actual);
     if s != ZX_ERR_OUT_OF_RANGE {
         fail(name, b"expected OUT_OF_RANGE");
     }
 
-    unsafe { zx_handle_close(h0) };
-    unsafe { zx_handle_close(h1) };
+    zx_handle_close(h0);
+    zx_handle_close(h1);
     pass(name);
 }
 
@@ -96,16 +106,16 @@ fn elem_size_mismatch() {
 fn peer_closed() {
     let name = b"peer_closed";
     let (h0, h1) = fifo_create(16, 4);
-    unsafe { zx_handle_close(h1) };
+    zx_handle_close(h1);
 
     let data = [0u8; 4];
     let mut actual: usize = 0;
-    let s = unsafe { zx_fifo_write(h0, 4, data.as_ptr(), 1, &mut actual) };
+    let s = zx_fifo_write(h0, 4, &data[..1], &mut actual);
     if s != ZX_ERR_PEER_CLOSED {
         fail(name, b"expected PEER_CLOSED");
     }
 
-    unsafe { zx_handle_close(h0) };
+    zx_handle_close(h0);
     pass(name);
 }
 

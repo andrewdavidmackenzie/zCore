@@ -46,7 +46,7 @@ fn assert_status(got: ZxStatus, expected: ZxStatus, name: &[u8], msg: &[u8]) {
 /// Create a child job
 fn create_child_job(parent: HandleValue) -> HandleValue {
     let mut h: HandleValue = 0;
-    let s = unsafe { zx_job_create(parent, 0, &mut h) };
+    let s = zx_job_create(parent, 0, &mut h);
     if s != ZX_OK {
         fail(b"create_child_job", b"failed");
     }
@@ -66,16 +66,13 @@ fn job_create(job_h: HandleValue) {
     let mut actual: usize = 0;
     let mut avail: usize = 0;
     assert_ok(
-        unsafe {
-            zx_object_get_info(
-                child,
-                ZX_INFO_HANDLE_BASIC,
-                buf.as_mut_ptr(),
-                32,
-                &mut actual,
-                &mut avail,
-            )
-        },
+        zx_object_get_info(
+            child,
+            ZX_INFO_HANDLE_BASIC,
+            &mut buf[..32],
+            &mut actual,
+            &mut avail,
+        ),
         name,
         b"get_info",
     );
@@ -84,7 +81,7 @@ fn job_create(job_h: HandleValue) {
         fail(name, b"wrong obj_type (expected 17=Job)");
     }
 
-    unsafe { zx_handle_close(child) };
+    zx_handle_close(child);
     pass(name);
 }
 
@@ -93,7 +90,7 @@ fn job_create_invalid_options(job_h: HandleValue) {
     let name = b"job_create_invalid_options";
     let mut h: HandleValue = 0;
     assert_status(
-        unsafe { zx_job_create(job_h, 0xFF, &mut h) },
+        zx_job_create(job_h, 0xFF, &mut h),
         ZX_ERR_INVALID_ARGS,
         name,
         b"",
@@ -106,7 +103,7 @@ fn job_create_bad_handle() {
     let name = b"job_create_bad_handle";
     let mut h: HandleValue = 0;
     assert_status(
-        unsafe { zx_job_create(0xDEAD, 0, &mut h) },
+        zx_job_create(0xDEAD, 0, &mut h),
         ZX_ERR_BAD_HANDLE,
         name,
         b"",
@@ -118,21 +115,17 @@ fn job_create_bad_handle() {
 fn job_create_wrong_type() {
     let name = b"job_create_wrong_type";
     let mut event: HandleValue = 0;
-    assert_ok(
-        unsafe { zx_event_create(0, &mut event) },
-        name,
-        b"event create",
-    );
+    assert_ok(zx_event_create(0, &mut event), name, b"event create");
 
     let mut h: HandleValue = 0;
     assert_status(
-        unsafe { zx_job_create(event, 0, &mut h) },
+        zx_job_create(event, 0, &mut h),
         ZX_ERR_WRONG_TYPE,
         name,
         b"",
     );
 
-    unsafe { zx_handle_close(event) };
+    zx_handle_close(event);
     pass(name);
 }
 
@@ -151,12 +144,12 @@ fn job_set_policy(job_h: HandleValue) {
     };
 
     assert_ok(
-        unsafe { zx_job_set_policy(child, 0, ZX_JOB_POL_BASE_V2, policy.as_ptr(), 1) },
+        zx_job_set_policy(child, 0, ZX_JOB_POL_BASE_V2, &policy[..1]),
         name,
         b"set policy",
     );
 
-    unsafe { zx_handle_close(child) };
+    zx_handle_close(child);
     pass(name);
 }
 
@@ -165,7 +158,7 @@ fn job_set_policy_bad_handle() {
     let name = b"job_set_policy_bad_handle";
     let policy = [0u8; 16];
     assert_status(
-        unsafe { zx_job_set_policy(0xDEAD, 0, ZX_JOB_POL_BASE_V2, policy.as_ptr(), 1) },
+        zx_job_set_policy(0xDEAD, 0, ZX_JOB_POL_BASE_V2, &policy[..1]),
         ZX_ERR_BAD_HANDLE,
         name,
         b"",
@@ -186,31 +179,18 @@ fn job_set_critical(job_h: HandleValue, _proc_h: HandleValue) {
     let mut cproc: HandleValue = 0;
     let mut cvmar: HandleValue = 0;
     assert_ok(
-        unsafe {
-            zx_process_create(
-                child,
-                pname.as_ptr(),
-                pname.len() - 1,
-                0,
-                &mut cproc,
-                &mut cvmar,
-            )
-        },
+        zx_process_create(child, &pname[..pname.len() - 1], 0, &mut cproc, &mut cvmar),
         name,
         b"process create",
     );
 
     // Mark the child process critical to its own containing job:
     // if it exits, the job is killed.
-    assert_ok(
-        unsafe { zx_job_set_critical(child, 0, cproc) },
-        name,
-        b"set critical",
-    );
+    assert_ok(zx_job_set_critical(child, 0, cproc), name, b"set critical");
 
-    unsafe { zx_handle_close(cproc) };
-    unsafe { zx_handle_close(cvmar) };
-    unsafe { zx_handle_close(child) };
+    zx_handle_close(cproc);
+    zx_handle_close(cvmar);
+    zx_handle_close(child);
     pass(name);
 }
 
@@ -218,7 +198,7 @@ fn job_set_critical(job_h: HandleValue, _proc_h: HandleValue) {
 fn job_set_critical_bad_handle() {
     let name = b"job_set_critical_bad_handle";
     assert_status(
-        unsafe { zx_job_set_critical(0xDEAD, 0, 0xBEEF) },
+        zx_job_set_critical(0xDEAD, 0, 0xBEEF),
         ZX_ERR_BAD_HANDLE,
         name,
         b"",
@@ -235,16 +215,13 @@ fn create_process_in_job(job_h: HandleValue) {
     let mut proc_h: HandleValue = 0;
     let mut vmar_h: HandleValue = 0;
     assert_ok(
-        unsafe {
-            zx_process_create(
-                child_job,
-                pname.as_ptr(),
-                pname.len() - 1,
-                0,
-                &mut proc_h,
-                &mut vmar_h,
-            )
-        },
+        zx_process_create(
+            child_job,
+            &pname[..pname.len() - 1],
+            0,
+            &mut proc_h,
+            &mut vmar_h,
+        ),
         name,
         b"process create",
     );
@@ -255,9 +232,9 @@ fn create_process_in_job(job_h: HandleValue) {
         fail(name, b"vmar handle is 0");
     }
 
-    unsafe { zx_handle_close(proc_h) };
-    unsafe { zx_handle_close(vmar_h) };
-    unsafe { zx_handle_close(child_job) };
+    zx_handle_close(proc_h);
+    zx_handle_close(vmar_h);
+    zx_handle_close(child_job);
     pass(name);
 }
 
@@ -269,8 +246,8 @@ fn nested_jobs(job_h: HandleValue) {
     if grandchild == 0 {
         fail(name, b"grandchild is 0");
     }
-    unsafe { zx_handle_close(grandchild) };
-    unsafe { zx_handle_close(child) };
+    zx_handle_close(grandchild);
+    zx_handle_close(child);
     pass(name);
 }
 
@@ -278,15 +255,15 @@ fn nested_jobs(job_h: HandleValue) {
 fn kill_job(job_h: HandleValue) {
     let name = b"kill_job";
     let child = create_child_job(job_h);
-    assert_ok(unsafe { zx_task_kill(child) }, name, b"kill");
+    assert_ok(zx_task_kill(child), name, b"kill");
     // After kill, creating a child should fail
     let mut h: HandleValue = 0;
-    let s = unsafe { zx_job_create(child, 0, &mut h) };
+    let s = zx_job_create(child, 0, &mut h);
     if s == ZX_OK {
-        unsafe { zx_handle_close(h) };
+        zx_handle_close(h);
         fail(name, b"create child after kill should fail");
     }
-    unsafe { zx_handle_close(child) };
+    zx_handle_close(child);
     pass(name);
 }
 

@@ -13,17 +13,17 @@ impl Timer {
     /// Create a new timer.
     pub fn create() -> Result<Timer, Status> {
         let mut handle: RawHandle = 0;
-        Status::ok(unsafe { syscall::zx_timer_create(0, 0, &mut handle) })?;
-        unsafe { Ok(Timer(Handle::from_raw(handle))) }
+        Status::ok(syscall::zx_timer_create(0, 0, &mut handle))?;
+        Ok(Timer(Handle::from_syscall(handle)))
     }
 
     /// Set the timer to fire at `deadline` with the given `slack`.
     pub fn set(&self, deadline: i64, slack: u64) -> Result<(), Status> {
-        Status::ok(unsafe { syscall::zx_timer_set(self.raw_handle(), deadline, slack) })
+        Status::ok(syscall::zx_timer_set(self.raw_handle(), deadline, slack))
     }
 
     /// Cancel a pending timer.
     pub fn cancel(&self) -> Result<(), Status> {
-        Status::ok(unsafe { syscall::zx_timer_cancel(self.raw_handle()) })
+        Status::ok(syscall::zx_timer_cancel(self.raw_handle()))
     }
 }

@@ -8,6 +8,7 @@
 
 extern crate petal;
 
+use zerocopy::IntoBytes;
 use zx::sys::*;
 
 const ZX_INFO_HANDLE_BASIC: u32 = 2;
@@ -39,22 +40,19 @@ fn assert_ok(s: ZxStatus, name: &[u8], msg: &[u8]) {
 fn handle_basic_vmo() {
     let name = b"handle_basic_vmo";
     let mut h: HandleValue = 0;
-    assert_ok(unsafe { zx_vmo_create(4096, 0, &mut h) }, name, b"create");
+    assert_ok(zx_vmo_create(4096, 0, &mut h), name, b"create");
 
     let mut buf = [0u8; 32];
     let mut actual: usize = 0;
     let mut avail: usize = 0;
     assert_ok(
-        unsafe {
-            zx_object_get_info(
-                h,
-                ZX_INFO_HANDLE_BASIC,
-                buf.as_mut_ptr(),
-                32,
-                &mut actual,
-                &mut avail,
-            )
-        },
+        zx_object_get_info(
+            h,
+            ZX_INFO_HANDLE_BASIC,
+            &mut buf[..32],
+            &mut actual,
+            &mut avail,
+        ),
         name,
         b"get_info",
     );
@@ -63,7 +61,7 @@ fn handle_basic_vmo() {
         fail(name, b"wrong type (expected 3=VMO)");
     }
 
-    unsafe { zx_handle_close(h) };
+    zx_handle_close(h);
     pass(name);
 }
 
@@ -72,26 +70,19 @@ fn handle_basic_socket() {
     let name = b"handle_basic_socket";
     let mut h0: HandleValue = 0;
     let mut h1: HandleValue = 0;
-    assert_ok(
-        unsafe { zx_socket_create(0, &mut h0, &mut h1) },
-        name,
-        b"create",
-    );
+    assert_ok(zx_socket_create(0, &mut h0, &mut h1), name, b"create");
 
     let mut buf = [0u8; 32];
     let mut actual: usize = 0;
     let mut avail: usize = 0;
     assert_ok(
-        unsafe {
-            zx_object_get_info(
-                h0,
-                ZX_INFO_HANDLE_BASIC,
-                buf.as_mut_ptr(),
-                32,
-                &mut actual,
-                &mut avail,
-            )
-        },
+        zx_object_get_info(
+            h0,
+            ZX_INFO_HANDLE_BASIC,
+            &mut buf[..32],
+            &mut actual,
+            &mut avail,
+        ),
         name,
         b"get_info",
     );
@@ -100,8 +91,8 @@ fn handle_basic_socket() {
         fail(name, b"wrong type (expected 14=Socket)");
     }
 
-    unsafe { zx_handle_close(h0) };
-    unsafe { zx_handle_close(h1) };
+    zx_handle_close(h0);
+    zx_handle_close(h1);
     pass(name);
 }
 
@@ -109,22 +100,19 @@ fn handle_basic_socket() {
 fn handle_basic_timer() {
     let name = b"handle_basic_timer";
     let mut h: HandleValue = 0;
-    assert_ok(unsafe { zx_timer_create(0, 0, &mut h) }, name, b"create");
+    assert_ok(zx_timer_create(0, 0, &mut h), name, b"create");
 
     let mut buf = [0u8; 32];
     let mut actual: usize = 0;
     let mut avail: usize = 0;
     assert_ok(
-        unsafe {
-            zx_object_get_info(
-                h,
-                ZX_INFO_HANDLE_BASIC,
-                buf.as_mut_ptr(),
-                32,
-                &mut actual,
-                &mut avail,
-            )
-        },
+        zx_object_get_info(
+            h,
+            ZX_INFO_HANDLE_BASIC,
+            &mut buf[..32],
+            &mut actual,
+            &mut avail,
+        ),
         name,
         b"get_info",
     );
@@ -133,7 +121,7 @@ fn handle_basic_timer() {
         fail(name, b"wrong type (expected 22=Timer)");
     }
 
-    unsafe { zx_handle_close(h) };
+    zx_handle_close(h);
     pass(name);
 }
 
@@ -141,22 +129,19 @@ fn handle_basic_timer() {
 fn handle_count() {
     let name = b"handle_count";
     let mut h: HandleValue = 0;
-    assert_ok(unsafe { zx_event_create(0, &mut h) }, name, b"create");
+    assert_ok(zx_event_create(0, &mut h), name, b"create");
 
     let mut count: u32 = 0;
     let mut actual: usize = 0;
     let mut avail: usize = 0;
     assert_ok(
-        unsafe {
-            zx_object_get_info(
-                h,
-                ZX_INFO_HANDLE_COUNT,
-                &mut count as *mut _ as *mut u8,
-                4,
-                &mut actual,
-                &mut avail,
-            )
-        },
+        zx_object_get_info(
+            h,
+            ZX_INFO_HANDLE_COUNT,
+            count.as_mut_bytes(),
+            &mut actual,
+            &mut avail,
+        ),
         name,
         b"get_info",
     );
@@ -167,22 +152,19 @@ fn handle_count() {
     // Duplicate and check count=2
     let mut dup: HandleValue = 0;
     assert_ok(
-        unsafe { zx_handle_duplicate(h, ZX_RIGHT_SAME_RIGHTS, &mut dup) },
+        zx_handle_duplicate(h, ZX_RIGHT_SAME_RIGHTS, &mut dup),
         name,
         b"dup",
     );
 
     assert_ok(
-        unsafe {
-            zx_object_get_info(
-                h,
-                ZX_INFO_HANDLE_COUNT,
-                &mut count as *mut _ as *mut u8,
-                4,
-                &mut actual,
-                &mut avail,
-            )
-        },
+        zx_object_get_info(
+            h,
+            ZX_INFO_HANDLE_COUNT,
+            count.as_mut_bytes(),
+            &mut actual,
+            &mut avail,
+        ),
         name,
         b"get_info 2",
     );
@@ -190,8 +172,8 @@ fn handle_count() {
         fail(name, b"expected count 2 after dup");
     }
 
-    unsafe { zx_handle_close(dup) };
-    unsafe { zx_handle_close(h) };
+    zx_handle_close(dup);
+    zx_handle_close(h);
     pass(name);
 }
 
@@ -199,17 +181,17 @@ fn handle_count() {
 fn invalid_topic() {
     let name = b"invalid_topic";
     let mut h: HandleValue = 0;
-    assert_ok(unsafe { zx_event_create(0, &mut h) }, name, b"create");
+    assert_ok(zx_event_create(0, &mut h), name, b"create");
 
     let mut buf = [0u8; 32];
     let mut actual: usize = 0;
     let mut avail: usize = 0;
-    let s = unsafe { zx_object_get_info(h, 999, buf.as_mut_ptr(), 32, &mut actual, &mut avail) };
+    let s = zx_object_get_info(h, 999, &mut buf[..32], &mut actual, &mut avail);
     if s == ZX_OK {
         fail(name, b"invalid topic should fail");
     }
 
-    unsafe { zx_handle_close(h) };
+    zx_handle_close(h);
     pass(name);
 }
 

@@ -17,33 +17,29 @@ impl Vmo {
     /// Create a new VMO of the given size (rounded up to page size).
     pub fn create(size: u64) -> Result<Vmo, Status> {
         let mut handle: RawHandle = 0;
-        Status::ok(unsafe { syscall::zx_vmo_create(size, 0, &mut handle) })?;
-        unsafe { Ok(Vmo(Handle::from_raw(handle))) }
+        Status::ok(syscall::zx_vmo_create(size, 0, &mut handle))?;
+        Ok(Vmo(Handle::from_syscall(handle)))
     }
 
     /// Read bytes from the VMO at the given offset.
     pub fn read(&self, buf: &mut [u8], offset: u64) -> Result<(), Status> {
-        Status::ok(unsafe {
-            syscall::zx_vmo_read(self.raw_handle(), buf.as_mut_ptr(), offset, buf.len())
-        })
+        Status::ok(syscall::zx_vmo_read(self.raw_handle(), buf, offset))
     }
 
     /// Write bytes to the VMO at the given offset.
     pub fn write(&self, data: &[u8], offset: u64) -> Result<(), Status> {
-        Status::ok(unsafe {
-            syscall::zx_vmo_write(self.raw_handle(), data.as_ptr(), offset, data.len())
-        })
+        Status::ok(syscall::zx_vmo_write(self.raw_handle(), data, offset))
     }
 
     /// Get the size of the VMO in bytes.
     pub fn get_size(&self) -> Result<usize, Status> {
         let mut size: usize = 0;
-        Status::ok(unsafe { syscall::zx_vmo_get_size(self.raw_handle(), &mut size) })?;
+        Status::ok(syscall::zx_vmo_get_size(self.raw_handle(), &mut size))?;
         Ok(size)
     }
 
     /// Set the size of the VMO.
     pub fn set_size(&self, size: u64) -> Result<(), Status> {
-        Status::ok(unsafe { syscall::zx_vmo_set_size(self.raw_handle(), size) })
+        Status::ok(syscall::zx_vmo_set_size(self.raw_handle(), size))
     }
 }
