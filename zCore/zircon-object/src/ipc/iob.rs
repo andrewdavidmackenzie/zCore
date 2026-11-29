@@ -22,6 +22,16 @@ pub const IOB_DISCIPLINE_NONE: u32 = 0;
 pub const IOB_DISCIPLINE_ID_ALLOCATOR: u32 = 1;
 pub const IOB_DISCIPLINE_MEDIATED_WRITE_RING_BUFFER: u32 = 2;
 
+/// Region access bits (zircon/syscalls/iob.h).
+pub const ZX_IOB_ACCESS_EP0_CAN_MAP_READ: u64 = 1 << 0;
+pub const ZX_IOB_ACCESS_EP0_CAN_MAP_WRITE: u64 = 1 << 1;
+pub const ZX_IOB_ACCESS_EP0_CAN_MEDIATED_READ: u64 = 1 << 2;
+pub const ZX_IOB_ACCESS_EP0_CAN_MEDIATED_WRITE: u64 = 1 << 3;
+pub const ZX_IOB_ACCESS_EP1_CAN_MAP_READ: u64 = 1 << 4;
+pub const ZX_IOB_ACCESS_EP1_CAN_MAP_WRITE: u64 = 1 << 5;
+pub const ZX_IOB_ACCESS_EP1_CAN_MEDIATED_READ: u64 = 1 << 6;
+pub const ZX_IOB_ACCESS_EP1_CAN_MEDIATED_WRITE: u64 = 1 << 7;
+
 /// Per-region ID allocator state.
 struct IdAllocator {
     /// Next ID to allocate.
@@ -59,6 +69,12 @@ pub struct IoBufferRegion {
     /// ID allocator state (only for ID_ALLOCATOR discipline).
     /// Shared between endpoints via Arc.
     id_allocator: Option<Arc<KernelMutex<IdAllocator>>>,
+    /// Shared region backing a MEDIATED_WRITE_RING_BUFFER region
+    /// (holds the ring state + strobe signal).
+    shared_region: Option<Arc<IoBufferSharedRegion>>,
+    /// The write tag recorded in each ring record
+    /// (`zx_iob_discipline_mediated_write_ring_buffer_t::tag`).
+    tag: u64,
 }
 
 impl IoBufferRegion {
@@ -70,6 +86,8 @@ impl IoBufferRegion {
             access,
             discipline: IOB_DISCIPLINE_NONE,
             id_allocator: None,
+            shared_region: None,
+            tag: 0,
         }
     }
 
@@ -81,6 +99,8 @@ impl IoBufferRegion {
             access,
             discipline: IOB_DISCIPLINE_ID_ALLOCATOR,
             id_allocator: Some(Arc::new(KernelMutex::new(IdAllocator::new()))),
+            shared_region: None,
+            tag: 0,
         }
     }
 
@@ -103,6 +123,29 @@ impl IoBufferRegion {
             access,
             discipline: discipline as u32,
             id_allocator: None,
+            shared_region: None,
+            tag: 0,
+        }
+    }
+
+    /// Create a MEDIATED_WRITE_RING_BUFFER region backed by a shared
+    /// region (`zx_iob_create_shared_region`). Mediated writes append
+    /// `[tag][len][data]` records to the shared region's ring.
+    pub fn new_with_ring_buffer(
+        vmo: Arc<VmObject>,
+        size: usize,
+        access: u64,
+        shared_region: Arc<IoBufferSharedRegion>,
+        tag: u64,
+    ) -> Self {
+        Self {
+            vmo,
+            size,
+            access,
+            discipline: IOB_DISCIPLINE_MEDIATED_WRITE_RING_BUFFER,
+            id_allocator: None,
+            shared_region: Some(shared_region),
+            tag,
         }
     }
 
@@ -161,7 +204,8 @@ impl IoBuffer {
             return Err(ZxError::OUT_OF_RANGE);
         }
 
-        // Build region list for ep1 (shares VMOs and ID allocators).
+        // Build region list for ep1 (shares VMOs, ID allocators and
+        // shared regions).
         let shared_regions: Vec<IoBufferRegion> = regions
             .iter()
             .map(|r| IoBufferRegion {
@@ -170,6 +214,8 @@ impl IoBuffer {
                 access: r.access,
                 discipline: r.discipline,
                 id_allocator: r.id_allocator.clone(),
+                shared_region: r.shared_region.clone(),
+                tag: r.tag,
             })
             .collect();
 
@@ -214,6 +260,42 @@ impl IoBuffer {
         Ok((region.vmo.clone(), region.size, region.access))
     }
 
+    /// Perform a mediated write (`zx_iob_writev`) into a region.
+    ///
+    /// Only MEDIATED_WRITE_RING_BUFFER regions support mediated
+    /// writes: the data is appended to the backing shared region's
+    /// ring as a `[tag][len][data]` record (the peer consumes it from
+    /// its mapping; the kernel never reads `tail` except for the
+    /// space check).
+    pub fn write_region(&self, region_index: usize, data: &[u8]) -> ZxResult {
+        let (shared_region, tag) = {
+            let inner = self.inner.lock();
+            let region = inner
+                .regions
+                .get(region_index)
+                .ok_or(ZxError::OUT_OF_RANGE)?;
+            if region.discipline != IOB_DISCIPLINE_MEDIATED_WRITE_RING_BUFFER {
+                return Err(ZxError::WRONG_TYPE);
+            }
+            let can_write = if self.endpoint_index == 0 {
+                region.access & ZX_IOB_ACCESS_EP0_CAN_MEDIATED_WRITE != 0
+            } else {
+                region.access & ZX_IOB_ACCESS_EP1_CAN_MEDIATED_WRITE != 0
+            };
+            if !can_write {
+                return Err(ZxError::ACCESS_DENIED);
+            }
+            (
+                region.shared_region.clone().ok_or(ZxError::WRONG_TYPE)?,
+                region.tag,
+            )
+        };
+        // The endpoint lock is released before the ring append —
+        // multiple writers on different endpoints of the same shared
+        // region must not deadlock.
+        shared_region.write(tag, data)
+    }
+
     /// Allocate an ID from a region with ID allocator discipline.
     ///
     /// The blob data is stored alongside the allocated ID.
@@ -236,13 +318,38 @@ impl IoBuffer {
 ///
 /// Created via `zx_iob_create_shared_region`. The backing VMO can be
 /// referenced when creating IOBuffer pairs with `ZX_IOB_REGION_TYPE_SHARED`.
+///
+/// Layout (MEDIATED_WRITE_RING_BUFFER consumers):
+/// ```text
+///   page 0:  head: u64, tail: u64   (never wrap; modulo arithmetic)
+///   page 1+: the ring proper — records of [tag: u64][len: u64][data]
+///            padded to 8-byte multiples, wrapping within the ring
+/// ```
 pub struct IoBufferSharedRegion {
     base: KObjectBase,
     /// Backing VMO for this shared region.
     vmo: Arc<VmObject>,
     /// Size in bytes (page-aligned).
     size: usize,
+    /// Serializes mediated writers (ring appends). The kernel is the
+    /// only writer of `head`; consumers own `tail`.
+    ///
+    /// Lock-order note (AGENTS.md rule 2, CodeRabbit review): this
+    /// guard spans `vmo.read`/`vmo.write` (VMO inner locks) and the
+    /// `signal_set`/`signal_clear` strobe. It is an object-private
+    /// serializer, not a lockgraph-level lock: nothing acquires it
+    /// from the VMO or signal paths, so no reverse edge exists — the
+    /// span is safe by construction. The strobe MUST stay inside the
+    /// critical section: releasing earlier would let a later writer
+    /// interleave between this writer's head advance and its
+    /// notification, reordering wakeups against ring state.
+    write_lock: KernelMutex<()>,
 }
+
+/// Ring-record header: tag + length, both u64.
+const RING_HEADER_SIZE: usize = 16;
+/// A whole record (header + data) must fit in 16 bits and 64 KiB.
+const MAX_MESSAGE_SIZE: usize = (1 << 16) - 1 - RING_HEADER_SIZE;
 
 impl_kobject!(IoBufferSharedRegion);
 
@@ -259,6 +366,7 @@ impl IoBufferSharedRegion {
             base: KObjectBase::new(),
             vmo,
             size,
+            write_lock: KernelMutex::new(()),
         }))
     }
 
@@ -270,6 +378,66 @@ impl IoBufferSharedRegion {
     /// Get the size in bytes.
     pub fn size(&self) -> usize {
         self.size
+    }
+
+    /// Append one `[tag][len][data]` record to the ring
+    /// (kernel-mediated write, `zx_iob_writev`).
+    ///
+    /// Mirrors Fuchsia's `IoBufferSharedRegionDispatcher::write`:
+    /// monotonic `head`/`tail` indices (never wrap — the record is
+    /// placed at `head % buffer_size`, splitting across the ring end
+    /// as needed), `head` advanced only after the full record is
+    /// written, and the `ZX_IOB_SHARED_REGION_UPDATED` signal strobed
+    /// so `wait_async` consumers wake per record.
+    pub fn write(&self, tag: u64, data: &[u8]) -> ZxResult {
+        if data.len() > MAX_MESSAGE_SIZE {
+            return Err(ZxError::INVALID_ARGS);
+        }
+        let message_size = data.len();
+        let rounded = (message_size + RING_HEADER_SIZE).next_multiple_of(8);
+        let buffer_size = self.size - crate::vm::PAGE_SIZE;
+        if rounded > buffer_size {
+            return Err(ZxError::NO_SPACE);
+        }
+        let _guard = self.write_lock.lock();
+        // Header page: head at 0, tail at 8. Uncommitted pages read
+        // as zeros — both start at 0.
+        let mut hdr = [0u8; RING_HEADER_SIZE];
+        self.vmo
+            .read(0, &mut hdr)
+            .map_err(|_| ZxError::IO_DATA_INTEGRITY)?;
+        let head = u64::from_le_bytes(hdr[0..8].try_into().unwrap()) as usize;
+        let tail = u64::from_le_bytes(hdr[8..16].try_into().unwrap()) as usize;
+        if tail > head || usize::MAX - head < rounded || !head.is_multiple_of(8) {
+            return Err(ZxError::IO_DATA_INTEGRITY);
+        }
+        if head - tail > buffer_size - rounded {
+            return Err(ZxError::NO_SPACE);
+        }
+        // Build the record: [tag][len][data] zero-padded to 8 bytes.
+        let mut record = alloc::vec![0u8; rounded];
+        record[0..8].copy_from_slice(&tag.to_le_bytes());
+        record[8..16].copy_from_slice(&(message_size as u64).to_le_bytes());
+        record[RING_HEADER_SIZE..RING_HEADER_SIZE + message_size].copy_from_slice(data);
+        // Place at head % buffer_size, splitting across the ring end.
+        let start = crate::vm::PAGE_SIZE + head % buffer_size;
+        if start + rounded <= self.size {
+            self.vmo.write(start, &record)?;
+        } else {
+            let first = self.size - start;
+            self.vmo.write(start, &record[..first])?;
+            self.vmo.write(crate::vm::PAGE_SIZE, &record[first..])?;
+        }
+        // Advance head after the record is fully visible.
+        hdr[0..8].copy_from_slice(&((head + rounded) as u64).to_le_bytes());
+        self.vmo.write(0, &hdr[0..8])?;
+        // Strobe ZX_IOB_SHARED_REGION_UPDATED: assert then de-assert,
+        // so each write edge-notifies `wait_async` observers (port
+        // packets are queued persistently; the transient signal state
+        // matches Fuchsia's strobe semantics).
+        self.base.signal_set(Signal::SIGNALED);
+        self.base.signal_clear(Signal::SIGNALED);
+        Ok(())
     }
 }
 

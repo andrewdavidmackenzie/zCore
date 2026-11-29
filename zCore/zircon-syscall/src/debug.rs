@@ -37,7 +37,17 @@ impl Syscall<'_> {
             buf_size
         );
         let proc = self.thread.proc();
-        proc.get_resource(handle)?.validate(ResourceKind::ROOT)?;
+        let res = proc.get_resource(handle)?;
+        // Fuchsia's sys_debug_read requires the debug resource: the
+        // root resource, or a SYSTEM resource whose range covers
+        // ZX_RSRC_SYSTEM_DEBUG_BASE. A plain ROOT-only check returns
+        // WRONG_TYPE for the real (SYSTEM-kind) debug resource that
+        // component_manager mints from the system resource — which
+        // killed console.cm's serial reader thread ("zx_debug_read
+        // failed: WRONG_TYPE, exiting").
+        if res.validate(ResourceKind::ROOT).is_err() {
+            res.validate_ranged_resource(ResourceKind::SYSTEM, ZX_RSRC_SYSTEM_DEBUG_BASE, 1)?;
+        }
         // Cap buf_size to prevent huge kernel allocations from a u32 value.
         const MAX_DEBUG_READ_BUF: u32 = 4096;
         if buf_size > MAX_DEBUG_READ_BUF {

@@ -1231,7 +1231,12 @@ impl Task for Thread {
         assert_ne!(inner.suspend_count, 0);
         inner.suspend_count -= 1;
         if inner.suspend_count == 0 {
-            inner.suspended_from_blocked = false;
+            // #920: do NOT clear suspended_from_blocked here either —
+            // the resume can race ahead of the suspended thread's own
+            // syscall-exit continuation (observed: state=Running with
+            // the debugger's rax already staged, before run_syscall's
+            // tail ran). The flag lives until put_context replaces
+            // the frame it describes.
             let state = inner.state;
             inner.change_state(state, &self.base);
             if let Some(waker) = inner.waker.take() {
@@ -1328,6 +1333,12 @@ impl CurrentThread {
     /// The thread ends running and takes back the context.
     pub fn put_context(&self, context: Box<UserContext>) {
         let mut inner = self.inner.lock();
+        // #920: a new trap frame replaces the old one — the
+        // "INTR_RETRY staged in this frame" fact no longer holds.
+        // This is the ONLY place suspended_from_blocked clears (the
+        // suspend→write_state→tail window spans blocking_run's exit
+        // and resume(), so neither may clear it).
+        inner.suspended_from_blocked = false;
         inner.context = Some(context);
         let state = inner.state;
         inner.change_state(state, &self.base);
@@ -1452,11 +1463,16 @@ impl CurrentThread {
         let mut inner = self.inner.lock();
         inner.killer = None;
         inner.suspend_interrupt = None;
-        // Clear suspended_from_blocked: the syscall that set it has
-        // now completed. Without this, a later write_state could
-        // incorrectly set debugger_return_override for a finished
-        // syscall.
-        inner.suspended_from_blocked = false;
+        // #920: do NOT clear `suspended_from_blocked` here. The flag
+        // says "the -6 INTR_RETRY marker is staged in the CURRENT
+        // trap frame" — write_state (the debugger) may modify the
+        // frame at ANY point while the thread is suspended, including
+        // AFTER this exit runs but BEFORE run_syscall's tail consumes
+        // the flag. Clearing here re-opens that window: the override
+        // is never set and the tail's return-value staging clobbers
+        // the debugger's value (Threads.SyscallDebuggerModifyResult,
+        // ~20% flake). The flag is cleared where the frame it
+        // describes is replaced: put_context() (the next trap).
         if inner.state() == ThreadState::Dying {
             return ret;
         }
