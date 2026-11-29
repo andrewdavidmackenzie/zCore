@@ -17,6 +17,7 @@ use alloc::{boxed::Box, sync::Arc, vec::Vec};
 use cfg_if::cfg_if;
 use core::{future::Future, pin::Pin, time::Duration};
 use futures::pin_mut;
+use zerocopy::IntoBytes;
 
 use xmas_elf::ElfFile;
 
@@ -109,13 +110,12 @@ fn kcounter_vmos() -> (Arc<VmObject>, Arc<VmObject>) {
     // provided symbols that are only available on x86_64. For petal/userstart
     // testing, dummy VMOs are sufficient.
     use zircon_object::util::kcounter::DescriptorVmoHeader;
-    const HEADER_SIZE: usize = core::mem::size_of::<DescriptorVmoHeader>();
     let desc_vmo = VmObject::new_paged(1);
     let arena_vmo = VmObject::new_paged(1);
 
     let header = DescriptorVmoHeader::default();
-    let header_buf: [u8; HEADER_SIZE] = unsafe { core::mem::transmute(header) };
-    desc_vmo.write(0, &header_buf).unwrap();
+    // #536: zerocopy replaces the transmute.
+    desc_vmo.write(0, header.as_bytes()).unwrap();
     desc_vmo.set_name("counters/desc");
     arena_vmo.set_name("counters/arena");
     (desc_vmo, arena_vmo)

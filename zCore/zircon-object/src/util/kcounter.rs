@@ -105,7 +105,7 @@ impl Counter {
 
 /// Head of the descriptor table.
 #[repr(C)]
-#[derive(Debug)]
+#[derive(Debug, zerocopy::IntoBytes, zerocopy::Immutable)]
 pub struct DescriptorVmoHeader {
     magic: u64,
     max_cpus: u64,

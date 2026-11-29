@@ -1,5 +1,6 @@
 use crate::object::*;
 use alloc::sync::{Arc, Weak};
+use spin::RwLock;
 
 /// Mutually signalable pair of events for concurrent programming
 ///
@@ -12,9 +13,7 @@ use alloc::sync::{Arc, Weak};
 pub struct EventPair {
     base: KObjectBase,
     _counter: CountHelper,
-    peer: Weak<EventPair>,
-    /// Cached peer KOID, set at creation time. Survives peer closure.
-    peer_koid: KoID,
+    peer: RwLock<(Weak<EventPair>, KoID)>,
 }
 
 impl_kobject!(EventPair
@@ -22,48 +21,45 @@ impl_kobject!(EventPair
         Signal::USER_ALL | Signal::SIGNALED
     }
     fn peer(&self) -> ZxResult<Arc<dyn KernelObject>> {
-        let peer = self.peer.upgrade().ok_or(ZxError::PEER_CLOSED)?;
+        let peer = self.peer.read().0.upgrade().ok_or(ZxError::PEER_CLOSED)?;
         Ok(peer)
     }
     fn related_koid(&self) -> KoID {
-        self.peer_koid
+        self.peer.read().1
     }
 );
 define_count_helper!(EventPair);
 
 impl EventPair {
     /// Create a pair of event.
-    #[allow(unsafe_code)]
     pub fn create() -> (Arc<Self>, Arc<Self>) {
         let event0 = Arc::new(EventPair {
             base: KObjectBase::default(),
             _counter: CountHelper::new(),
-            peer: Weak::default(),
-            peer_koid: 0,
+            peer: RwLock::new((Weak::default(), 0)),
         });
         let event1 = Arc::new(EventPair {
             base: KObjectBase::default(),
             _counter: CountHelper::new(),
-            peer: Arc::downgrade(&event0),
-            peer_koid: event0.id(),
+            peer: RwLock::new((Weak::default(), 0)),
         });
-        // SAFETY: event0 was just created with strong_count=1.
-        // We need to set the peer and peer_koid before returning.
-        let e0_mut = unsafe { &mut *(Arc::as_ptr(&event0) as *mut EventPair) };
-        e0_mut.peer = Arc::downgrade(&event1);
-        e0_mut.peer_koid = event1.id();
+        // #536: both ends exist before either escapes — setting the
+        // peers through the interior-mutable pair is safe, replacing
+        // the previous Arc::as_ptr mutable-aliasing cast.
+        *event0.peer.write() = (Arc::downgrade(&event1), event1.id());
+        *event1.peer.write() = (Arc::downgrade(&event0), event0.id());
         (event0, event1)
     }
 
     /// Get the peer event.
     pub fn peer(&self) -> ZxResult<Arc<Self>> {
-        self.peer.upgrade().ok_or(ZxError::PEER_CLOSED)
+        self.peer.read().0.upgrade().ok_or(ZxError::PEER_CLOSED)
     }
 }
 
 impl Drop for EventPair {
     fn drop(&mut self) {
-        if let Some(peer) = self.peer.upgrade() {
+        if let Some(peer) = self.peer.read().0.upgrade() {
             peer.base.signal_set(Signal::PEER_CLOSED);
         }
     }

@@ -102,7 +102,9 @@ impl UserContext {
 }
 
 /// General registers
-#[derive(Debug, Default, Clone, Copy)]
+#[derive(
+    Debug, Default, Clone, Copy, zerocopy::FromBytes, zerocopy::IntoBytes, zerocopy::Immutable,
+)]
 #[repr(C)]
 pub struct GeneralRegs {
     pub hi: usize,

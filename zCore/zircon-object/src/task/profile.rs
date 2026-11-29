@@ -6,6 +6,7 @@
 use crate::object::*;
 use alloc::sync::Arc;
 use bitflags::bitflags;
+use zerocopy::FromBytes;
 
 /// A Profile kernel object encoding scheduling parameters.
 pub struct Profile {
@@ -123,7 +124,7 @@ pub const HIGHEST_PRIORITY: i32 = 31;
 
 /// Deadline scheduling parameters (matches `zx_sched_deadline_params_t`).
 #[repr(C)]
-#[derive(Debug, Clone, Copy, Default)]
+#[derive(Debug, Clone, Copy, Default, zerocopy::FromBytes)]
 pub struct SchedDeadlineParams {
     /// Worst-case execution time per period (nanoseconds).
     pub capacity: i64,
@@ -176,9 +177,10 @@ impl ProfileInfo {
 
     /// Read the deadline parameters (entire 24-byte union).
     pub fn deadline_params(&self) -> SchedDeadlineParams {
-        unsafe {
-            core::ptr::read_unaligned(self.sched_union.as_ptr() as *const SchedDeadlineParams)
-        }
+        // #536: zerocopy replaces the read_unaligned cast (native
+        // endian, matching the original exactly).
+        SchedDeadlineParams::read_from_bytes(&self.sched_union[..])
+            .expect("sched_union is exactly SchedDeadlineParams-sized")
     }
 
     /// Create a ProfileInfo with the given priority (for tests and internal use).

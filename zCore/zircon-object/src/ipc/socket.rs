@@ -3,6 +3,7 @@ use {
     alloc::sync::{Arc, Weak},
     bitflags::bitflags,
     lock::KernelMutex,
+    spin::RwLock,
 };
 
 use super::mbuf::MBufChain;
@@ -16,9 +17,7 @@ use hal_impl::user::{UserInPtr, UserOutPtr};
 /// Unlike channels, sockets only move data (not handles).
 pub struct Socket {
     base: KObjectBase,
-    peer: Weak<Socket>,
-    /// Cached peer KOID, set at creation time. Survives peer closure.
-    peer_koid: KoID,
+    peer: RwLock<(Weak<Socket>, KoID)>,
     flags: SocketFlags, // constant value
     inner: KernelMutex<SocketInner>,
 }
@@ -39,11 +38,11 @@ const SOCKET_SIZE: usize = 128 * 2048;
 
 impl_kobject!(Socket
     fn peer(&self) -> ZxResult<Arc<dyn KernelObject>> {
-        let peer = self.peer.upgrade().ok_or(ZxError::PEER_CLOSED)?;
+        let peer = self.peer.read().0.upgrade().ok_or(ZxError::PEER_CLOSED)?;
         Ok(peer)
     }
     fn related_koid(&self) -> KoID {
-        self.peer_koid
+        self.peer.read().1
     }
 );
 
@@ -78,7 +77,6 @@ bitflags! {
 
 impl Socket {
     /// Create a socket.
-    #[allow(unsafe_code)]
     pub fn create(flags: u32) -> ZxResult<(Arc<Self>, Arc<Self>)> {
         let flags = SocketFlags::from_bits(flags).ok_or(ZxError::INVALID_ARGS)?;
         if !(flags - SocketFlags::CREATE_MASK).is_empty() {
@@ -87,23 +85,21 @@ impl Socket {
         let starting_signals: Signal = Signal::WRITABLE;
         let end0 = Arc::new(Socket {
             base: KObjectBase::with_signal(starting_signals),
-            peer: Weak::default(),
-            peer_koid: 0,
+            peer: RwLock::new((Weak::default(), 0)),
             flags,
             inner: Default::default(),
         });
         let end1 = Arc::new(Socket {
             base: KObjectBase::with_signal(starting_signals),
-            peer: Arc::downgrade(&end0),
-            peer_koid: end0.id(),
+            peer: RwLock::new((Weak::default(), 0)),
             flags,
             inner: Default::default(),
         });
-        // SAFETY: end0 was just created with strong_count=1.
-        // We need to set the peer and peer_koid before returning.
-        let e0_mut = unsafe { &mut *(Arc::as_ptr(&end0) as *mut Socket) };
-        e0_mut.peer = Arc::downgrade(&end1);
-        e0_mut.peer_koid = end1.id();
+        // #536: both ends exist before either escapes — setting the
+        // peers through the interior-mutable pair is safe, replacing
+        // the previous Arc::as_ptr mutable-aliasing cast.
+        *end0.peer.write() = (Arc::downgrade(&end1), end1.id());
+        *end1.peer.write() = (Arc::downgrade(&end0), end0.id());
         Ok((end0, end1))
     }
 
@@ -180,7 +176,7 @@ impl Socket {
         if self.base.signal().contains(Signal::SOCKET_WRITE_DISABLED) {
             return Err(ZxError::BAD_STATE);
         }
-        let peer = self.peer.upgrade().ok_or(ZxError::PEER_CLOSED)?;
+        let peer = self.peer.read().0.upgrade().ok_or(ZxError::PEER_CLOSED)?;
         let actual_count = peer.write_data(data)?;
         self.post_write_signals(&peer, actual_count);
         Ok(actual_count)
@@ -198,7 +194,7 @@ impl Socket {
         if self.base.signal().contains(Signal::SOCKET_WRITE_DISABLED) {
             return Err(ZxError::BAD_STATE);
         }
-        let peer = self.peer.upgrade().ok_or(ZxError::PEER_CLOSED)?;
+        let peer = self.peer.read().0.upgrade().ok_or(ZxError::PEER_CLOSED)?;
         let actual_count = peer.write_data_from_user(&mut src, len)?;
         self.post_write_signals(&peer, actual_count);
         Ok(actual_count)
@@ -351,7 +347,7 @@ impl Socket {
     pub fn read(&self, peek: bool, data: &mut [u8]) -> ZxResult<usize> {
         let curr_size = self.inner.lock().data.len();
         if curr_size == 0 {
-            let peer = self.peer.upgrade().ok_or(ZxError::PEER_CLOSED)?;
+            let peer = self.peer.read().0.upgrade().ok_or(ZxError::PEER_CLOSED)?;
             let inner = self.inner.lock();
             if inner.read_disabled {
                 return Err(ZxError::BAD_STATE);
@@ -387,7 +383,7 @@ impl Socket {
     pub fn read_to_user(&self, peek: bool, mut dst: UserOutPtr<u8>, len: usize) -> ZxResult<usize> {
         let curr_size = self.inner.lock().data.len();
         if curr_size == 0 {
-            let peer = self.peer.upgrade().ok_or(ZxError::PEER_CLOSED)?;
+            let peer = self.peer.read().0.upgrade().ok_or(ZxError::PEER_CLOSED)?;
             let inner = self.inner.lock();
             if inner.read_disabled {
                 return Err(ZxError::BAD_STATE);
@@ -430,7 +426,7 @@ impl Socket {
     /// non-fault path; for `read_to_user`, the consumed count).
     fn post_read_signals(&self, was_full: bool, peek: bool, count: usize) {
         if !peek && count > 0 {
-            if let Some(peer) = self.peer.upgrade() {
+            if let Some(peer) = self.peer.read().0.upgrade() {
                 // Hold both endpoint locks in a consistent order (see
                 // lock_endpoint_pair) — the peer's write-threshold
                 // update reads both sides.
@@ -483,7 +479,7 @@ impl Socket {
 
     /// Get information of the socket.
     pub fn get_info(&self) -> SocketInfo {
-        if let Some(peer) = self.peer.upgrade() {
+        if let Some(peer) = self.peer.read().0.upgrade() {
             // Hold both endpoint locks in a consistent order (see
             // lock_endpoint_pair).
             let (inner, peer_inner) = Socket::lock_endpoint_pair(self, &peer);
@@ -525,7 +521,7 @@ impl Socket {
     /// Prevent reading or writing.
     pub fn shutdown(&self, read: bool, write: bool) -> ZxResult {
         self.shutdown_self(read, write)?;
-        if let Some(peer) = self.peer.upgrade() {
+        if let Some(peer) = self.peer.read().0.upgrade() {
             peer.shutdown_self(!read, !write)?;
         }
         Ok(())
@@ -577,7 +573,7 @@ impl Socket {
     /// Write threshold signalling is disabled by default (and when set, writing a
     /// value of 0 for this property disables it).
     pub fn set_write_threshold(&self, threshold: usize) -> ZxResult {
-        let peer = self.peer.upgrade().ok_or(ZxError::PEER_CLOSED)?;
+        let peer = self.peer.read().0.upgrade().ok_or(ZxError::PEER_CLOSED)?;
         if threshold > SOCKET_SIZE {
             return Err(ZxError::INVALID_ARGS);
         }
@@ -615,7 +611,7 @@ impl Socket {
             return Err(ZxError::INVALID_ARGS);
         }
 
-        let peer = self.peer.upgrade();
+        let peer = self.peer.read().0.upgrade();
 
         // When trying to re-enable peer writes, check if local has
         // buffered data first — this takes priority over PEER_CLOSED.
@@ -718,7 +714,7 @@ impl Socket {
 
 impl Drop for Socket {
     fn drop(&mut self) {
-        if let Some(peer) = self.peer.upgrade() {
+        if let Some(peer) = self.peer.read().0.upgrade() {
             peer.signal_change(Signal::WRITABLE, Signal::PEER_CLOSED);
         }
     }

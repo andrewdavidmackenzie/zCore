@@ -50,7 +50,7 @@ cfg_if! {
 /// x86_64 debug registers (DR0-DR3, DR6, DR7).
 /// Matches `zx_x86_64_thread_state_debug_regs_t`.
 #[cfg(target_arch = "x86_64")]
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, zerocopy::FromBytes, zerocopy::IntoBytes, zerocopy::Immutable)]
 #[repr(C)]
 pub struct DebugRegs {
     pub dr: [u64; 4],
@@ -472,7 +472,7 @@ cfg_if! {
         /// FXSAVE fallback path operate on the legacy region
         /// unchanged.
         #[repr(C, align(64))]
-        #[derive(Debug, Copy, Clone)]
+        #[derive(Debug, Copy, Clone, zerocopy::FromBytes, zerocopy::IntoBytes, zerocopy::Immutable)]
         pub struct VectorRegs {
             pub fcw: u16,
             pub fsw: u16,
@@ -519,7 +519,7 @@ cfg_if! {
         }
 
         // workaround: libcore has bug on Debug print u128 ??
-        #[derive(Default, Clone, Copy)]
+        #[derive(Default, Clone, Copy, zerocopy::FromBytes, zerocopy::IntoBytes, zerocopy::Immutable)]
         #[repr(C, align(16))]
         pub struct U128(pub [u64; 2]);
 

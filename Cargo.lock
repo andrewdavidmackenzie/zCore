@@ -1087,6 +1087,7 @@ dependencies = [
  "x2apic",
  "x86",
  "x86_64",
+ "zerocopy 0.8.59",
 ]
 
 [[package]]
@@ -2223,6 +2224,7 @@ version = "0.11.0"
 dependencies = [
  "raw-cpuid 11.6.0",
  "x86_64",
+ "zerocopy 0.8.59",
 ]
 
 [[package]]
@@ -2695,6 +2697,7 @@ dependencies = [
  "log",
  "xmas-elf",
  "zcore-fs",
+ "zerocopy 0.8.59",
  "zircon-abi",
  "zircon-object",
  "zircon-syscall",
@@ -2717,6 +2720,7 @@ dependencies = [
  "serial_test",
  "spin 0.9.4",
  "xmas-elf",
+ "zerocopy 0.8.59",
  "zircon-abi",
 ]
 

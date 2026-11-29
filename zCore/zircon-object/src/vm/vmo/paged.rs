@@ -260,10 +260,14 @@ impl PageState {
             share_count: 0,
         }
     }
-    #[allow(unsafe_code)]
-    fn take(self) -> PhysFrame {
-        let frame = unsafe { core::mem::transmute_copy(&self.frame) };
+    fn take(mut self) -> PhysFrame {
         VMO_PAGE_DEALLOC.add(1);
+        // #536: safe move-out — replace the frame with the
+        // non-allocated sentinel, then forget the shell. `forget` is
+        // safe; it only skips Drop's counter, which we just added
+        // ourselves above (the transmute_copy was skipping exactly
+        // the same thing).
+        let frame = core::mem::replace(&mut self.frame, PhysFrame::empty());
         core::mem::forget(self);
         frame
     }

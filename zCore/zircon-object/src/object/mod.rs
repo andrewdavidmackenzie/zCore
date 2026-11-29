@@ -215,6 +215,17 @@ pub trait KernelObject: DowncastSync + Debug {
     fn as_resource(&self) -> Option<&crate::dev::Resource> {
         None
     }
+
+    /// The Arc-consuming downcast: fully safe — the concrete `Resource`
+    /// impl returns `Some(self)` (an `Arc<Resource>` in its own concrete
+    /// impl, no cast involved), and the dispatch is vtable-based, immune
+    /// to the LTO-induced `TypeId` instability that broke `downcast_arc`
+    /// for Resource (#510). Replaces the pointer-equality verification
+    /// previously needed to turn `as_resource()`'s borrow into an owned
+    /// `Arc` (#536).
+    fn as_resource_arc(self: Arc<Self>) -> Option<Arc<crate::dev::Resource>> {
+        None
+    }
 }
 
 impl_downcast!(sync KernelObject);
