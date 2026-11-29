@@ -333,6 +333,16 @@ pub struct IoBufferSharedRegion {
     size: usize,
     /// Serializes mediated writers (ring appends). The kernel is the
     /// only writer of `head`; consumers own `tail`.
+    ///
+    /// Lock-order note (AGENTS.md rule 2, CodeRabbit review): this
+    /// guard spans `vmo.read`/`vmo.write` (VMO inner locks) and the
+    /// `signal_set`/`signal_clear` strobe. It is an object-private
+    /// serializer, not a lockgraph-level lock: nothing acquires it
+    /// from the VMO or signal paths, so no reverse edge exists — the
+    /// span is safe by construction. The strobe MUST stay inside the
+    /// critical section: releasing earlier would let a later writer
+    /// interleave between this writer's head advance and its
+    /// notification, reordering wakeups against ring state.
     write_lock: KernelMutex<()>,
 }
 

@@ -240,7 +240,12 @@ impl Syscall<'_> {
             }
             // Reject over-length messages before growing the buffer
             // (also guards the capacity-overflow iovec case).
-            if data.len() + len > MAX_MESSAGE_SIZE {
+            // Compare WITHOUT addition: `data.len() + len` could wrap
+            // for a hostile len (e.g. usize::MAX) and pass the check
+            // (CodeRabbit review). data.len() <= MAX_MESSAGE_SIZE is
+            // an invariant of this loop, so the subtraction cannot
+            // underflow.
+            if len > MAX_MESSAGE_SIZE - data.len() {
                 return Err(ZxError::INVALID_ARGS);
             }
             let user_buf: UserInPtr<u8> = ptr.into();
