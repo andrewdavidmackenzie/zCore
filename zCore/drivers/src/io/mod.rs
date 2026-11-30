@@ -11,7 +11,7 @@ mod mmio;
 #[cfg(target_arch = "x86_64")]
 mod pmio;
 
-pub use mmio::Mmio;
+pub use mmio::{Mmio, RegBlock};
 #[cfg(target_arch = "x86_64")]
 pub use pmio::Pmio;
 

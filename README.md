@@ -192,9 +192,7 @@ for current development activity.
   - [命令参考](#命令参考)
 - [平台支持](#平台支持)
   - [Qemu/virt](#qemuvirt)
-  - [全志/哪吒](#全志哪吒)
   - [赛昉/星光](#赛昉星光)
-  - [晶视/cr1825](#晶视cr1825)
 
 ## 项目构建
 
@@ -378,34 +376,12 @@ cargo linux-libos --args "/bin/busybox ls"
 
 直接使用命令启动，参见[启动内核](#启动内核)和 [`qemu` 命令](#qemu)。
 
-### 全志/哪吒
-
-使用以下命令构造系统镜像：
-
-```bash
-cargo bin -m nezha -o z.bin
-```
-
-然后使用 [rustsbi-d1](https://github.com/rustsbi/rustsbi-d1) 将镜像部署到 Flash 或 DRAM。
-
-详细D1开发板操作指导请参考 [Allwinner D1 wiki](https://linux-sunxi.org/D1)。
-
 ### 赛昉/星光
 
 使用以下命令构造系统镜像：
 
 ```bash
 cargo bin -m visionfive -o z.bin
-```
-
-然后通过 u-boot 网络启动系统。
-
-### 晶视/cr1825
-
-使用以下命令构造系统镜像：
-
-```bash
-cargo bin -m cr1825 -o z.bin
 ```
 
 然后通过 u-boot 网络启动系统。

@@ -1,6 +1,5 @@
 //! Virtual memory operations.
 
-use cfg_if::cfg_if;
 use core::fmt::{Debug, Formatter, Result};
 use core::slice;
 
@@ -75,18 +74,6 @@ fn init_kernel_page_table() -> PagingResult<PageTable> {
             MMUFlags::READ | MMUFlags::WRITE,
         )?;
     }
-    cfg_if! {
-    if #[cfg(any(feature = "fu740-drivers", feature = "board-c910light"))] {
-        extern "C" {
-            fn boot_stack();
-            fn boot_stack_top();
-        }
-        map_range(
-            boot_stack as *const () as usize,
-            boot_stack_top as *const () as usize,
-            MMUFlags::READ | MMUFlags::WRITE,
-            )?;
-    }}
     // device tree
     map_range(
         phys_to_virt(PhysAddr::new(align_down(KCONFIG.dtb_paddr))),
@@ -173,10 +160,6 @@ bitflags::bitflags! {
         const DIRTY =        1 <<  7;
         const RESERVED1 =    1 <<  8;
         const RESERVED2 =    1 <<  9;
-        #[cfg(feature = "thead-maee")]
-        const CACHEABLE =    1 << 62;
-        #[cfg(feature = "thead-maee")]
-        const STRONG_ORDER = 1 << 63;
     }
 }
 
@@ -188,26 +171,14 @@ impl From<MMUFlags> for PTF {
         let mut flags = PTF::VALID;
         if f.contains(MMUFlags::WRITE) {
             flags |= PTF::READABLE | PTF::WRITABLE;
-            #[cfg(feature = "thead-maee")]
-            {
-                flags |= PTF::CACHEABLE;
-            }
         } else if f.contains(MMUFlags::READ) {
             flags |= PTF::READABLE;
-            #[cfg(feature = "thead-maee")]
-            {
-                flags |= PTF::CACHEABLE;
-            }
         }
         if f.contains(MMUFlags::EXECUTE) {
             flags |= PTF::EXECUTABLE;
         }
         if f.contains(MMUFlags::USER) {
             flags |= PTF::USER;
-        }
-        #[cfg(feature = "thead-maee")]
-        if f.contains(MMUFlags::DEVICE) {
-            flags |= PTF::STRONG_ORDER;
         }
         flags
     }

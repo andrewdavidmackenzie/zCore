@@ -17,18 +17,6 @@ mod uart_pl011;
 #[cfg(feature = "pl011-uart")]
 pub use uart_pl011::Pl011Uart;
 
-#[cfg(feature = "allwinner")]
-mod uart_allwinner;
-
-#[cfg(feature = "allwinner")]
-pub use uart_allwinner::UartAllwinner;
-
-#[cfg(feature = "fu740")]
-mod uart_u740;
-
-#[cfg(feature = "fu740")]
-pub use uart_u740::UartU740Mmio;
-
 /// Mock UART for LibOS mode (reads from host stdin, writes to host stderr).
 #[cfg(feature = "mock-uart")]
 mod mock_uart;

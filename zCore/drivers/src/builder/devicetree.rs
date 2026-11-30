@@ -69,48 +69,6 @@ impl<M: IoMapper> DevicetreeDriverBuilder<M> {
         let mut intc_map = BTreeMap::new(); // phandle -> intc
         let mut dev_list = Vec::new(); // devices
 
-        // Enable uart5 for D1
-        // Hard-coding is just a temporary solution
-        #[cfg(feature = "allwinner")]
-        {
-            use d1_pac::{ccu::RegisterBlock as Ccu, gpio::RegisterBlock as Gpio, CCU, GPIO};
-
-            let gpio = unsafe { &*(self.mmap(GPIO::PTR as _, 0x1000)? as *const Gpio) };
-            let ccu = unsafe { &*(self.mmap(CCU::PTR as _, 0x800)? as *const Ccu) };
-
-            #[rustfmt::skip]
-            gpio.pb_cfg0.modify(|r, w| unsafe {
-                w.bits(r.bits())
-                 .pb0_select().uart2_tx()
-                 .pb1_select().uart2_rx()
-                 .pb4_select().uart5_tx()
-                 .pb5_select().uart5_rx()
-            });
-            #[rustfmt::skip]
-            gpio.pb_cfg1.modify(|r, w| unsafe {
-                w.bits(r.bits())
-                 .pb8_select().uart0_tx()
-                 .pb9_select().uart0_rx()
-            });
-            #[rustfmt::skip]
-            gpio.pd_cfg1.modify(|r, w| unsafe {
-                w.bits(r.bits())
-                 .pd10_select().uart3_tx()
-                 .pd11_select().uart3_rx()
-            });
-            #[rustfmt::skip]
-            ccu.uart_bgr.write(|w| w
-                .uart0_rst()   .deassert()
-                .uart0_gating().pass()
-                .uart2_rst()   .deassert()
-                .uart2_gating().pass()
-                .uart3_rst()   .deassert()
-                .uart3_gating().pass()
-                .uart5_rst()   .deassert()
-                .uart5_gating().pass()
-            );
-        }
-
         // Parse the device tree
         self.dt.walk_for_drivers(|node, props| {
             debug!(
@@ -294,14 +252,6 @@ impl<M: IoMapper> DevicetreeDriverBuilder<M> {
             #[cfg(feature = "uart-16550")]
             () if node.compatible_contains("snps,dw-apb-uart") => {
                 Arc::new(unsafe { crate::uart::Uart16550Mmio::<u32>::new(base_vaddr) })
-            }
-            #[cfg(feature = "allwinner")]
-            () if node.compatible_contains("allwinner,sun20i-uart") => {
-                Arc::new(crate::uart::UartAllwinner::new(base_vaddr))
-            }
-            #[cfg(feature = "fu740")]
-            () if node.compatible_contains("sifive,fu740-c000-uart") => {
-                Arc::new(unsafe { crate::uart::UartU740Mmio::<u32>::new(base_vaddr) })
             }
             _ => return Err(DeviceError::NotSupported),
         });

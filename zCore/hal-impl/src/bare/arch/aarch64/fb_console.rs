@@ -85,7 +85,7 @@ pub fn init() {
 pub fn remap() {
     let mut guard = FB_CONSOLE.lock();
     if let Some(console) = guard.as_mut() {
-        let virt_base = crate::mem::phys_to_virt(FB_PHYS) as *mut u8;
+        let virt_base = crate::mem::phys_to_virt(crate::PhysAddr::new(FB_PHYS)) as *mut u8;
         console.base = virt_base;
     }
 }

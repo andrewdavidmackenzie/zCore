@@ -104,8 +104,8 @@ fn init_kernel_page_table() -> PagingResult<PageTable> {
     {
         use crate::imp::config::{FB_PHYS, FB_SIZE};
         map_range(
-            phys_to_virt(FB_PHYS),
-            phys_to_virt(FB_PHYS) + FB_SIZE,
+            phys_to_virt(PhysAddr::new(FB_PHYS)),
+            phys_to_virt(PhysAddr::new(FB_PHYS)) + FB_SIZE,
             MMUFlags::READ | MMUFlags::WRITE | MMUFlags::DEVICE,
         )?;
     }

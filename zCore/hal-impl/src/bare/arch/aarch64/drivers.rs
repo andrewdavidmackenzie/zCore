@@ -65,10 +65,12 @@ pub fn init_early() {
     log::info!("Jolla C2: init_early, GICv3 + fb-console");
 
     let gic_base = super::gic_base();
-    let gicd_vaddr = phys_to_virt(gic_base);
-    let gicr_vaddr = phys_to_virt(gic_base + 0x4_0000);
+    let gicd_vaddr = phys_to_virt(PhysAddr::new(gic_base));
+    let gicr_vaddr = phys_to_virt(PhysAddr::new(gic_base + 0x4_0000));
 
-    let gic = drivers::irq::gic_v3::init(gicd_vaddr, gicr_vaddr);
+    // SAFETY: vm.rs maps the GICD/GICR regions ([base, +GICD_SIZE)
+    // / [base, +GICR_SIZE)) as device memory before board init runs.
+    let gic = unsafe { drivers::irq::gic_v3::init(gicd_vaddr, gicr_vaddr) };
 
     const TIMER_IRQ_NUM: u32 = 27;
     gic.irq_enable(TIMER_IRQ_NUM);
@@ -99,16 +101,23 @@ pub fn init_early() {
     log::info!("PL011 UART initialized");
 
     // Pi 400: use non-secure Group 1 config (firmware leaves IRQs in Group 0)
+    // SAFETY: vm.rs maps the GICC/GICD regions ([base, +GICC_SIZE)
+    // / [base, +GICD_SIZE)) as device memory before board init runs.
     #[cfg(feature = "board-raspi400")]
-    let gic = gic_400::init_nonsecure(
-        phys_to_virt(PhysAddr::new(gic_base + GIC_GICC_OFFSET)),
-        phys_to_virt(PhysAddr::new(gic_base + GIC_GICD_OFFSET)),
-    );
+    let gic = unsafe {
+        gic_400::init_nonsecure(
+            phys_to_virt(PhysAddr::new(gic_base + GIC_GICC_OFFSET)),
+            phys_to_virt(PhysAddr::new(gic_base + GIC_GICD_OFFSET)),
+        )
+    };
+    // SAFETY: same GICC/GICD region contract as above.
     #[cfg(not(feature = "board-raspi400"))]
-    let gic = gic_400::init(
-        phys_to_virt(PhysAddr::new(gic_base + GIC_GICC_OFFSET)),
-        phys_to_virt(PhysAddr::new(gic_base + GIC_GICD_OFFSET)),
-    );
+    let gic = unsafe {
+        gic_400::init(
+            phys_to_virt(PhysAddr::new(gic_base + GIC_GICC_OFFSET)),
+            phys_to_virt(PhysAddr::new(gic_base + GIC_GICD_OFFSET)),
+        )
+    };
     log::info!("GIC-400 initialized");
     // Wire UART received bytes to the shared console input buffer.
     let u = uart.clone();

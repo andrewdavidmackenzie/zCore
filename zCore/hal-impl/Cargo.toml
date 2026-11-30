@@ -19,12 +19,8 @@ libos = [
   "drivers/libos",
   "executor/libos",
 ]
-board-c910light = []
-board-fu740 = []
 board-jollac2 = []
 board-raspi400 = []
-# Enable extra page table flags for T-Head CPU with MAEE on
-thead-maee = []
 
 # --- Driver features (forwarded to drivers) ---
 apic = ["drivers/apic"]
@@ -39,8 +35,6 @@ fb-console = []
 virtio = ["drivers/virtio"]
 mock-uart = ["drivers/mock-uart"]
 pci = ["drivers/pci"]
-allwinner-drivers = ["drivers/allwinner"]
-fu740-drivers = ["drivers/fu740"]
 
 # --- Boot mode ---
 # When set, the kernel is linked for UEFI boot (different link address,
