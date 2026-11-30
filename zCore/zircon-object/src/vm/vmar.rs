@@ -2530,9 +2530,23 @@ impl VmMapping {
             // waiting would self-deadlock. Skipping is CORRECT here:
             // the callback maps the page under the permissions it
             // just computed, so the invalidation it would perform is
-            // superseded. (A foreign mapping's callback cannot be the
-            // holder: range_change callers and the callback both run
-            // under the VMO lock, which serializes them.)
+            // superseded. This MUST skip for BOTH operations: the
+            // callback's own post-insert Unmap (paged.rs
+            // commit_page_internal) targets the very PTE the callback
+            // is about to install — deferring it (CodeRabbit #924
+            // suggestion) unmaps the fresh mapping on drain and hangs
+            // the Rust zircon-tests memory_mapping suite (verified).
+            //
+            // Residual risk (documented, CodeRabbit #924 major): a
+            // decommit racing the interval between the paged
+            // implementation's VMO-guard release and map()'s
+            // callback_active clear can reach this skip and free a
+            // frame the callback is about to map. Closing it needs
+            // the callback's own invalidations distinguished from
+            // foreign ones inside commit_page_internal (thread
+            // callback context through the commit path) — tracked as
+            // follow-up; the observed #523 corruption goes through
+            // the deferred path, which this PR fixes.
             //
             // Returns false (not deferred): the decommit/resize paths
             // may free the removed frame — this path cannot overlap
@@ -3491,8 +3505,18 @@ pub fn drain_deferred_range_changes() {
             // re-defers (a later drain picks it up).
             mapping.range_change(offset, len, op);
         }
-        // A dropped mapping: its page table died with it — no PTE can
-        // reference any frame on its behalf.
+        // A dropped mapping: its page table died with it. Note
+        // (CodeRabbit #924, minor): there is a Drop-body-sized window
+        // where the last Arc has gone but Drop has not yet cleared
+        // the PTEs — releasing held frames here could race it.
+        // Deferring the release on a dying mapping was tried and
+        // REVERTED: under mapping churn a dying mapping appears on
+        // nearly every drain, the deferral becomes perpetual, held
+        // frames accumulate unboundedly and the PMM starves
+        // (core-tests hang at Threads.ReadingGeneralRegisterState,
+        // verified). Residual risk documented; the sound fix needs
+        // per-entry frame attribution so only the dying mapping's
+        // frames wait for its Drop.
     }
     // Atomically decide and capture the release batch (single lock
     // acquisition — the emptiness check and the frame take cannot be
