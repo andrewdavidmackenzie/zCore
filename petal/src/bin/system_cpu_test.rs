@@ -54,7 +54,7 @@ fn set_performance_info_argument_validation(resource: HandleValue) {
     // Invalid handle
     let info = [0u8; 12];
     assert_status(
-        zx_system_set_performance_info(0, ZX_CPU_PERF_SCALE, &info[..1]),
+        zx_system_set_performance_info(0, ZX_CPU_PERF_SCALE, &info),
         ZX_ERR_BAD_HANDLE,
         name,
         b"bad handle",
@@ -64,7 +64,7 @@ fn set_performance_info_argument_validation(resource: HandleValue) {
     let mut event: HandleValue = 0;
     assert_ok(zx_event_create(0, &mut event), name, b"event create");
     assert_status(
-        zx_system_set_performance_info(event, u32::MAX, &info[..1]),
+        zx_system_set_performance_info(event, u32::MAX, &info),
         ZX_ERR_WRONG_TYPE,
         name,
         b"wrong type",
@@ -73,7 +73,7 @@ fn set_performance_info_argument_validation(resource: HandleValue) {
 
     // Invalid topic
     assert_status(
-        zx_system_set_performance_info(resource, u32::MAX, &info[..1]),
+        zx_system_set_performance_info(resource, u32::MAX, &info),
         ZX_ERR_INVALID_ARGS,
         name,
         b"invalid topic",
@@ -91,7 +91,7 @@ fn set_performance_info_argument_validation(resource: HandleValue) {
 
     // Count 0
     assert_status(
-        zx_system_set_performance_info(resource, ZX_CPU_PERF_SCALE, &info),
+        zx_system_set_performance_info(resource, ZX_CPU_PERF_SCALE, &[]),
         ZX_ERR_OUT_OF_RANGE,
         name,
         b"count 0",
@@ -100,7 +100,7 @@ fn set_performance_info_argument_validation(resource: HandleValue) {
     // Zero scale -> OUT_OF_RANGE
     let zero_info = [0u8; 12]; // cpu=0, scale={0,0}
     assert_status(
-        zx_system_set_performance_info(resource, ZX_CPU_PERF_SCALE, &zero_info[..1]),
+        zx_system_set_performance_info(resource, ZX_CPU_PERF_SCALE, &zero_info),
         ZX_ERR_OUT_OF_RANGE,
         name,
         b"zero scale",
@@ -109,7 +109,7 @@ fn set_performance_info_argument_validation(resource: HandleValue) {
     // Valid: scale {1, 1}
     let valid_info: [u8; 12] = [0, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0];
     assert_ok(
-        zx_system_set_performance_info(resource, ZX_CPU_PERF_SCALE, &valid_info[..1]),
+        zx_system_set_performance_info(resource, ZX_CPU_PERF_SCALE, &valid_info),
         name,
         b"valid scale",
     );
@@ -144,9 +144,14 @@ fn get_performance_info_argument_validation(resource: HandleValue) {
 
     let online_cpus: usize = probe_cpu_count(resource);
 
-    // Invalid handle
-    let mut info = [0u8; 12];
+    // The safe wrapper validates that the buffer covers
+    // `count * record_size` bytes before the syscall (#536 review),
+    // so the kernel's argument checks below need an adequately
+    // sized buffer — large enough for any QEMU -smp, like the probe.
+    let mut info = [0u8; 12 * 64];
     let mut count: usize = 0;
+
+    // Invalid handle
     assert_status(
         zx_system_get_performance_info(0, u32::MAX, online_cpus, &mut info, &mut count),
         ZX_ERR_BAD_HANDLE,
@@ -242,7 +247,7 @@ fn set_performance_info_near_zero(resource: HandleValue) {
     // cpu=0, scale={integral=0, fractional=1} -> near-zero but not zero
     let info: [u8; 12] = [0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0];
     assert_ok(
-        zx_system_set_performance_info(resource, ZX_CPU_PERF_SCALE, &info[..1]),
+        zx_system_set_performance_info(resource, ZX_CPU_PERF_SCALE, &info),
         name,
         b"",
     );

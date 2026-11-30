@@ -173,7 +173,9 @@ pub fn main() {
     }
     let mut stack_addr: usize = 0;
     // ZX_VM_PERM_READ | ZX_VM_PERM_WRITE = 0x3
-    let s = zx_vmar_map(vmar_h, 0x3, 0, stack_vmo, 0, total_stack, &mut stack_addr);
+    // SAFETY: fresh mapping into the process's root VMAR — no live
+    // mapping is replaced.
+    let s = unsafe { zx_vmar_map(vmar_h, 0x3, 0, stack_vmo, 0, total_stack, &mut stack_addr) };
     if s != 0 {
         zx::debug_write(b"FAIL: avx_test - vmar map\n");
         zx::Process::exit(1);
@@ -194,7 +196,10 @@ pub fn main() {
         // mapped region's top is 4096-aligned; subtract 8 to get the
         // correct entry alignment (CodeRabbit review on #911).
         let stack_top = stack_addr + STACK_LEN * (i + 1) - 8;
-        let s = zx_thread_start(thread_h, entry, stack_top, i, 0);
+        // SAFETY: `entry` is the avx worker fn defined above and
+        // `stack_top` is the top of this iteration's mapped stack
+        // region with the SysV entry alignment.
+        let s = unsafe { zx_thread_start(thread_h, entry, stack_top, i, 0) };
         if s != 0 {
             zx::debug_write(b"FAIL: avx_test - thread start\n");
             zx::Process::exit(1);
@@ -250,4 +255,5 @@ pub fn main() {
 pub fn main() {
     // AVX is x86_64-only; report pass so the shared runner list
     // stays architecture-independent.
+    zx::debug_write(b"avx_test: SKIPPED (x86_64 only) PASS\n");
 }

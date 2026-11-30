@@ -359,6 +359,8 @@ fn cmd_dmesg(ctx: &Ctx) {
             }
         }
     }
+    // #536 review: close the debuglog handle on every exit path
+    zx::sys::zx_handle_close(dlog_handle);
 }
 
 fn cmd_ps(ctx: &Ctx) {
@@ -431,6 +433,7 @@ fn cmd_ps(ctx: &Ctx) {
         // Get process name.
         let mut name_buf = [0u8; 32];
         let _ = zx::sys::zx_object_get_property(proc_handle, PROP_NAME, &mut name_buf);
+        zx::sys::zx_handle_close(proc_handle); // #536 review: clean up
 
         // Format output.
         zx::debug_write(b"  ");

@@ -14,7 +14,11 @@ const PA_JOB_DEFAULT: u32 = 0x03;
 const PA_PROC_SELF: u32 = 0x01;
 
 const ZX_INFO_HANDLE_BASIC: u32 = 2;
-const ZX_JOB_POL_BASE_V2: u32 = 1;
+/// ZX_JOB_POL_BASE_V2 — must match the kernel's `sys_job_set_policy`
+/// topic constant (task.rs). The old value (1) was actually
+/// ZX_JOB_POL_TIMER_SLACK, so this test exercised the wrong policy
+/// family (#536 review follow-up).
+const ZX_JOB_POL_BASE_V2: u32 = 0x0100_0000;
 
 fn pass(name: &[u8]) {
     zx::debug_write(b"  job_test: ");
@@ -134,17 +138,23 @@ fn job_set_policy(job_h: HandleValue) {
     let name = b"job_set_policy";
     let child = create_child_job(job_h);
 
-    // Set a basic V2 policy: deny VMO_EXEC (condition=1)
-    // RawPolicyV2: { condition: u32, action: u32, flags: u32, padding: u32 } = 16 bytes
+    // Set a basic V2 policy: deny AMBIENT_MARK_VMO_EXEC.
+    // BasicPolicyV2Raw: { condition: u32, action: u32, flags: u32 } =
+    // 12 bytes; the 16-byte slot adds 4 pad bytes (the wrapper
+    // derives count = 16/12 = 1).
+    // Condition/action values match the kernel's PolicyCondition /
+    // PolicyAction discriminants (job_policy.rs).
     let policy: [u8; 16] = {
         let mut p = [0u8; 16];
-        p[0..4].copy_from_slice(&1u32.to_ne_bytes()); // condition = ZX_POL_VMO_EXEC
-        p[4..8].copy_from_slice(&2u32.to_ne_bytes()); // action = ZX_POL_ACTION_DENY
+        // condition = ZX_POL_AMBIENT_MARK_VMO_EXEC (15)
+        p[0..4].copy_from_slice(&15u32.to_ne_bytes());
+        // action = ZX_POL_ACTION_DENY (1)
+        p[4..8].copy_from_slice(&1u32.to_ne_bytes());
         p
     };
 
     assert_ok(
-        zx_job_set_policy(child, 0, ZX_JOB_POL_BASE_V2, &policy[..1]),
+        zx_job_set_policy(child, 0, ZX_JOB_POL_BASE_V2, &policy),
         name,
         b"set policy",
     );
@@ -158,7 +168,7 @@ fn job_set_policy_bad_handle() {
     let name = b"job_set_policy_bad_handle";
     let policy = [0u8; 16];
     assert_status(
-        zx_job_set_policy(0xDEAD, 0, ZX_JOB_POL_BASE_V2, &policy[..1]),
+        zx_job_set_policy(0xDEAD, 0, ZX_JOB_POL_BASE_V2, &policy),
         ZX_ERR_BAD_HANDLE,
         name,
         b"",

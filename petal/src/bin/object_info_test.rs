@@ -127,18 +127,20 @@ fn get_info_null_actual_avail() {
     assert_ok(zx_event_create(0, &mut h), name, b"create");
 
     let mut buf = [0u8; 32];
-    let mut actual: usize = 0;
-    // Null avail is not expressible in the safe API — pass a valid
-    // reference instead (the safe API always provides one).
-    let mut null_avail: usize = 0;
+    // Null actual/avail are only expressible via the raw binding
+    // (the safe API always takes live references) — the kernel
+    // writes both only if non-null (write_if_not_null).
     assert_ok(
-        zx_object_get_info(
-            h,
-            ZX_INFO_HANDLE_BASIC,
-            &mut buf[..32],
-            &mut actual,
-            &mut null_avail,
-        ),
+        unsafe {
+            raw::zx_object_get_info(
+                h,
+                ZX_INFO_HANDLE_BASIC,
+                buf.as_mut_ptr(),
+                buf.len(),
+                core::ptr::null_mut(),
+                core::ptr::null_mut(),
+            )
+        },
         name,
         b"",
     );

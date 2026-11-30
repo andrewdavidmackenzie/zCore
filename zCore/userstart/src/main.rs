@@ -177,8 +177,9 @@ pub extern "C" fn _start(bootstrap_handle: HandleValue, _arg2: usize) -> ! {
 
     // Map the ZBI VMO into our address space to read it
     let mut zbi_addr: usize = 0;
-    check(
-        "vmar_map(zbi)",
+    // SAFETY: fresh mapping into our own root VMAR — no live mapping
+    // is replaced.
+    check("vmar_map(zbi)", unsafe {
         zx_vmar_map(
             vmar_self,
             ZX_VM_PERM_READ,
@@ -187,8 +188,8 @@ pub extern "C" fn _start(bootstrap_handle: HandleValue, _arg2: usize) -> ! {
             0, // vmo_offset
             zbi_size,
             &mut zbi_addr,
-        ),
-    );
+        )
+    });
 
     let zbi_data = unsafe { core::slice::from_raw_parts(zbi_addr as *const u8, zbi_size) };
 
@@ -248,8 +249,9 @@ pub extern "C" fn _start(bootstrap_handle: HandleValue, _arg2: usize) -> ! {
 
     // Map stack (VMAR allocator chooses address)
     let mut stack_base: usize = 0;
-    check(
-        "vmar_map(stack)",
+    // SAFETY: fresh mapping into the init process's new VMAR — no
+    // live mapping is replaced.
+    check("vmar_map(stack)", unsafe {
         zx_vmar_map(
             init_vmar,
             ZX_VM_PERM_READ | ZX_VM_PERM_WRITE,
@@ -258,23 +260,27 @@ pub extern "C" fn _start(bootstrap_handle: HandleValue, _arg2: usize) -> ! {
             0,
             stack_size,
             &mut stack_base,
-        ),
-    );
+        )
+    });
 
     let stack_top = stack_base + stack_size;
 
     // Step 7b: Map vDSO into the init process.
     // Map as a single contiguous block (VMAR allocator chooses the address).
     let mut vdso_code_addr: usize = 0;
-    let s = zx_vmar_map(
-        init_vmar,
-        ZX_VM_PERM_READ | ZX_VM_PERM_EXECUTE,
-        0,
-        vdso_vmo,
-        0,
-        VDSO_DATA_OFFSET + page_size(), // code pages + data page
-        &mut vdso_code_addr,
-    );
+    // SAFETY: fresh mapping into the init process's new VMAR — no
+    // live mapping is replaced.
+    let s = unsafe {
+        zx_vmar_map(
+            init_vmar,
+            ZX_VM_PERM_READ | ZX_VM_PERM_EXECUTE,
+            0,
+            vdso_vmo,
+            0,
+            VDSO_DATA_OFFSET + page_size(), // code pages + data page
+            &mut vdso_code_addr,
+        )
+    };
     if s != ZX_OK {
         debug_print(b"userstart: vDSO map failed\n");
         vdso_code_addr = 0;
@@ -655,8 +661,9 @@ fn load_elf(data: &[u8], vmar: HandleValue) -> (usize, usize) {
     let vm_flags = ZX_VM_MAP_RANGE | ZX_VM_PERM_READ | ZX_VM_PERM_WRITE | ZX_VM_PERM_EXECUTE;
 
     let mut mapped_addr: usize = 0;
-    check(
-        "vmar_map(elf)",
+    // SAFETY: fresh mapping into the target process's VMAR — no live
+    // mapping is replaced.
+    check("vmar_map(elf)", unsafe {
         zx_vmar_map(
             vmar,
             vm_flags,
@@ -665,8 +672,8 @@ fn load_elf(data: &[u8], vmar: HandleValue) -> (usize, usize) {
             0,
             vmo_size,
             &mut mapped_addr,
-        ),
-    );
+        )
+    });
 
     // Apply ELF relocations. The load bias = mapped_addr - elf_base.
     // For PIE binaries (elf_base=0), load_bias = mapped_addr.
@@ -710,8 +717,10 @@ fn load_flat(data: &[u8], vmar: HandleValue) -> (usize, usize) {
 
     let code_base: usize = 0x10000;
     let mut entry_addr: usize = 0;
-    check(
-        "vmar_map(flat)",
+    // SAFETY: fresh SPECIFIC mapping at code_base in the target
+    // process's VMAR — the range was just allocated, nothing live is
+    // replaced.
+    check("vmar_map(flat)", unsafe {
         zx_vmar_map(
             vmar,
             ZX_VM_PERM_READ | ZX_VM_PERM_EXECUTE | ZX_VM_SPECIFIC | ZX_VM_MAP_RANGE,
@@ -720,8 +729,8 @@ fn load_flat(data: &[u8], vmar: HandleValue) -> (usize, usize) {
             0,
             map_size,
             &mut entry_addr,
-        ),
-    );
+        )
+    });
     (code_base, code_base + map_size)
 }
 

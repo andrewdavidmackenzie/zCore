@@ -31,7 +31,7 @@ NULLABLE = {
     ('zx_object_wait_one', 'observed'),
 }
 
-SIZE_HINT = re.compile(r'^(num_\w+|\w*_size|\w*_len|\w*_count|len|count|size)$')
+SIZE_HINT = re.compile(r'^(num_\w+|\w*_size|\w*_len|len|size)$')
 SCALAR_PTR = re.compile(r'^\*(mut|const) +(.+)$')
 
 def parse_params(params_s):
@@ -86,14 +86,19 @@ def main():
         # classify params
         ptypes = dict(params)
         buf_pair = {}   # ptr param -> (mut, size param)
+        claimed = set()  # size params already bound to a pointer
         for i, (pn, pt) in enumerate(params):
             mm = SCALAR_PTR.match(pt)
-            if not mm: continue
+            if not mm:
+                continue
             base = mm.group(2)
             for j in range(i + 1, len(params)):
                 qn, qt = params[j]
+                if qn in claimed:
+                    continue
                 if qt in ('usize', 'u32') and SIZE_HINT.match(qn):
                     buf_pair[pn] = (mm.group(1), base, qn)
+                    claimed.add(qn)
                     break
 
         new_params, arg_map, dropped = [], {}, set()

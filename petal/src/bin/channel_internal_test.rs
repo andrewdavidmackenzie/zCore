@@ -59,12 +59,18 @@ fn call_finish_without_call() {
     let mut act_bytes: u32 = 0xFFFFFFFF;
     let mut act_handles: u32 = 0xFFFFFFFF;
 
-    let s = zx_channel_call_finish(
-        0, // deadline
-        args.as_bytes(),
-        &mut act_bytes,
-        &mut act_handles,
-    );
+    // SAFETY: `args` is the file's 48-byte ABI-layout mirror struct
+    // (4 usize pointers + 4 u32 counts) with null read buffers and a
+    // valid 8-byte write buffer — the kernel only inspects thread
+    // state on this path and returns BAD_STATE.
+    let s = unsafe {
+        zx_channel_call_finish(
+            0, // deadline
+            args.as_bytes(),
+            &mut act_bytes,
+            &mut act_handles,
+        )
+    };
     if s != ZX_ERR_BAD_STATE {
         fail(name, b"expected BAD_STATE");
     }
@@ -91,12 +97,16 @@ fn call_etc_finish_without_call() {
     let mut act_bytes: u32 = 0xFFFFFFFF;
     let mut act_handles: u32 = 0xFFFFFFFF;
 
-    let s = zx_channel_call_etc_finish(
-        0, // deadline
-        args.as_bytes(),
-        &mut act_bytes,
-        &mut act_handles,
-    );
+    // SAFETY: same 48-byte ABI-layout mirror as above; the kernel
+    // only inspects thread state on this path.
+    let s = unsafe {
+        zx_channel_call_etc_finish(
+            0, // deadline
+            args.as_bytes(),
+            &mut act_bytes,
+            &mut act_handles,
+        )
+    };
     if s != ZX_ERR_BAD_STATE {
         fail(name, b"expected BAD_STATE");
     }

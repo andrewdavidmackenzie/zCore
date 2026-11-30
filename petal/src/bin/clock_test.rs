@@ -191,7 +191,8 @@ fn mappable_clock_padding_leak(root_vmar: HandleValue) {
     }
 
     // Unmap
-    zx_vmar_unmap(root_vmar, mapped_addr, page_size);
+    // SAFETY: unmapping this test's own fresh mapping.
+    unsafe { zx_vmar_unmap(root_vmar, mapped_addr, page_size) };
     zx_handle_close(clock_h);
     pass(name);
 }
@@ -359,8 +360,9 @@ fn mappable_clock_update_after_map(root_vmar: HandleValue) {
         fail(name, b"zx_clock_read disagrees with mapped transformation");
     }
 
-    zx_vmar_unmap(root_vmar, addr, page_size);
-    zx_vmar_unmap(root_vmar, addr2, page_size);
+    // SAFETY: unmapping this test's own fresh mappings.
+    unsafe { zx_vmar_unmap(root_vmar, addr, page_size) };
+    unsafe { zx_vmar_unmap(root_vmar, addr2, page_size) };
     zx_handle_close(clock_h);
     pass(name);
 }

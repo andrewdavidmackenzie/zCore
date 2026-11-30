@@ -94,8 +94,11 @@ pub fn main() {
 
     // Map code page into child VMAR as RX
     // ZX_VM_PERM_READ | ZX_VM_PERM_EXECUTE = 0x5
+    // SAFETY: fresh mapping into the child's newly allocated VMAR —
+    // no live mapping is replaced.
     let mut code_addr: usize = 0;
-    let status = zx_vmar_map(vmar_handle, 0x5, 0, exec_vmo, 0, page_size, &mut code_addr);
+    let status =
+        unsafe { zx_vmar_map(vmar_handle, 0x5, 0, exec_vmo, 0, page_size, &mut code_addr) };
     check(status, b"vmar_map code RX");
     zx::debug_write(b"exception_test: breakpoint code mapped\r\n");
 
@@ -104,15 +107,19 @@ pub fn main() {
     let status = zx_vmo_create(page_size as u64, 0, &mut stack_vmo);
     check(status, b"vmo_create stack");
     let mut stack_addr: usize = 0;
-    let status = zx_vmar_map(
-        vmar_handle,
-        0x3,
-        0,
-        stack_vmo,
-        0,
-        page_size,
-        &mut stack_addr,
-    );
+    // SAFETY: fresh mapping into the child's newly allocated VMAR —
+    // no live mapping is replaced.
+    let status = unsafe {
+        zx_vmar_map(
+            vmar_handle,
+            0x3,
+            0,
+            stack_vmo,
+            0,
+            page_size,
+            &mut stack_addr,
+        )
+    };
     check(status, b"vmar_map stack");
     let stack_top = stack_addr + page_size;
 

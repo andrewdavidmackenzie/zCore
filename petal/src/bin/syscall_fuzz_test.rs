@@ -551,21 +551,26 @@ fn vmo_vmar_edge_cases() {
 
     // Zero length: INVALID_ARGS.
     let mut addr: usize = 0;
-    let s = zx_vmar_map(
-        root_vmar,
-        ZX_VM_PERM_READ | ZX_VM_PERM_WRITE,
-        0,
-        vmo,
-        0,
-        0,
-        &mut addr,
-    );
+    // SAFETY: fresh mapping into the root VMAR; the zero length is
+    // rejected by the kernel before any mapping is installed.
+    let s = unsafe {
+        zx_vmar_map(
+            root_vmar,
+            ZX_VM_PERM_READ | ZX_VM_PERM_WRITE,
+            0,
+            vmo,
+            0,
+            0,
+            &mut addr,
+        )
+    };
     if s == ZX_OK {
         fail(name, b"zero-length map accepted");
     }
 
     // Wrong VMAR handle type: WRONG_TYPE.
-    let s = zx_vmar_map(ev, ZX_VM_PERM_READ, 0, vmo, 0, 4096, &mut addr);
+    // SAFETY: fresh mapping (expected to fail on handle type).
+    let s = unsafe { zx_vmar_map(ev, ZX_VM_PERM_READ, 0, vmo, 0, 4096, &mut addr) };
     assert_status(s, ZX_ERR_WRONG_TYPE, name, b"vmar_map on event");
 
     // VMO without ZX_RIGHT_MAP: ACCESS_DENIED. Strip the right via
@@ -579,7 +584,8 @@ fn vmo_vmar_edge_cases() {
     if s != ZX_OK {
         fail(name, b"handle_replace failed");
     }
-    let s = zx_vmar_map(root_vmar, ZX_VM_PERM_READ, 0, no_map, 0, 4096, &mut addr);
+    // SAFETY: fresh mapping (expected to fail on missing VMO right).
+    let s = unsafe { zx_vmar_map(root_vmar, ZX_VM_PERM_READ, 0, no_map, 0, 4096, &mut addr) };
     assert_status(s, ZX_ERR_ACCESS_DENIED, name, b"map without MAP right");
 
     pass(name);

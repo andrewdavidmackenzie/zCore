@@ -19,7 +19,7 @@
 //! All functions are unsafe because they perform raw syscalls with
 //! unchecked arguments.
 
-use crate::errors::ZxStatus;
+use crate::errors::{ZxStatus, ZX_ERR_BUFFER_TOO_SMALL, ZX_ERR_INVALID_ARGS};
 
 /// Raw syscall with 0 arguments.
 #[inline(always)]
@@ -614,7 +614,6 @@ pub fn zx_channel_read_etc(
     options: u32,
     bytes: &mut [u8],
     handles: &mut [crate::types::HandleInfo],
-    num_handles: u32,
     actual_bytes: Option<&mut u32>,
     actual_handles: Option<&mut u32>,
 ) -> ZxStatus {
@@ -627,9 +626,9 @@ pub fn zx_channel_read_etc(
             handle as u64,
             options as u64,
             bytes.as_mut_ptr() as u64,
+            bytes.len() as u64,
             handles.as_mut_ptr() as u64,
             handles.len() as u64,
-            num_handles as u64,
             actual_bytes.map_or(core::ptr::null_mut(), |p| p as *mut u32) as u64,
             actual_handles.map_or(core::ptr::null_mut(), |p| p as *mut u32) as u64,
         )
@@ -663,12 +662,19 @@ pub fn zx_channel_write_etc(
 /// Send a message to a channel and wait for a reply (no-retry step).
 ///
 /// # Safety
-/// `args` must point to a valid `ChannelCallArgs`. Output pointers must be valid.
+/// `args` must describe valid buffers for the whole transfer: the
+/// kernel reads `wr_num_bytes` bytes from `wr_bytes` and
+/// `wr_num_handles` handles from `wr_handles`, and writes up to
+/// `rd_num_bytes` bytes to `rd_bytes` and `rd_num_handles` handles
+/// to `rd_handles`. Those pointers and counts come from the struct
+/// as-is — this wrapper cannot validate them, which is why it (like
+/// the raw ABI) is `unsafe` (#536 review). The safe surface for
+/// this operation is the `zx` crate's channel types.
 ///
 /// Note: the kernel dispatcher currently only passes 6 arguments, so
 /// `read_status` is not yet propagated to the handler.
 // TODO: propagate read_status through the dispatcher and handler
-pub fn zx_channel_call_noretry(
+pub unsafe fn zx_channel_call_noretry(
     handle: HandleValue,
     options: u32,
     deadline: i64,
@@ -677,20 +683,15 @@ pub fn zx_channel_call_noretry(
     actual_handles: &mut u32,
     _read_status: &mut ZxStatus,
 ) -> ZxStatus {
-    // SAFETY: every pointer argument is derived from a live
-    // reference or slice; the kernel accesses only within its
-    // extent per the syscall contract.
-    unsafe {
-        syscall6(
-            crate::consts::SYS_CHANNEL_CALL_NORETRY,
-            handle as u64,
-            options as u64,
-            deadline as u64,
-            args as *const crate::types::ChannelCallArgs as u64,
-            actual_bytes as *mut u32 as u64,
-            actual_handles as *mut u32 as u64,
-        )
-    }
+    syscall6(
+        crate::consts::SYS_CHANNEL_CALL_NORETRY,
+        handle as u64,
+        options as u64,
+        deadline as u64,
+        args as *const crate::types::ChannelCallArgs as u64,
+        actual_bytes as *mut u32 as u64,
+        actual_handles as *mut u32 as u64,
+    )
 }
 
 // --- Process/Thread syscalls ---
@@ -860,7 +861,16 @@ pub fn zx_vmo_replace_as_executable(
 
 /// Map a VMO into a VMAR.
 ///
-pub fn zx_vmar_map(
+/// # Safety
+/// The caller must uphold the address-space contract that a safe
+/// wrapper cannot check (#536 review): with
+/// `ZX_VM_SPECIFIC_OVERWRITE` (or overlapping mappings) this can
+/// replace live mappings in the caller's own address space —
+/// including stack or heap — so the caller must guarantee the target
+/// range is either unmapped or owned memory it is prepared to
+/// replace. `mapped_addr` is written by the kernel on success, which
+/// the `&mut` reference guarantees.
+pub unsafe fn zx_vmar_map(
     vmar_handle: HandleValue,
     options: u32,
     vmar_offset: usize,
@@ -869,21 +879,16 @@ pub fn zx_vmar_map(
     len: usize,
     mapped_addr: &mut usize,
 ) -> ZxStatus {
-    // SAFETY: every pointer argument is derived from a live
-    // reference or slice; the kernel accesses only within its
-    // extent per the syscall contract.
-    unsafe {
-        syscall7(
-            crate::consts::SYS_VMAR_MAP,
-            vmar_handle as u64,
-            options as u64,
-            vmar_offset as u64,
-            vmo_handle as u64,
-            vmo_offset as u64,
-            len as u64,
-            mapped_addr as *mut usize as u64,
-        )
-    }
+    syscall7(
+        crate::consts::SYS_VMAR_MAP,
+        vmar_handle as u64,
+        options as u64,
+        vmar_offset as u64,
+        vmo_handle as u64,
+        vmo_offset as u64,
+        len as u64,
+        mapped_addr as *mut usize as u64,
+    )
 }
 
 // --- Object syscalls ---
@@ -1033,10 +1038,20 @@ pub fn zx_object_set_property(handle: HandleValue, property: u32, value: &[u8]) 
 // --- Handle syscalls ---
 
 /// Close a handle.
+///
+/// This stays a safe wrapper deliberately (raised and resolved in
+/// the #536 review): like `close(2)` — which Rust's `libc` binding
+/// also marks safe — closing an arbitrary handle value cannot
+/// violate the calling process's memory safety. The kernel validates
+/// every value against the caller's handle table; an unknown or
+/// already-closed value yields `ZX_ERR_BAD_HANDLE`. The Rust-side
+/// ownership discipline ("each value owned by at most one owner")
+/// is enforced where it lives: `zx::Handle::from_raw` is `unsafe`
+/// and `zx::Handle::from_syscall` is `pub(crate)`, so safe code
+/// cannot construct a second owner for a live `Handle`.
 pub fn zx_handle_close(handle: HandleValue) -> ZxStatus {
-    // SAFETY: every pointer argument is derived from a live
-    // reference or slice; the kernel accesses only within its
-    // extent per the syscall contract.
+    // SAFETY: no pointer arguments; the kernel validates the handle
+    // value against the caller's handle table.
     unsafe { syscall1(crate::consts::SYS_HANDLE_CLOSE, handle as u64) }
 }
 
@@ -1313,26 +1328,28 @@ pub fn zx_object_signal_peer(handle: HandleValue, clear_mask: u32, set_mask: u32
 // --- Thread syscalls (additional) ---
 
 /// Start a thread.
-pub fn zx_thread_start(
+///
+/// # Safety
+/// `entry` becomes the new thread's program counter and `stack` its
+/// stack pointer — arbitrary values let safe code hijack the
+/// process's control flow (#536 review). The caller must guarantee
+/// `entry` is a valid thread entry point and `stack` points to a
+/// correctly aligned, mapped stack region of sufficient size.
+pub unsafe fn zx_thread_start(
     handle: HandleValue,
     entry: usize,
     stack: usize,
     arg1: usize,
     arg2: usize,
 ) -> ZxStatus {
-    // SAFETY: every pointer argument is derived from a live
-    // reference or slice; the kernel accesses only within its
-    // extent per the syscall contract.
-    unsafe {
-        syscall5(
-            crate::consts::SYS_THREAD_START,
-            handle as u64,
-            entry as u64,
-            stack as u64,
-            arg1 as u64,
-            arg2 as u64,
-        )
-    }
+    syscall5(
+        crate::consts::SYS_THREAD_START,
+        handle as u64,
+        entry as u64,
+        stack as u64,
+        arg1 as u64,
+        arg2 as u64,
+    )
 }
 
 // --- Nanosleep ---
@@ -1348,34 +1365,43 @@ pub fn zx_nanosleep(deadline: i64) -> ZxStatus {
 // --- VMAR syscalls (additional) ---
 
 /// Unmap a region from a VMAR.
-pub fn zx_vmar_unmap(handle: HandleValue, addr: usize, len: usize) -> ZxStatus {
-    // SAFETY: every pointer argument is derived from a live
-    // reference or slice; the kernel accesses only within its
-    // extent per the syscall contract.
-    unsafe {
-        syscall3(
-            crate::consts::SYS_VMAR_UNMAP,
-            handle as u64,
-            addr as u64,
-            len as u64,
-        )
-    }
+///
+/// # Safety
+/// `addr`/`len` name an arbitrary range in the caller's address
+/// space: unmapping live stack or heap memory is a
+/// safe-wrapper-inexpressible contract violation (#536 review). The
+/// caller must guarantee the range covers only mappings it owns and
+/// that no live references into the range survive the unmap.
+pub unsafe fn zx_vmar_unmap(handle: HandleValue, addr: usize, len: usize) -> ZxStatus {
+    syscall3(
+        crate::consts::SYS_VMAR_UNMAP,
+        handle as u64,
+        addr as u64,
+        len as u64,
+    )
 }
 
 /// Set protection flags on a VMAR region.
-pub fn zx_vmar_protect(handle: HandleValue, options: u32, addr: usize, len: usize) -> ZxStatus {
-    // SAFETY: every pointer argument is derived from a live
-    // reference or slice; the kernel accesses only within its
-    // extent per the syscall contract.
-    unsafe {
-        syscall4(
-            crate::consts::SYS_VMAR_PROTECT,
-            handle as u64,
-            options as u64,
-            addr as u64,
-            len as u64,
-        )
-    }
+///
+/// # Safety
+/// `addr`/`len` name an arbitrary range in the caller's address
+/// space: removing `WRITE` (or all) permissions from live memory
+/// turns subsequent safe accesses into faults (#536 review). The
+/// caller must guarantee the range covers only mappings it owns and
+/// that the new permissions match how the memory is used.
+pub unsafe fn zx_vmar_protect(
+    handle: HandleValue,
+    options: u32,
+    addr: usize,
+    len: usize,
+) -> ZxStatus {
+    syscall4(
+        crate::consts::SYS_VMAR_PROTECT,
+        handle as u64,
+        options as u64,
+        addr as u64,
+        len as u64,
+    )
 }
 
 /// Allocate a sub-region in a VMAR.
@@ -1817,25 +1843,28 @@ pub fn zx_process_read_memory(
 /// Write to another process's address space.
 ///
 /// `handle` must have `ZX_RIGHT_READ | ZX_RIGHT_WRITE` on the target process.
-pub fn zx_process_write_memory(
+///
+/// # Safety
+/// When `handle` refers to the caller's own process, `vaddr` can
+/// name any live object — overwriting heap metadata or a live
+/// structure turns later safe code into undefined behavior (#536
+/// review). The caller must guarantee the target range is memory it
+/// is entitled to modify (a foreign process's memory, or its own
+/// scratch memory — never live Rust objects).
+pub unsafe fn zx_process_write_memory(
     handle: HandleValue,
     vaddr: usize,
     buffer: &[u8],
     actual: &mut usize,
 ) -> ZxStatus {
-    // SAFETY: every pointer argument is derived from a live
-    // reference or slice; the kernel accesses only within its
-    // extent per the syscall contract.
-    unsafe {
-        syscall5(
-            crate::consts::SYS_PROCESS_WRITE_MEMORY,
-            handle as u64,
-            vaddr as u64,
-            buffer.as_ptr() as u64,
-            buffer.len() as u64,
-            actual as *mut usize as u64,
-        )
-    }
+    syscall5(
+        crate::consts::SYS_PROCESS_WRITE_MEMORY,
+        handle as u64,
+        vaddr as u64,
+        buffer.as_ptr() as u64,
+        buffer.len() as u64,
+        actual as *mut usize as u64,
+    )
 }
 
 // ── Exception channel ────────────────────────────────────────────────
@@ -1880,47 +1909,69 @@ pub fn zx_system_get_page_size() -> usize {
 // from zircon-tests to petal user-mode binaries (#821).
 
 /// Read from a FIFO.
+///
+/// The kernel's `count` parameter is a number of ELEMENTS: it
+/// accesses `count * elem_size` bytes at `data`. This wrapper
+/// derives the count from the slice length (floor division), so the
+/// kernel can never touch bytes beyond `data` (#536 review: the byte
+/// length was passed as the element count, making the kernel handle
+/// `len * elem_size` bytes). A zero `elem_size` or a length that is
+/// not a multiple of `elem_size` floors to fewer elements — an empty
+/// or short slice yields count 0, which the kernel rejects with
+/// `ZX_ERR_OUT_OF_RANGE` before any rights check.
 pub fn zx_fifo_read(
     handle: HandleValue,
     elem_size: usize,
     data: &mut [u8],
     actual_count: &mut usize,
 ) -> ZxStatus {
+    let count = fifo_element_count(elem_size, data.len());
     // SAFETY: every pointer argument is derived from a live
-    // reference or slice; the kernel accesses only within its
-    // extent per the syscall contract.
+    // reference or slice; the kernel accesses only within
+    // `count * elem_size <= data.len()` bytes of `data`.
     unsafe {
         syscall5(
             crate::consts::SYS_FIFO_READ,
             handle as u64,
             elem_size as u64,
             data.as_mut_ptr() as u64,
-            data.len() as u64,
+            count as u64,
             actual_count as *mut usize as u64,
         )
     }
 }
 
 /// Write to a FIFO.
+///
+/// See [`zx_fifo_read`]: the element count is derived from the slice
+/// length, bounding the kernel's read to `data`.
 pub fn zx_fifo_write(
     handle: HandleValue,
     elem_size: usize,
     data: &[u8],
     actual_count: &mut usize,
 ) -> ZxStatus {
+    let count = fifo_element_count(elem_size, data.len());
     // SAFETY: every pointer argument is derived from a live
-    // reference or slice; the kernel accesses only within its
-    // extent per the syscall contract.
+    // reference or slice; the kernel accesses only within
+    // `count * elem_size <= data.len()` bytes of `data`.
     unsafe {
         syscall5(
             crate::consts::SYS_FIFO_WRITE,
             handle as u64,
             elem_size as u64,
             data.as_ptr() as u64,
-            data.len() as u64,
+            count as u64,
             actual_count as *mut usize as u64,
         )
     }
+}
+
+/// Derive a FIFO element count from a byte length: floor division
+/// that never lets the kernel access past the caller's slice. A zero
+/// element size yields 0 (the kernel returns `ZX_ERR_OUT_OF_RANGE`).
+fn fifo_element_count(elem_size: usize, len: usize) -> usize {
+    len.checked_div(elem_size).unwrap_or(0)
 }
 
 /// Create a job.
@@ -1939,10 +1990,39 @@ pub fn zx_job_create(parent: HandleValue, options: u32, out: &mut HandleValue) -
 }
 
 /// Set job policy.
+///
+/// The kernel's `count` parameter is a number of fixed-size POLICY
+/// RECORDS whose size depends on the topic (see `sys_job_set_policy`):
+///
+/// | topic | record | size |
+/// |---|---|---|
+/// | `ZX_JOB_POL_BASE_V1` (0) | `BasicPolicyRaw` | 8 bytes |
+/// | `ZX_JOB_POL_TIMER_SLACK` (1) | `TimerSlackPolicy` | 16 bytes |
+/// | `ZX_JOB_POL_BASE_V2` (0x0100_0000) | `BasicPolicyV2Raw` | 12 bytes |
+///
+/// This wrapper derives the count from the slice length (floor
+/// division by the topic's record size), so the kernel can never
+/// read past `policy` (#536 review: the byte length was passed as
+/// the record count, making the kernel read `len` records —
+/// `len * record_size` bytes). V2 callers historically pass 16-byte
+/// slots (one 12-byte record plus 4 pad bytes); flooring keeps that
+/// layout working. An unknown topic is rejected here with
+/// `ZX_ERR_INVALID_ARGS`, matching the kernel.
 pub fn zx_job_set_policy(handle: HandleValue, options: u32, topic: u32, policy: &[u8]) -> ZxStatus {
+    // Topic constants matching the kernel's `sys_job_set_policy`.
+    const JOB_POL_BASE_V1: u32 = 0;
+    const JOB_POL_TIMER_SLACK: u32 = 1;
+    const JOB_POL_BASE_V2: u32 = 0x0100_0000;
+    let record_size = match topic {
+        JOB_POL_BASE_V1 => 8,
+        JOB_POL_TIMER_SLACK => 16,
+        JOB_POL_BASE_V2 => 12,
+        _ => return ZX_ERR_INVALID_ARGS,
+    };
+    let count = policy.len() / record_size;
     // SAFETY: every pointer argument is derived from a live
-    // reference or slice; the kernel accesses only within its
-    // extent per the syscall contract.
+    // reference or slice; the kernel reads at most
+    // `count * record_size <= policy.len()` bytes of `policy`.
     unsafe {
         syscall5(
             crate::consts::SYS_JOB_SET_POLICY,
@@ -1950,7 +2030,7 @@ pub fn zx_job_set_policy(handle: HandleValue, options: u32, topic: u32, policy: 
             options as u64,
             topic as u64,
             policy.as_ptr() as u64,
-            policy.len() as u64,
+            count as u64,
         )
     }
 }
@@ -2050,10 +2130,19 @@ pub fn zx_clock_read(handle: HandleValue, now: &mut i64) -> ZxStatus {
 }
 
 /// Get clock details.
+///
+/// The kernel unconditionally writes its 64-byte details blob (see
+/// `Clock::get_details`); the syscall carries no length argument.
+/// This wrapper rejects shorter slices before the syscall (#536
+/// review: the kernel could otherwise write past the slice).
 pub fn zx_clock_get_details(handle: HandleValue, options: u64, details: &mut [u8]) -> ZxStatus {
+    const CLOCK_DETAILS_SIZE: usize = 64;
+    if details.len() < CLOCK_DETAILS_SIZE {
+        return ZX_ERR_BUFFER_TOO_SMALL;
+    }
     // SAFETY: every pointer argument is derived from a live
-    // reference or slice; the kernel accesses only within its
-    // extent per the syscall contract.
+    // reference or slice; the kernel writes at most
+    // CLOCK_DETAILS_SIZE <= details.len() bytes.
     unsafe {
         syscall3(
             crate::consts::SYS_CLOCK_GET_DETAILS,
@@ -2065,10 +2154,19 @@ pub fn zx_clock_get_details(handle: HandleValue, options: u64, details: &mut [u8
 }
 
 /// Update a clock.
+///
+/// The kernel reads a fixed 32-byte `zx_clock_update_args_v2_t`
+/// regardless of the slice length. This wrapper rejects shorter
+/// slices before the syscall (#536 review: the kernel could
+/// otherwise read past the slice).
 pub fn zx_clock_update(handle: HandleValue, options: u64, args: &[u8]) -> ZxStatus {
+    const CLOCK_UPDATE_ARGS_SIZE: usize = 32;
+    if args.len() < CLOCK_UPDATE_ARGS_SIZE {
+        return ZX_ERR_INVALID_ARGS;
+    }
     // SAFETY: every pointer argument is derived from a live
-    // reference or slice; the kernel accesses only within its
-    // extent per the syscall contract.
+    // reference or slice; the kernel reads at most
+    // CLOCK_UPDATE_ARGS_SIZE <= args.len() bytes.
     unsafe {
         syscall3(
             crate::consts::SYS_CLOCK_UPDATE,
@@ -2139,15 +2237,21 @@ pub fn zx_handle_check_valid(handle: HandleValue) -> ZxStatus {
 }
 
 /// Create a profile.
+///
+/// `profile_info` must be a full `zx_profile_info_t` — the kernel
+/// reads a fixed 96-byte record (`PROFILE_INFO_SIZE`) regardless of
+/// the slice length, so the parameter is a fixed-size array
+/// reference (#536 review: a `&[u8]` of any length let a short slice
+/// make the kernel read past its end).
 pub fn zx_profile_create(
     root_job: HandleValue,
     options: u32,
-    profile_info: &[u8],
+    profile_info: &[u8; crate::types::PROFILE_INFO_SIZE],
     out: &mut HandleValue,
 ) -> ZxStatus {
     // SAFETY: every pointer argument is derived from a live
-    // reference or slice; the kernel accesses only within its
-    // extent per the syscall contract.
+    // reference or fixed-size array; the kernel reads exactly
+    // PROFILE_INFO_SIZE bytes, which the parameter type guarantees.
     unsafe {
         syscall4(
             crate::consts::SYS_PROFILE_CREATE,
@@ -2369,15 +2473,24 @@ pub fn zx_vmar_map_clock(
 }
 
 /// Create a sampler.
+///
+/// The kernel reads a fixed 16-byte `zx_sampler_config_t` (period
+/// then buffer size, both u64) regardless of the slice length.
+/// This wrapper rejects shorter slices before the syscall (#536
+/// review: the kernel could otherwise read past the slice).
 pub fn zx_sampler_create(
     resource: HandleValue,
     options: u32,
     config: &[u8],
     out: &mut HandleValue,
 ) -> ZxStatus {
+    const SAMPLER_CONFIG_SIZE: usize = 16;
+    if config.len() < SAMPLER_CONFIG_SIZE {
+        return ZX_ERR_INVALID_ARGS;
+    }
     // SAFETY: every pointer argument is derived from a live
-    // reference or slice; the kernel accesses only within its
-    // extent per the syscall contract.
+    // reference or slice; the kernel reads at most
+    // SAMPLER_CONFIG_SIZE <= config.len() bytes.
     unsafe {
         syscall4(
             crate::consts::SYS_SAMPLER_CREATE,
@@ -2422,6 +2535,14 @@ pub fn zx_sampler_read(handle: HandleValue, buffer: &mut [u8], actual: &mut usiz
 }
 
 /// Get system performance info.
+///
+/// The kernel writes `count` records into `info` with no length
+/// argument: 12-byte `zx_cpu_performance_info_t` records for the
+/// scale topics, 24-byte `zx_cpu_perf_limit_t` records for
+/// `ZX_CPU_PERF_LIMIT` (topic 3). This wrapper validates that the
+/// slice covers the full `count * record_size` extent before the
+/// syscall (#536 review): without the check, the kernel can write
+/// past a short slice.
 pub fn zx_system_get_performance_info(
     resource: HandleValue,
     topic: u32,
@@ -2429,9 +2550,18 @@ pub fn zx_system_get_performance_info(
     info: &mut [u8],
     output_count: &mut usize,
 ) -> ZxStatus {
+    // Topic constant matching the kernel's sys_system_get_performance_info.
+    const ZX_CPU_PERF_LIMIT: u32 = 3;
+    let record_size: usize = if topic == ZX_CPU_PERF_LIMIT { 24 } else { 12 };
+    match count.checked_mul(record_size) {
+        Some(needed) if info.len() >= needed => {}
+        // Undersized (or overflow-sized) buffer: refuse before the
+        // kernel can write past the slice.
+        _ => return ZX_ERR_BUFFER_TOO_SMALL,
+    }
     // SAFETY: every pointer argument is derived from a live
-    // reference or slice; the kernel accesses only within its
-    // extent per the syscall contract.
+    // reference or slice; the kernel writes at most
+    // `count * record_size <= info.len()` bytes of `info`.
     unsafe {
         syscall5(
             crate::consts::SYS_SYSTEM_GET_PERFORMANCE_INFO,
@@ -2445,44 +2575,67 @@ pub fn zx_system_get_performance_info(
 }
 
 /// Set system performance info.
+///
+/// The kernel's `count` parameter is a number of ENTRIES (12-byte
+/// `zx_cpu_performance_info_t` records; 24-byte
+/// `zx_cpu_perf_limit_t` records for topic 3), bounded by the online
+/// CPU count. This wrapper derives the count from the slice length
+/// (floor division), so the kernel can never read past `info`
+/// (#536 review: the byte length was passed as the entry count). An
+/// empty slice yields count 0, which the kernel rejects with
+/// `ZX_ERR_OUT_OF_RANGE`.
 pub fn zx_system_set_performance_info(resource: HandleValue, topic: u32, info: &[u8]) -> ZxStatus {
+    // Topic constant matching the kernel's sys_system_set_performance_info.
+    const ZX_CPU_PERF_LIMIT: u32 = 3;
+    let entry_size: usize = if topic == ZX_CPU_PERF_LIMIT { 24 } else { 12 };
+    let count = info.len() / entry_size;
     // SAFETY: every pointer argument is derived from a live
-    // reference or slice; the kernel accesses only within its
-    // extent per the syscall contract.
+    // reference or slice; the kernel reads at most
+    // `count * entry_size <= info.len()` bytes of `info`.
     unsafe {
         syscall4(
             crate::consts::SYS_SYSTEM_SET_PERFORMANCE_INFO,
             resource as u64,
             topic as u64,
             info.as_ptr() as u64,
-            info.len() as u64,
+            count as u64,
         )
     }
 }
 
 /// Channel call (finish phase).
-pub fn zx_channel_call_finish(
+///
+/// # Safety
+/// The kernel reads a full `ChannelCallArgs` (48 bytes) from `args`
+/// — the slice must be at least that large and hold a struct with
+/// the ABI layout. The struct's buffer pointers may also be used to
+/// complete the transfer per the syscall contract, so this wrapper
+/// (like the raw ABI) is `unsafe` (#536 review).
+pub unsafe fn zx_channel_call_finish(
     deadline: i64,
     args: &[u8],
     actual_bytes: &mut u32,
     actual_handles: &mut u32,
 ) -> ZxStatus {
-    // SAFETY: every pointer argument is derived from a live
-    // reference or slice; the kernel accesses only within its
-    // extent per the syscall contract.
-    unsafe {
-        syscall4(
-            crate::consts::SYS_CHANNEL_CALL_FINISH,
-            deadline as u64,
-            args.as_ptr() as u64,
-            actual_bytes as *mut u32 as u64,
-            actual_handles as *mut u32 as u64,
-        )
-    }
+    syscall4(
+        crate::consts::SYS_CHANNEL_CALL_FINISH,
+        deadline as u64,
+        args.as_ptr() as u64,
+        actual_bytes as *mut u32 as u64,
+        actual_handles as *mut u32 as u64,
+    )
 }
 
 /// Channel call etc (no-retry phase).
-pub fn zx_channel_call_etc_noretry(
+///
+/// # Safety
+/// The kernel reads a full `ChannelCallEtcArgs` (48 bytes) from
+/// `args` and dereferences its embedded `wr_bytes`/`wr_handles`/
+/// `rd_bytes`/`rd_handles` pointers with the struct's counts. The
+/// slice must be at least that large, hold the ABI layout, and
+/// describe valid buffers — this wrapper cannot check any of that,
+/// which is why it (like the raw ABI) is `unsafe` (#536 review).
+pub unsafe fn zx_channel_call_etc_noretry(
     handle: HandleValue,
     options: u32,
     deadline: i64,
@@ -2490,41 +2643,38 @@ pub fn zx_channel_call_etc_noretry(
     actual_bytes: &mut u32,
     actual_handles: &mut u32,
 ) -> ZxStatus {
-    // SAFETY: every pointer argument is derived from a live
-    // reference or slice; the kernel accesses only within its
-    // extent per the syscall contract.
-    unsafe {
-        syscall6(
-            crate::consts::SYS_CHANNEL_CALL_ETC_NORETRY,
-            handle as u64,
-            options as u64,
-            deadline as u64,
-            args.as_ptr() as u64,
-            actual_bytes as *mut u32 as u64,
-            actual_handles as *mut u32 as u64,
-        )
-    }
+    syscall6(
+        crate::consts::SYS_CHANNEL_CALL_ETC_NORETRY,
+        handle as u64,
+        options as u64,
+        deadline as u64,
+        args.as_ptr() as u64,
+        actual_bytes as *mut u32 as u64,
+        actual_handles as *mut u32 as u64,
+    )
 }
 
 /// Channel call etc (finish phase).
-pub fn zx_channel_call_etc_finish(
+///
+/// # Safety
+/// `args` must be a slice of at least `size_of::<ChannelCallEtcArgs>()`
+/// bytes holding the ABI-layout struct: today's kernel only inspects
+/// the thread state, but the syscall contract lets it read the full
+/// struct (with embedded pointers) to complete the transfer, so this
+/// wrapper (like the raw ABI) is `unsafe` (#536 review).
+pub unsafe fn zx_channel_call_etc_finish(
     deadline: i64,
     args: &[u8],
     actual_bytes: &mut u32,
     actual_handles: &mut u32,
 ) -> ZxStatus {
-    // SAFETY: every pointer argument is derived from a live
-    // reference or slice; the kernel accesses only within its
-    // extent per the syscall contract.
-    unsafe {
-        syscall4(
-            crate::consts::SYS_CHANNEL_CALL_ETC_FINISH,
-            deadline as u64,
-            args.as_ptr() as u64,
-            actual_bytes as *mut u32 as u64,
-            actual_handles as *mut u32 as u64,
-        )
-    }
+    syscall4(
+        crate::consts::SYS_CHANNEL_CALL_ETC_FINISH,
+        deadline as u64,
+        args.as_ptr() as u64,
+        actual_bytes as *mut u32 as u64,
+        actual_handles as *mut u32 as u64,
+    )
 }
 
 /// Raw, pointer-shaped syscall bindings for the adversarial-input

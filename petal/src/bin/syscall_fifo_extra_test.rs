@@ -52,7 +52,7 @@ fn write_and_read() {
         zx_fifo_write(
             h0,
             4,
-            unsafe { core::slice::from_raw_parts(data.as_ptr() as *const u8, 3) },
+            unsafe { core::slice::from_raw_parts(data.as_ptr() as *const u8, 12) },
             &mut actual,
         ),
         name,
@@ -67,7 +67,7 @@ fn write_and_read() {
         zx_fifo_read(
             h1,
             4,
-            unsafe { core::slice::from_raw_parts_mut(buf.as_mut_ptr() as *mut u8, 3) },
+            unsafe { core::slice::from_raw_parts_mut(buf.as_mut_ptr() as *mut u8, 12) },
             &mut actual,
         ),
         name,
@@ -92,7 +92,7 @@ fn elem_size_mismatch() {
 
     let data = [0u8; 8];
     let mut actual: usize = 0;
-    let s = zx_fifo_write(h0, 8, &data[..1], &mut actual);
+    let s = zx_fifo_write(h0, 8, &data, &mut actual);
     if s != ZX_ERR_OUT_OF_RANGE {
         fail(name, b"expected OUT_OF_RANGE");
     }
@@ -110,7 +110,7 @@ fn peer_closed() {
 
     let data = [0u8; 4];
     let mut actual: usize = 0;
-    let s = zx_fifo_write(h0, 4, &data[..1], &mut actual);
+    let s = zx_fifo_write(h0, 4, &data, &mut actual);
     if s != ZX_ERR_PEER_CLOSED {
         fail(name, b"expected PEER_CLOSED");
     }

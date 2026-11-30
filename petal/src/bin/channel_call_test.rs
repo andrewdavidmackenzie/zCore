@@ -55,7 +55,11 @@ fn call_finish_bad_state() {
     };
     let mut ab: u32 = 0;
     let mut ah: u32 = 0;
-    let s = zx_channel_call_finish(0, args.as_bytes(), &mut ab, &mut ah);
+    // SAFETY: `args` is the file's 48-byte ABI-layout mirror struct
+    // (4 usize pointers + 4 u32 counts) with null read buffers and a
+    // valid 8-byte write buffer — the kernel only inspects thread
+    // state on this path and returns BAD_STATE.
+    let s = unsafe { zx_channel_call_finish(0, args.as_bytes(), &mut ab, &mut ah) };
     if s != ZX_ERR_BAD_STATE {
         fail(name, b"expected BAD_STATE");
     }

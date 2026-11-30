@@ -39,11 +39,13 @@ fn assert_ok(s: ZxStatus, name: &[u8], msg: &[u8]) {
 /// Create process with empty name
 fn empty_name_succeeds(job_h: HandleValue) {
     let name = b"empty_name_succeeds";
-    let pname = b"\0";
     let mut proc_h: HandleValue = 0;
     let mut vmar_h: HandleValue = 0;
+    // Zero-length name: a pointer to a NUL byte with length 0,
+    // mirroring the C++ test's zx_process_create(job, "", 0, ...).
+    let pname = b"\0";
     assert_ok(
-        zx_process_create(job_h, pname, 0, &mut proc_h, &mut vmar_h),
+        zx_process_create(job_h, &pname[..0], 0, &mut proc_h, &mut vmar_h),
         name,
         b"create",
     );

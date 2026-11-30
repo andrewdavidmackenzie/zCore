@@ -29,8 +29,10 @@ impl Handle {
     ///
     /// Sound by the syscall contract: a create/duplicate/replace
     /// syscall that returns success has populated the out-parameter
-    /// with a valid, uniquely-owned handle (#536).
-    pub fn from_syscall(raw: RawHandle) -> Self {
+    /// with a valid, uniquely-owned handle (#536). Crate-private:
+    /// callers outside `zx` cannot prove the syscall-just-returned
+    /// precondition (#536 review).
+    pub(crate) fn from_syscall(raw: RawHandle) -> Self {
         Handle(raw)
     }
 

@@ -60,22 +60,29 @@ pub fn main() {
 
     let mut mapped_addr: usize = 0;
     // ZX_VM_PERM_READ | ZX_VM_PERM_WRITE = 0x3
-    let status = zx_vmar_map(
-        vmar_handle,
-        0x3,
-        0,
-        vmo_handle,
-        0,
-        page_size,
-        &mut mapped_addr,
-    );
+    // SAFETY: fresh mapping into the child's newly allocated VMAR —
+    // no live mapping is replaced.
+    let status = unsafe {
+        zx_vmar_map(
+            vmar_handle,
+            0x3,
+            0,
+            vmo_handle,
+            0,
+            page_size,
+            &mut mapped_addr,
+        )
+    };
     check(status, b"vmar_map");
     zx::debug_write(b"process_mem_test: VMO mapped into child\r\n");
 
     // Write data to the child's address space
     let test_data = b"Hello from parent!";
     let mut actual: usize = 0;
-    let status = zx_process_write_memory(proc_handle, mapped_addr, test_data, &mut actual);
+    // SAFETY: the target is the CHILD process's freshly mapped VMO
+    // page — not the caller's own address space.
+    let status =
+        unsafe { zx_process_write_memory(proc_handle, mapped_addr, test_data, &mut actual) };
     check(status, b"process_write_memory");
     if actual != test_data.len() {
         zx::debug_write(b"process_mem_test: FAIL - write actual mismatch\r\n");

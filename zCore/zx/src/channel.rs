@@ -37,13 +37,12 @@ impl Channel {
         // raw value leaves an invalid Handle whose drop is a no-op (the
         // kernel consumed them).
         let raws: Vec<RawHandle> = handles.iter_mut().map(|h| h.take()).collect();
-        let result = Status::ok(syscall::zx_channel_write(
+        Status::ok(syscall::zx_channel_write(
             self.raw_handle(),
             0,
             bytes,
             &raws,
-        ));
-        result
+        ))
     }
 
     /// Write a message (bytes only, no handles) to the channel.
@@ -69,7 +68,7 @@ impl Channel {
             Some(&mut actual_bytes),
             Some(&mut actual_handles),
         ))?;
-        for (slot, raw) in handles.iter_mut().zip(raws.into_iter()) {
+        for (slot, raw) in handles.iter_mut().zip(raws) {
             *slot = Handle::from_syscall(raw);
         }
         Ok((actual_bytes as usize, actual_handles as usize))

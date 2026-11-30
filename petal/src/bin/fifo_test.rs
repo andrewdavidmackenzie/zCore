@@ -73,26 +73,18 @@ fn single_element_capacity() {
 
     let data = 42u32.to_ne_bytes();
     let mut actual: usize = 0;
-    assert_ok(
-        zx_fifo_write(h0, 4, &data[..1], &mut actual),
-        name,
-        b"write",
-    );
+    assert_ok(zx_fifo_write(h0, 4, &data, &mut actual), name, b"write");
     if actual != 1 {
         fail(name, b"write actual != 1");
     }
 
     // FIFO is full, second write should fail
-    let s = zx_fifo_write(h0, 4, &data[..1], &mut actual);
+    let s = zx_fifo_write(h0, 4, &data, &mut actual);
     assert_status(s, ZX_ERR_SHOULD_WAIT, name, b"full fifo");
 
     // Read should return the value
     let mut buf = [0u8; 4];
-    assert_ok(
-        zx_fifo_read(h1, 4, &mut buf[..1], &mut actual),
-        name,
-        b"read",
-    );
+    assert_ok(zx_fifo_read(h1, 4, &mut buf, &mut actual), name, b"read");
     if actual != 1 {
         fail(name, b"read actual != 1");
     }
@@ -114,22 +106,14 @@ fn fifo_order_is_preserved() {
     for i in 0u32..4 {
         let data = i.to_ne_bytes();
         let mut actual: usize = 0;
-        assert_ok(
-            zx_fifo_write(h0, 4, &data[..1], &mut actual),
-            name,
-            b"write",
-        );
+        assert_ok(zx_fifo_write(h0, 4, &data, &mut actual), name, b"write");
     }
 
     // Read them back — order should be preserved (FIFO)
     for i in 0u32..4 {
         let mut buf = [0u8; 4];
         let mut actual: usize = 0;
-        assert_ok(
-            zx_fifo_read(h1, 4, &mut buf[..1], &mut actual),
-            name,
-            b"read",
-        );
+        assert_ok(zx_fifo_read(h1, 4, &mut buf, &mut actual), name, b"read");
         if u32::from_ne_bytes(buf) != i {
             fail(name, b"order not preserved");
         }
@@ -148,7 +132,7 @@ fn invalid_handle_and_wrong_type() {
 
     // Read with invalid handle
     assert_status(
-        zx_fifo_read(0xDEAD, 4, &mut buf[..1], &mut actual),
+        zx_fifo_read(0xDEAD, 4, &mut buf, &mut actual),
         ZX_ERR_BAD_HANDLE,
         name,
         b"read bad handle",
@@ -157,7 +141,7 @@ fn invalid_handle_and_wrong_type() {
     // Write with invalid handle
     let data = [0u8; 4];
     assert_status(
-        zx_fifo_write(0xDEAD, 4, &data[..1], &mut actual),
+        zx_fifo_write(0xDEAD, 4, &data, &mut actual),
         ZX_ERR_BAD_HANDLE,
         name,
         b"write bad handle",
@@ -167,7 +151,7 @@ fn invalid_handle_and_wrong_type() {
     let mut event_h: HandleValue = 0;
     assert_ok(zx_event_create(0, &mut event_h), name, b"event create");
     assert_status(
-        zx_fifo_read(event_h, 4, &mut buf[..1], &mut actual),
+        zx_fifo_read(event_h, 4, &mut buf, &mut actual),
         ZX_ERR_WRONG_TYPE,
         name,
         b"read wrong type",
@@ -185,11 +169,7 @@ fn read_bad_buffer() {
     // Write data so read has something
     let data = 42u32.to_ne_bytes();
     let mut actual: usize = 0;
-    assert_ok(
-        zx_fifo_write(h0, 4, &data[..1], &mut actual),
-        name,
-        b"write",
-    );
+    assert_ok(zx_fifo_write(h0, 4, &data, &mut actual), name, b"write");
 
     // Read with null buffer
     let s = unsafe { raw::zx_fifo_read(h1, 4, core::ptr::null_mut(), 1, &mut actual) };
@@ -257,7 +237,7 @@ fn empty_queue_returns_should_wait() {
     let mut buf = [0u8; 4];
     let mut actual: usize = 0;
     assert_status(
-        zx_fifo_read(h1, 4, &mut buf[..1], &mut actual),
+        zx_fifo_read(h1, 4, &mut buf, &mut actual),
         ZX_ERR_SHOULD_WAIT,
         name,
         b"",
@@ -280,7 +260,7 @@ fn endpoint_close_signals_peer_closed() {
     let data = [0u8; 4];
     let mut actual: usize = 0;
     assert_status(
-        zx_fifo_write(h1, 4, &data[..1], &mut actual),
+        zx_fifo_write(h1, 4, &data, &mut actual),
         ZX_ERR_PEER_CLOSED,
         name,
         b"",
@@ -302,7 +282,7 @@ fn partial_write_queues_elements_that_fit() {
         zx_fifo_write(
             h0,
             4,
-            unsafe { core::slice::from_raw_parts(data.as_ptr() as *const u8, 8) },
+            unsafe { core::slice::from_raw_parts(data.as_ptr() as *const u8, 32) },
             &mut actual,
         ),
         name,
@@ -318,7 +298,7 @@ fn partial_write_queues_elements_that_fit() {
         zx_fifo_read(
             h1,
             4,
-            unsafe { core::slice::from_raw_parts_mut(buf.as_mut_ptr() as *mut u8, 4) },
+            unsafe { core::slice::from_raw_parts_mut(buf.as_mut_ptr() as *mut u8, 16) },
             &mut actual,
         ),
         name,
