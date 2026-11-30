@@ -9,6 +9,7 @@
 
 extern crate petal;
 
+use zx::sys::raw;
 use zx::sys::*;
 
 fn pass(name: &[u8]) {
@@ -35,7 +36,7 @@ fn assert_ok(s: ZxStatus, name: &[u8], msg: &[u8]) {
 fn channel_create() -> (HandleValue, HandleValue) {
     let mut h0: HandleValue = 0;
     let mut h1: HandleValue = 0;
-    let s = unsafe { zx_channel_create(0, &mut h0, &mut h1) };
+    let s = zx_channel_create(0, &mut h0, &mut h1);
     if s != ZX_OK {
         fail(b"channel_create", b"failed");
     }
@@ -48,28 +49,13 @@ fn write_zero_iovecs() {
     let (h0, h1) = channel_create();
 
     // Write with null data and 0 bytes
-    assert_ok(
-        unsafe { zx_channel_write(h0, 0, core::ptr::null(), 0, core::ptr::null(), 0) },
-        name,
-        b"write",
-    );
+    assert_ok(zx_channel_write(h0, 0, &[], &[]), name, b"write");
 
     // Read should get 0 bytes
     let mut ab: u32 = 0;
     let mut ah: u32 = 0;
     assert_ok(
-        unsafe {
-            zx_channel_read(
-                h1,
-                0,
-                core::ptr::null_mut(),
-                core::ptr::null_mut(),
-                0,
-                0,
-                &mut ab,
-                &mut ah,
-            )
-        },
+        zx_channel_read(h1, 0, &mut [], &mut [], Some(&mut ab), Some(&mut ah)),
         name,
         b"read",
     );
@@ -77,8 +63,8 @@ fn write_zero_iovecs() {
         fail(name, b"expected 0 bytes");
     }
 
-    unsafe { zx_handle_close(h0) };
-    unsafe { zx_handle_close(h1) };
+    zx_handle_close(h0);
+    zx_handle_close(h1);
     pass(name);
 }
 
@@ -89,29 +75,14 @@ fn write_few_large_iovecs() {
 
     // Write 1024 bytes
     let data = [0xABu8; 1024];
-    assert_ok(
-        unsafe { zx_channel_write(h0, 0, data.as_ptr(), 1024, core::ptr::null(), 0) },
-        name,
-        b"write",
-    );
+    assert_ok(zx_channel_write(h0, 0, &data[..1024], &[]), name, b"write");
 
     // Read it back
     let mut buf = [0u8; 1024];
     let mut ab: u32 = 0;
     let mut ah: u32 = 0;
     assert_ok(
-        unsafe {
-            zx_channel_read(
-                h1,
-                0,
-                buf.as_mut_ptr(),
-                core::ptr::null_mut(),
-                1024,
-                0,
-                &mut ab,
-                &mut ah,
-            )
-        },
+        zx_channel_read(h1, 0, &mut buf, &mut [], Some(&mut ab), Some(&mut ah)),
         name,
         b"read",
     );
@@ -122,8 +93,8 @@ fn write_few_large_iovecs() {
         fail(name, b"data mismatch");
     }
 
-    unsafe { zx_handle_close(h0) };
-    unsafe { zx_handle_close(h1) };
+    zx_handle_close(h0);
+    zx_handle_close(h1);
     pass(name);
 }
 
@@ -134,16 +105,12 @@ fn write_with_handle() {
 
     // Create an event to transfer
     let mut event: HandleValue = 0;
-    assert_ok(
-        unsafe { zx_event_create(0, &mut event) },
-        name,
-        b"event create",
-    );
+    assert_ok(zx_event_create(0, &mut event), name, b"event create");
 
     // Write handle
     let handles = [event];
     assert_ok(
-        unsafe { zx_channel_write(h0, 0, core::ptr::null(), 0, handles.as_ptr(), 1) },
+        zx_channel_write(h0, 0, &[], &handles[..1]),
         name,
         b"write handle",
     );
@@ -153,33 +120,18 @@ fn write_with_handle() {
     let mut ab: u32 = 0;
     let mut ah: u32 = 0;
     assert_ok(
-        unsafe {
-            zx_channel_read(
-                h1,
-                0,
-                core::ptr::null_mut(),
-                recv.as_mut_ptr(),
-                0,
-                1,
-                &mut ab,
-                &mut ah,
-            )
-        },
+        zx_channel_read(h1, 0, &mut [], &mut recv, Some(&mut ab), Some(&mut ah)),
         name,
         b"read",
     );
     if ah != 1 {
         fail(name, b"expected 1 handle");
     }
-    assert_ok(
-        unsafe { zx_handle_check_valid(recv[0]) },
-        name,
-        b"received valid",
-    );
+    assert_ok(zx_handle_check_valid(recv[0]), name, b"received valid");
 
-    unsafe { zx_handle_close(recv[0]) };
-    unsafe { zx_handle_close(h0) };
-    unsafe { zx_handle_close(h1) };
+    zx_handle_close(recv[0]);
+    zx_handle_close(h0);
+    zx_handle_close(h1);
     pass(name);
 }
 
@@ -188,13 +140,13 @@ fn write_null_buffer_nonnull_size() {
     let name = b"write_null_buffer_nonnull_size";
     let (h0, h1) = channel_create();
 
-    let s = unsafe { zx_channel_write(h0, 0, core::ptr::null(), 10, core::ptr::null(), 0) };
+    let s = unsafe { raw::zx_channel_write(h0, 0, core::ptr::null(), 10, core::ptr::null(), 0) };
     if s == ZX_OK {
         fail(name, b"null buffer with size should fail");
     }
 
-    unsafe { zx_handle_close(h0) };
-    unsafe { zx_handle_close(h1) };
+    zx_handle_close(h0);
+    zx_handle_close(h1);
     pass(name);
 }
 
@@ -205,13 +157,13 @@ fn write_too_many_bytes() {
 
     // 65537 bytes exceeds ZX_CHANNEL_MAX_MSG_BYTES
     // We can't easily allocate 65537 on a 256KiB heap, so use the size parameter
-    let s = unsafe { zx_channel_write(h0, 0, core::ptr::null(), 65537, core::ptr::null(), 0) };
+    let s = unsafe { raw::zx_channel_write(h0, 0, core::ptr::null(), 65537, core::ptr::null(), 0) };
     if s == ZX_OK {
         fail(name, b"too many bytes should fail");
     }
 
-    unsafe { zx_handle_close(h0) };
-    unsafe { zx_handle_close(h1) };
+    zx_handle_close(h0);
+    zx_handle_close(h1);
     pass(name);
 }
 

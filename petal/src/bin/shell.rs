@@ -13,6 +13,7 @@ extern crate alloc;
 extern crate petal;
 
 use alloc::vec::Vec;
+use zerocopy::{FromBytes, IntoBytes};
 
 /// Bootstrap handle indices (must match userstart's forward order).
 use zircon_abi::processargs::{PA_JOB_DEFAULT, PA_RESOURCE};
@@ -263,7 +264,7 @@ fn cmd_version() {
 
 fn cmd_uptime() {
     let mut nanos: i64 = 0;
-    let status = unsafe { zx::sys::zx_clock_get(0, &mut nanos) };
+    let status = zx::sys::zx_clock_get(0, &mut nanos);
     if status != 0 {
         zx::debug_write(b"uptime: clock_get failed\n");
         return;
@@ -289,14 +290,11 @@ fn cmd_uptime() {
 
 fn cmd_sysinfo() {
     let mut vdso_base: usize = 0;
-    let status = unsafe {
-        zx::sys::zx_object_get_property(
-            0x1,
-            6, // ZX_PROP_PROCESS_VDSO_BASE_ADDRESS
-            &mut vdso_base as *mut usize as *mut u8,
-            core::mem::size_of::<usize>(),
-        )
-    };
+    let status = zx::sys::zx_object_get_property(
+        0x1,
+        6, // ZX_PROP_PROCESS_VDSO_BASE_ADDRESS
+        vdso_base.as_mut_bytes(),
+    );
 
     if status != 0 || vdso_base == 0 {
         zx::debug_write(b"sysinfo: cannot read vDSO constants\n");
@@ -331,8 +329,7 @@ fn cmd_dmesg(ctx: &Ctx) {
     // Create a readable debuglog handle.
     const FLAG_READABLE: u32 = 0x4000_0000;
     let mut dlog_handle: u32 = 0;
-    let status =
-        unsafe { zx::sys::zx_debuglog_create(ctx.root_resource, FLAG_READABLE, &mut dlog_handle) };
+    let status = zx::sys::zx_debuglog_create(ctx.root_resource, FLAG_READABLE, &mut dlog_handle);
     if status != 0 {
         zx::debug_write(b"dmesg: debuglog_create failed\n");
         return;
@@ -341,7 +338,7 @@ fn cmd_dmesg(ctx: &Ctx) {
     // Read and display log records.
     let mut buf = [0u8; 256];
     loop {
-        let result = unsafe { zx::sys::zx_debuglog_read(dlog_handle, 0, buf.as_mut_ptr(), 256) };
+        let result = zx::sys::zx_debuglog_read(dlog_handle, 0, &mut buf);
         if result <= 0 {
             break; // ZX_ERR_SHOULD_WAIT (-22) means no more records
         }
@@ -362,10 +359,8 @@ fn cmd_dmesg(ctx: &Ctx) {
             }
         }
     }
-
-    unsafe {
-        zx::sys::zx_handle_close(dlog_handle);
-    }
+    // #536 review: close the debuglog handle on every exit path
+    zx::sys::zx_handle_close(dlog_handle);
 }
 
 fn cmd_ps(ctx: &Ctx) {
@@ -385,16 +380,13 @@ fn cmd_ps(ctx: &Ctx) {
     let mut koids = [0u64; 32];
     let mut actual: usize = 0;
     let mut avail: usize = 0;
-    let status = unsafe {
-        zx::sys::zx_object_get_info(
-            ctx.root_job,
-            INFO_JOB_PROCESSES,
-            koids.as_mut_ptr() as *mut u8,
-            koids.len() * 8,
-            &mut actual,
-            &mut avail,
-        )
-    };
+    let status = zx::sys::zx_object_get_info(
+        ctx.root_job,
+        INFO_JOB_PROCESSES,
+        koids.as_mut_bytes(),
+        &mut actual,
+        &mut avail,
+    );
     if status != 0 {
         zx::debug_write(b"ps: get_info(JOB_PROCESSES) failed\n");
         return;
@@ -405,14 +397,12 @@ fn cmd_ps(ctx: &Ctx) {
     for &koid in &koids[..actual] {
         // Get a handle to the process via object_get_child.
         let mut proc_handle: u32 = 0;
-        let s = unsafe {
-            zx::sys::zx_object_get_child(
-                ctx.root_job,
-                koid,
-                0x2, // ZX_RIGHT_ENUMERATE
-                &mut proc_handle,
-            )
-        };
+        let s = zx::sys::zx_object_get_child(
+            ctx.root_job,
+            koid,
+            0x2, // ZX_RIGHT_ENUMERATE
+            &mut proc_handle,
+        );
         if s != 0 {
             zx::debug_write(b"  ");
             write_decimal_padded(koid as usize, 5);
@@ -422,34 +412,28 @@ fn cmd_ps(ctx: &Ctx) {
 
         // Get process info.
         #[repr(C)]
-        #[derive(Default)]
+        #[derive(Default, FromBytes, IntoBytes)]
         struct ProcessInfo {
             return_code: i64,
             start_time: i64,
             flags: u32,
+            padding1: [u8; 4],
         }
         let mut pinfo = ProcessInfo::default();
-        let s = unsafe {
-            zx::sys::zx_object_get_info(
-                proc_handle,
-                INFO_PROCESS,
-                &mut pinfo as *mut ProcessInfo as *mut u8,
-                core::mem::size_of::<ProcessInfo>(),
-                core::ptr::null_mut(),
-                core::ptr::null_mut(),
-            )
-        };
+        let mut p_actual: usize = 0;
+        let mut p_avail: usize = 0;
+        let s = zx::sys::zx_object_get_info(
+            proc_handle,
+            INFO_PROCESS,
+            pinfo.as_mut_bytes(),
+            &mut p_actual,
+            &mut p_avail,
+        );
 
         // Get process name.
         let mut name_buf = [0u8; 32];
-        let _ = unsafe {
-            zx::sys::zx_object_get_property(
-                proc_handle,
-                PROP_NAME,
-                name_buf.as_mut_ptr(),
-                name_buf.len(),
-            )
-        };
+        let _ = zx::sys::zx_object_get_property(proc_handle, PROP_NAME, &mut name_buf);
+        zx::sys::zx_handle_close(proc_handle); // #536 review: clean up
 
         // Format output.
         zx::debug_write(b"  ");
@@ -478,10 +462,6 @@ fn cmd_ps(ctx: &Ctx) {
             zx::debug_write(b"<unnamed>");
         }
         zx::debug_write(b"\n");
-
-        unsafe {
-            zx::sys::zx_handle_close(proc_handle);
-        }
     }
 
     if avail > actual {
@@ -501,7 +481,7 @@ fn cmd_mem(ctx: &Ctx) {
     const INFO_KMEM_STATS: u32 = 17;
 
     #[repr(C)]
-    #[derive(Default)]
+    #[derive(Default, FromBytes, IntoBytes)]
     struct KmemInfo {
         total_bytes: u64,
         free_bytes: u64,
@@ -515,16 +495,15 @@ fn cmd_mem(ctx: &Ctx) {
     }
 
     let mut info = KmemInfo::default();
-    let status = unsafe {
-        zx::sys::zx_object_get_info(
-            ctx.root_resource,
-            INFO_KMEM_STATS,
-            &mut info as *mut KmemInfo as *mut u8,
-            core::mem::size_of::<KmemInfo>(),
-            core::ptr::null_mut(),
-            core::ptr::null_mut(),
-        )
-    };
+    let mut k_actual: usize = 0;
+    let mut k_avail: usize = 0;
+    let status = zx::sys::zx_object_get_info(
+        ctx.root_resource,
+        INFO_KMEM_STATS,
+        info.as_mut_bytes(),
+        &mut k_actual,
+        &mut k_avail,
+    );
 
     if status != 0 {
         zx::debug_write(b"mem: get_info(KMEM_STATS) failed\n");

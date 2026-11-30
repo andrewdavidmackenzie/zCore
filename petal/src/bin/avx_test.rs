@@ -118,7 +118,7 @@ extern "C" fn avx_thread_entry(arg1: usize, _arg2: usize) {
     unsafe {
         avx_loop(&pattern);
     }
-    unsafe { zx_thread_exit() }
+    zx_thread_exit()
 }
 
 /// Whether this CPU advertises AVX (CPUID leaf 1, ECX bit 28).
@@ -166,13 +166,15 @@ pub fn main() {
     // Map one big stack region and carve per-thread stacks from it.
     let total_stack: usize = STACK_LEN * NUM_THREADS;
     let mut stack_vmo: HandleValue = 0;
-    let s = unsafe { zx_vmo_create(total_stack as u64, 0, &mut stack_vmo) };
+    let s = zx_vmo_create(total_stack as u64, 0, &mut stack_vmo);
     if s != 0 {
         zx::debug_write(b"FAIL: avx_test - vmo create\n");
         zx::Process::exit(1);
     }
     let mut stack_addr: usize = 0;
     // ZX_VM_PERM_READ | ZX_VM_PERM_WRITE = 0x3
+    // SAFETY: fresh mapping into the process's root VMAR — no live
+    // mapping is replaced.
     let s = unsafe { zx_vmar_map(vmar_h, 0x3, 0, stack_vmo, 0, total_stack, &mut stack_addr) };
     if s != 0 {
         zx::debug_write(b"FAIL: avx_test - vmar map\n");
@@ -184,7 +186,7 @@ pub fn main() {
     let mut thread_handles: [HandleValue; NUM_THREADS] = [0; NUM_THREADS];
     for i in 0..NUM_THREADS {
         let mut thread_h: HandleValue = 0;
-        let s = unsafe { zx_thread_create(proc_h, b"avx-w".as_ptr(), 4, 0, &mut thread_h) };
+        let s = zx_thread_create(proc_h, b"avx-w", 0, &mut thread_h);
         if s != 0 {
             zx::debug_write(b"FAIL: avx_test - thread create\n");
             zx::Process::exit(1);
@@ -194,6 +196,9 @@ pub fn main() {
         // mapped region's top is 4096-aligned; subtract 8 to get the
         // correct entry alignment (CodeRabbit review on #911).
         let stack_top = stack_addr + STACK_LEN * (i + 1) - 8;
+        // SAFETY: `entry` is the avx worker fn defined above and
+        // `stack_top` is the top of this iteration's mapped stack
+        // region with the SysV entry alignment.
         let s = unsafe { zx_thread_start(thread_h, entry, stack_top, i, 0) };
         if s != 0 {
             zx::debug_write(b"FAIL: avx_test - thread start\n");
@@ -212,14 +217,12 @@ pub fn main() {
     // Wait for all workers to terminate.
     for thread_h in &thread_handles {
         let mut observed: u32 = 0;
-        let _ = unsafe {
-            zx_object_wait_one(
-                *thread_h,
-                ZX_THREAD_TERMINATED,
-                ZX_TIME_INFINITE,
-                &mut observed,
-            )
-        };
+        let _ = zx_object_wait_one(
+            *thread_h,
+            ZX_THREAD_TERMINATED,
+            ZX_TIME_INFINITE,
+            Some(&mut observed),
+        );
     }
 
     let errors = ERRORS.load(Ordering::Relaxed);
@@ -252,8 +255,5 @@ pub fn main() {
 pub fn main() {
     // AVX is x86_64-only; report pass so the shared runner list
     // stays architecture-independent.
-    unsafe {
-        zx::sys::zx_debug_write(b"avx_test: SKIPPED (x86_64 only) PASS\n".as_ptr(), 34);
-        zx::sys::zx_process_exit(0);
-    }
+    zx::debug_write(b"avx_test: SKIPPED (x86_64 only) PASS\n");
 }

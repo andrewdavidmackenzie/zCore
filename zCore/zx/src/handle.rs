@@ -25,6 +25,23 @@ impl Handle {
         Handle(raw)
     }
 
+    /// Create a `Handle` from a value a syscall just returned.
+    ///
+    /// Sound by the syscall contract: a create/duplicate/replace
+    /// syscall that returns success has populated the out-parameter
+    /// with a valid, uniquely-owned handle (#536). Crate-private:
+    /// callers outside `zx` cannot prove the syscall-just-returned
+    /// precondition (#536 review).
+    pub(crate) fn from_syscall(raw: RawHandle) -> Self {
+        Handle(raw)
+    }
+
+    /// Take ownership of the raw value, leaving an invalid handle in
+    /// place (the drop becomes a no-op). The consume-on-write pattern.
+    pub fn take(&mut self) -> RawHandle {
+        core::mem::replace(&mut self.0, 0)
+    }
+
     /// Get the raw handle value without consuming the handle.
     pub fn raw(&self) -> RawHandle {
         self.0
@@ -45,8 +62,8 @@ impl Handle {
     /// Duplicate this handle with the given rights.
     pub fn duplicate(&self, rights: u32) -> Result<Handle, Status> {
         let mut out: RawHandle = 0;
-        Status::ok(unsafe { syscall::zx_handle_duplicate(self.0, rights, &mut out) })?;
-        Ok(Handle(out))
+        Status::ok(syscall::zx_handle_duplicate(self.0, rights, &mut out))?;
+        Ok(Handle::from_syscall(out))
     }
 
     /// Replace this handle with one having the given rights.
@@ -54,15 +71,15 @@ impl Handle {
     pub fn replace(self, rights: u32) -> Result<Handle, Status> {
         let mut out: RawHandle = 0;
         let raw = self.into_raw();
-        Status::ok(unsafe { syscall::zx_handle_replace(raw, rights, &mut out) })?;
-        Ok(Handle(out))
+        Status::ok(syscall::zx_handle_replace(raw, rights, &mut out))?;
+        Ok(Handle::from_syscall(out))
     }
 }
 
 impl Drop for Handle {
     fn drop(&mut self) {
         if self.0 != 0 {
-            unsafe { syscall::zx_handle_close(self.0) };
+            syscall::zx_handle_close(self.0);
         }
     }
 }

@@ -38,7 +38,7 @@ fn assert_ok(s: ZxStatus, name: &[u8], msg: &[u8]) {
 
 fn clock_create(options: u64) -> Result<HandleValue, ZxStatus> {
     let mut h: HandleValue = 0;
-    let s = unsafe { zx_clock_create(options, core::ptr::null(), &mut h) };
+    let s = zx_clock_create(options, None, &mut h);
     if s == ZX_OK {
         Ok(h)
     } else {
@@ -49,7 +49,7 @@ fn clock_create(options: u64) -> Result<HandleValue, ZxStatus> {
 /// Monotonic time should be non-negative
 fn monotonic_non_zero() {
     let name = b"monotonic_non_zero";
-    let t = unsafe { zx_clock_get_monotonic_via_kernel() };
+    let t = zx_clock_get_monotonic_via_kernel();
     // On early boot, the monotonic clock may still be near zero.
     // Accept any non-negative value.
     if t < 0 {
@@ -61,8 +61,8 @@ fn monotonic_non_zero() {
 /// Monotonic time should increase
 fn monotonic_increasing() {
     let name = b"monotonic_increasing";
-    let t1 = unsafe { zx_clock_get_monotonic_via_kernel() };
-    let t2 = unsafe { zx_clock_get_monotonic_via_kernel() };
+    let t1 = zx_clock_get_monotonic_via_kernel();
+    let t2 = zx_clock_get_monotonic_via_kernel();
     if t2 < t1 {
         fail(name, b"went backwards");
     }
@@ -79,7 +79,7 @@ fn utc_clock_create() {
     if h == 0 {
         fail(name, b"handle is 0");
     }
-    unsafe { zx_handle_close(h) };
+    zx_handle_close(h);
     pass(name);
 }
 
@@ -92,13 +92,13 @@ fn clock_create_auto_start_and_read() {
     });
 
     let mut now: i64 = 0;
-    assert_ok(unsafe { zx_clock_read(h, &mut now) }, name, b"read");
+    assert_ok(zx_clock_read(h, &mut now), name, b"read");
     // Auto-started clock should return a non-negative value
     if now < 0 {
         fail(name, b"negative time from auto-start clock");
     }
 
-    unsafe { zx_handle_close(h) };
+    zx_handle_close(h);
     pass(name);
 }
 
@@ -112,13 +112,13 @@ fn clock_read_before_start_fails() {
     });
 
     let mut now: i64 = 0;
-    let s = unsafe { zx_clock_read(h, &mut now) };
+    let s = zx_clock_read(h, &mut now);
     // Should fail because clock hasn't been started
     if s == ZX_OK {
         fail(name, b"read should fail before start");
     }
 
-    unsafe { zx_handle_close(h) };
+    zx_handle_close(h);
     pass(name);
 }
 
@@ -126,7 +126,7 @@ fn clock_read_before_start_fails() {
 fn clock_invalid_handle() {
     let name = b"clock_invalid_handle";
     let mut now: i64 = 0;
-    let s = unsafe { zx_clock_read(0xDEAD, &mut now) };
+    let s = zx_clock_read(0xDEAD, &mut now);
     if s != ZX_ERR_BAD_HANDLE {
         fail(name, b"expected BAD_HANDLE");
     }
@@ -144,25 +144,23 @@ fn clock_no_read_right() {
     // Duplicate without READ
     let mut no_read: HandleValue = 0;
     assert_ok(
-        unsafe {
-            zx_handle_duplicate(
-                h,
-                ZX_RIGHT_WRITE | ZX_RIGHT_WAIT | ZX_RIGHT_INSPECT,
-                &mut no_read,
-            )
-        },
+        zx_handle_duplicate(
+            h,
+            ZX_RIGHT_WRITE | ZX_RIGHT_WAIT | ZX_RIGHT_INSPECT,
+            &mut no_read,
+        ),
         name,
         b"dup",
     );
 
     let mut now: i64 = 0;
-    let s = unsafe { zx_clock_read(no_read, &mut now) };
+    let s = zx_clock_read(no_read, &mut now);
     if s != ZX_ERR_ACCESS_DENIED {
         fail(name, b"expected ACCESS_DENIED");
     }
 
-    unsafe { zx_handle_close(no_read) };
-    unsafe { zx_handle_close(h) };
+    zx_handle_close(no_read);
+    zx_handle_close(h);
     pass(name);
 }
 
@@ -178,21 +176,13 @@ fn clock_update_starts_clock() {
     // ZX_CLOCK_UPDATE_OPTION_VALUE_VALID = 1 << 0
     let options: u64 = 1 << 0;
     let args = [0u8; 32]; // zx_clock_update_args_v2_t (value at offset 8, all zero)
-    assert_ok(
-        unsafe { zx_clock_update(h, options, args.as_ptr()) },
-        name,
-        b"update",
-    );
+    assert_ok(zx_clock_update(h, options, &args), name, b"update");
 
     // Now read should succeed
     let mut now: i64 = 0;
-    assert_ok(
-        unsafe { zx_clock_read(h, &mut now) },
-        name,
-        b"read after update",
-    );
+    assert_ok(zx_clock_read(h, &mut now), name, b"read after update");
 
-    unsafe { zx_handle_close(h) };
+    zx_handle_close(h);
     pass(name);
 }
 

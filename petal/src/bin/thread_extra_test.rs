@@ -40,7 +40,7 @@ fn create_thread_check_type(proc_h: HandleValue) {
     let tname = b"test-thread\0";
     let mut h: HandleValue = 0;
     assert_ok(
-        unsafe { zx_thread_create(proc_h, tname.as_ptr(), 11, 0, &mut h) },
+        zx_thread_create(proc_h, &tname[..11], 0, &mut h),
         name,
         b"create",
     );
@@ -49,16 +49,13 @@ fn create_thread_check_type(proc_h: HandleValue) {
     let mut actual: usize = 0;
     let mut avail: usize = 0;
     assert_ok(
-        unsafe {
-            zx_object_get_info(
-                h,
-                ZX_INFO_HANDLE_BASIC,
-                buf.as_mut_ptr(),
-                32,
-                &mut actual,
-                &mut avail,
-            )
-        },
+        zx_object_get_info(
+            h,
+            ZX_INFO_HANDLE_BASIC,
+            &mut buf[..32],
+            &mut actual,
+            &mut avail,
+        ),
         name,
         b"get_info",
     );
@@ -67,7 +64,7 @@ fn create_thread_check_type(proc_h: HandleValue) {
         fail(name, b"wrong type");
     }
 
-    unsafe { zx_handle_close(h) };
+    zx_handle_close(h);
     pass(name);
 }
 
@@ -76,9 +73,9 @@ fn create_invalid_options(proc_h: HandleValue) {
     let name = b"create_invalid_options";
     let tname = b"test\0";
     let mut h: HandleValue = 0;
-    let s = unsafe { zx_thread_create(proc_h, tname.as_ptr(), 4, 0xFF, &mut h) };
+    let s = zx_thread_create(proc_h, &tname[..4], 0xFF, &mut h);
     if s == ZX_OK {
-        unsafe { zx_handle_close(h) };
+        zx_handle_close(h);
         fail(name, b"invalid options should fail");
     }
     pass(name);
@@ -90,14 +87,14 @@ fn duplicate_thread(proc_h: HandleValue) {
     let tname = b"dup-t\0";
     let mut h: HandleValue = 0;
     assert_ok(
-        unsafe { zx_thread_create(proc_h, tname.as_ptr(), 5, 0, &mut h) },
+        zx_thread_create(proc_h, &tname[..5], 0, &mut h),
         name,
         b"create",
     );
 
     let mut dup: HandleValue = 0;
     assert_ok(
-        unsafe { zx_handle_duplicate(h, ZX_RIGHT_SAME_RIGHTS, &mut dup) },
+        zx_handle_duplicate(h, ZX_RIGHT_SAME_RIGHTS, &mut dup),
         name,
         b"dup",
     );
@@ -105,8 +102,8 @@ fn duplicate_thread(proc_h: HandleValue) {
         fail(name, b"dup is 0");
     }
 
-    unsafe { zx_handle_close(h) };
-    unsafe { zx_handle_close(dup) };
+    zx_handle_close(h);
+    zx_handle_close(dup);
     pass(name);
 }
 

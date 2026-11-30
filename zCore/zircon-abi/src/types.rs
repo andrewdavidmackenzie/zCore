@@ -9,6 +9,16 @@ use crate::errors::ZxStatus;
 /// Handle value type (alias for clarity in struct fields).
 pub type HandleValue = u32;
 
+// ── Profile info ────────────────────────────────────────────────────
+
+/// Size of `zx_profile_info_t` as read by `zx_profile_create`:
+/// flags (u32) + padding (u32) + 24-byte sched union (priority or
+/// deadline params) + 64-byte CPU affinity mask (512 CPUs max).
+///
+/// Matches the kernel's `ProfileInfo`
+/// (`zircon-object/src/task/profile.rs`).
+pub const PROFILE_INFO_SIZE: usize = 96;
+
 // ── Channel call arguments ──────────────────────────────────────────
 
 /// Arguments for `zx_channel_call` (`zx_channel_call_args_t`).
@@ -104,7 +114,7 @@ pub struct WaitItem {
 /// This is an opaque 48-byte structure matching the Zircon ABI layout.
 /// The internal union fields depend on the packet type.
 #[repr(C)]
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Default)]
 pub struct PortPacket {
     /// Key associated with the packet.
     pub key: u64,

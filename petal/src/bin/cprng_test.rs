@@ -8,6 +8,7 @@
 
 extern crate petal;
 
+use zx::sys::raw;
 use zx::sys::*;
 
 fn pass(name: &[u8]) {
@@ -29,7 +30,7 @@ fn fail(name: &[u8], msg: &[u8]) {
 fn draw_non_zero() {
     let name = b"draw_non_zero";
     let mut buf = [0u8; 32];
-    let s = unsafe { zx_cprng_draw_once(buf.as_mut_ptr(), 32) };
+    let s = zx_cprng_draw_once(&mut buf[..32]);
     if s != ZX_OK {
         fail(name, b"draw failed");
     }
@@ -44,8 +45,8 @@ fn draw_different() {
     let name = b"draw_different";
     let mut buf1 = [0u8; 32];
     let mut buf2 = [0u8; 32];
-    let s1 = unsafe { zx_cprng_draw_once(buf1.as_mut_ptr(), 32) };
-    let s2 = unsafe { zx_cprng_draw_once(buf2.as_mut_ptr(), 32) };
+    let s1 = zx_cprng_draw_once(&mut buf1[..32]);
+    let s2 = zx_cprng_draw_once(&mut buf2[..32]);
     if s1 != ZX_OK || s2 != ZX_OK {
         fail(name, b"draw failed");
     }
@@ -58,7 +59,7 @@ fn draw_different() {
 /// Draw zero bytes — should succeed
 fn draw_zero_length() {
     let name = b"draw_zero_length";
-    let s = unsafe { zx_cprng_draw_once(core::ptr::null_mut(), 0) };
+    let s = unsafe { raw::zx_cprng_draw_once(core::ptr::null_mut(), 0) };
     if s != ZX_OK {
         fail(name, b"zero length draw should succeed");
     }
@@ -69,7 +70,7 @@ fn draw_zero_length() {
 fn draw_max_length() {
     let name = b"draw_max_length";
     let mut buf = [0u8; 256];
-    let s = unsafe { zx_cprng_draw_once(buf.as_mut_ptr(), 256) };
+    let s = zx_cprng_draw_once(&mut buf[..256]);
     if s != ZX_OK {
         fail(name, b"max length draw failed");
     }
@@ -83,7 +84,7 @@ fn draw_max_length() {
 fn draw_exceeds_max_length() {
     let name = b"draw_exceeds_max_length";
     let mut buf = [0u8; 257];
-    let s = unsafe { zx_cprng_draw_once(buf.as_mut_ptr(), 257) };
+    let s = zx_cprng_draw_once(&mut buf[..257]);
     if s == ZX_OK {
         fail(name, b"should fail for > 256");
     }
@@ -93,7 +94,7 @@ fn draw_exceeds_max_length() {
 /// Draw with null buffer — should fail
 fn draw_null_buffer() {
     let name = b"draw_null_buffer";
-    let s = unsafe { zx_cprng_draw_once(core::ptr::null_mut(), 16) };
+    let s = unsafe { raw::zx_cprng_draw_once(core::ptr::null_mut(), 16) };
     if s == ZX_OK {
         fail(name, b"null buffer should fail");
     }
@@ -104,7 +105,7 @@ fn draw_null_buffer() {
 fn add_entropy_valid() {
     let name = b"add_entropy_valid";
     let entropy = [0x42u8; 32];
-    let s = unsafe { zx_cprng_add_entropy(entropy.as_ptr(), entropy.len()) };
+    let s = zx_cprng_add_entropy(&entropy);
     if s != ZX_OK {
         fail(name, b"add entropy failed");
     }
@@ -114,7 +115,7 @@ fn add_entropy_valid() {
 /// Add entropy with null buffer — should fail
 fn add_entropy_null_buffer() {
     let name = b"add_entropy_null_buffer";
-    let s = unsafe { zx_cprng_add_entropy(core::ptr::null(), 16) };
+    let s = unsafe { raw::zx_cprng_add_entropy(core::ptr::null(), 16) };
     if s == ZX_OK {
         fail(name, b"null buffer should fail");
     }
@@ -124,7 +125,7 @@ fn add_entropy_null_buffer() {
 /// Add zero-length entropy — should succeed
 fn add_entropy_zero_length() {
     let name = b"add_entropy_zero_length";
-    let s = unsafe { zx_cprng_add_entropy(core::ptr::null(), 0) };
+    let s = zx_cprng_add_entropy(&[]);
     if s != ZX_OK {
         fail(name, b"zero length should succeed");
     }

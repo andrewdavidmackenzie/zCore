@@ -8,6 +8,8 @@
 
 extern crate petal;
 
+use zerocopy::IntoBytes;
+use zx::sys::raw;
 use zx::sys::*;
 
 const ZX_INFO_HANDLE_BASIC: u32 = 2;
@@ -44,22 +46,13 @@ fn assert_status(got: ZxStatus, expected: ZxStatus, name: &[u8], msg: &[u8]) {
 fn get_info_handle_basic_event() {
     let name = b"get_info_handle_basic_event";
     let mut h: HandleValue = 0;
-    assert_ok(unsafe { zx_event_create(0, &mut h) }, name, b"create");
+    assert_ok(zx_event_create(0, &mut h), name, b"create");
 
     let mut buf = [0u8; 32];
     let mut actual: usize = 0;
     let mut avail: usize = 0;
     assert_ok(
-        unsafe {
-            zx_object_get_info(
-                h,
-                ZX_INFO_HANDLE_BASIC,
-                buf.as_mut_ptr(),
-                32,
-                &mut actual,
-                &mut avail,
-            )
-        },
+        zx_object_get_info(h, ZX_INFO_HANDLE_BASIC, &mut buf, &mut actual, &mut avail),
         name,
         b"get_info",
     );
@@ -79,7 +72,7 @@ fn get_info_handle_basic_event() {
         fail(name, b"koid is 0");
     }
 
-    unsafe { zx_handle_close(h) };
+    zx_handle_close(h);
     pass(name);
 }
 
@@ -90,16 +83,13 @@ fn get_info_bad_handle() {
     let mut actual: usize = 0;
     let mut avail: usize = 0;
     assert_status(
-        unsafe {
-            zx_object_get_info(
-                0xDEAD,
-                ZX_INFO_HANDLE_BASIC,
-                buf.as_mut_ptr(),
-                32,
-                &mut actual,
-                &mut avail,
-            )
-        },
+        zx_object_get_info(
+            0xDEAD,
+            ZX_INFO_HANDLE_BASIC,
+            &mut buf[..32],
+            &mut actual,
+            &mut avail,
+        ),
         ZX_ERR_BAD_HANDLE,
         name,
         b"",
@@ -111,21 +101,12 @@ fn get_info_bad_handle() {
 fn get_info_zero_buffer() {
     let name = b"get_info_zero_buffer";
     let mut h: HandleValue = 0;
-    assert_ok(unsafe { zx_event_create(0, &mut h) }, name, b"create");
+    assert_ok(zx_event_create(0, &mut h), name, b"create");
 
     let mut actual: usize = 0;
     let mut avail: usize = 0;
     assert_status(
-        unsafe {
-            zx_object_get_info(
-                h,
-                ZX_INFO_HANDLE_BASIC,
-                core::ptr::null_mut(),
-                0,
-                &mut actual,
-                &mut avail,
-            )
-        },
+        zx_object_get_info(h, ZX_INFO_HANDLE_BASIC, &mut [], &mut actual, &mut avail),
         ZX_ERR_BUFFER_TOO_SMALL,
         name,
         b"",
@@ -135,7 +116,7 @@ fn get_info_zero_buffer() {
         fail(name, b"avail should be 1");
     }
 
-    unsafe { zx_handle_close(h) };
+    zx_handle_close(h);
     pass(name);
 }
 
@@ -143,17 +124,19 @@ fn get_info_zero_buffer() {
 fn get_info_null_actual_avail() {
     let name = b"get_info_null_actual_avail";
     let mut h: HandleValue = 0;
-    assert_ok(unsafe { zx_event_create(0, &mut h) }, name, b"create");
+    assert_ok(zx_event_create(0, &mut h), name, b"create");
 
     let mut buf = [0u8; 32];
-    // Null actual and avail should be accepted
+    // Null actual/avail are only expressible via the raw binding
+    // (the safe API always takes live references) — the kernel
+    // writes both only if non-null (write_if_not_null).
     assert_ok(
         unsafe {
-            zx_object_get_info(
+            raw::zx_object_get_info(
                 h,
                 ZX_INFO_HANDLE_BASIC,
                 buf.as_mut_ptr(),
-                32,
+                buf.len(),
                 core::ptr::null_mut(),
                 core::ptr::null_mut(),
             )
@@ -162,7 +145,7 @@ fn get_info_null_actual_avail() {
         b"",
     );
 
-    unsafe { zx_handle_close(h) };
+    zx_handle_close(h);
     pass(name);
 }
 
@@ -170,13 +153,13 @@ fn get_info_null_actual_avail() {
 fn get_info_kernel_addr_buffer() {
     let name = b"get_info_kernel_addr_buffer";
     let mut h: HandleValue = 0;
-    assert_ok(unsafe { zx_event_create(0, &mut h) }, name, b"create");
+    assert_ok(zx_event_create(0, &mut h), name, b"create");
 
     let mut actual: usize = 0;
     let mut avail: usize = 0;
     let kernel_addr = 0xffff_8000_0000_0000_usize as *mut u8;
     let s = unsafe {
-        zx_object_get_info(
+        raw::zx_object_get_info(
             h,
             ZX_INFO_HANDLE_BASIC,
             kernel_addr,
@@ -189,7 +172,7 @@ fn get_info_kernel_addr_buffer() {
         fail(name, b"kernel addr should fail");
     }
 
-    unsafe { zx_handle_close(h) };
+    zx_handle_close(h);
     pass(name);
 }
 
@@ -197,22 +180,19 @@ fn get_info_kernel_addr_buffer() {
 fn get_info_handle_count() {
     let name = b"get_info_handle_count";
     let mut h: HandleValue = 0;
-    assert_ok(unsafe { zx_event_create(0, &mut h) }, name, b"create");
+    assert_ok(zx_event_create(0, &mut h), name, b"create");
 
     let mut count: u32 = 0;
     let mut actual: usize = 0;
     let mut avail: usize = 0;
     assert_ok(
-        unsafe {
-            zx_object_get_info(
-                h,
-                ZX_INFO_HANDLE_COUNT,
-                &mut count as *mut _ as *mut u8,
-                4,
-                &mut actual,
-                &mut avail,
-            )
-        },
+        zx_object_get_info(
+            h,
+            ZX_INFO_HANDLE_COUNT,
+            count.as_mut_bytes(),
+            &mut actual,
+            &mut avail,
+        ),
         name,
         b"get_info",
     );
@@ -220,7 +200,7 @@ fn get_info_handle_count() {
         fail(name, b"count is 0");
     }
 
-    unsafe { zx_handle_close(h) };
+    zx_handle_close(h);
     pass(name);
 }
 
@@ -229,26 +209,13 @@ fn get_info_channel_type() {
     let name = b"get_info_channel_type";
     let mut h0: HandleValue = 0;
     let mut h1: HandleValue = 0;
-    assert_ok(
-        unsafe { zx_channel_create(0, &mut h0, &mut h1) },
-        name,
-        b"create",
-    );
+    assert_ok(zx_channel_create(0, &mut h0, &mut h1), name, b"create");
 
     let mut buf = [0u8; 32];
     let mut actual: usize = 0;
     let mut avail: usize = 0;
     assert_ok(
-        unsafe {
-            zx_object_get_info(
-                h0,
-                ZX_INFO_HANDLE_BASIC,
-                buf.as_mut_ptr(),
-                32,
-                &mut actual,
-                &mut avail,
-            )
-        },
+        zx_object_get_info(h0, ZX_INFO_HANDLE_BASIC, &mut buf, &mut actual, &mut avail),
         name,
         b"get_info",
     );
@@ -263,8 +230,8 @@ fn get_info_channel_type() {
         fail(name, b"related koid is 0");
     }
 
-    unsafe { zx_handle_close(h0) };
-    unsafe { zx_handle_close(h1) };
+    zx_handle_close(h0);
+    zx_handle_close(h1);
     pass(name);
 }
 

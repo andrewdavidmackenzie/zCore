@@ -41,7 +41,7 @@ fn assert_status(got: ZxStatus, expected: ZxStatus, name: &[u8], msg: &[u8]) {
 
 fn timer_create(options: u32, clock_id: u32) -> Result<HandleValue, ZxStatus> {
     let mut h: HandleValue = 0;
-    let s = unsafe { zx_timer_create(options, clock_id, &mut h) };
+    let s = zx_timer_create(options, clock_id, &mut h);
     if s == ZX_OK {
         Ok(h)
     } else {
@@ -57,7 +57,7 @@ fn invalid_calls() {
 
     // Invalid clock_id
     assert_status(
-        unsafe { zx_timer_create(0, 2, &mut h) }, // clock_id=2 invalid
+        zx_timer_create(0, 2, &mut h), // clock_id=2 invalid
         ZX_ERR_INVALID_ARGS,
         name,
         b"invalid clock_id",
@@ -65,7 +65,7 @@ fn invalid_calls() {
 
     // Invalid options
     assert_status(
-        unsafe { zx_timer_create(0xFF, 0, &mut h) },
+        zx_timer_create(0xFF, 0, &mut h),
         ZX_ERR_INVALID_ARGS,
         name,
         b"invalid options",
@@ -78,13 +78,13 @@ fn invalid_calls() {
     });
 
     // Set with negative slack (passed as u64 wrapping of -1)
-    let s = unsafe { zx_timer_set(h, 0, (-1i64) as u64) };
+    let s = zx_timer_set(h, 0, (-1i64) as u64);
     assert_status(s, ZX_ERR_OUT_OF_RANGE, name, b"negative slack");
 
     // Cancel valid timer (should succeed even if not armed)
-    assert_ok(unsafe { zx_timer_cancel(h) }, name, b"cancel");
+    assert_ok(zx_timer_cancel(h), name, b"cancel");
 
-    unsafe { zx_handle_close(h) };
+    zx_handle_close(h);
     pass(name);
 }
 
@@ -97,32 +97,26 @@ fn edge_cases() {
     });
 
     // Set timer with deadline 0 (past)
-    assert_ok(unsafe { zx_timer_set(h, 0, 0) }, name, b"set deadline 0");
+    assert_ok(zx_timer_set(h, 0, 0), name, b"set deadline 0");
 
     // Timer should fire immediately — check SIGNALED
     let mut pending: u32 = 0;
-    let s = unsafe {
-        zx_object_wait_one(h, 1 << 3 /* SIGNALED */, 0, &mut pending)
-    };
+    let s = zx_object_wait_one(h, 1 << 3 /* SIGNALED */, 0, Some(&mut pending));
     // Either OK (signal present) or TIMED_OUT (not yet)
     if s != ZX_OK && s != ZX_ERR_TIMED_OUT {
         fail(name, b"wait_one failed");
     }
 
     // Cancel
-    assert_ok(unsafe { zx_timer_cancel(h) }, name, b"cancel");
+    assert_ok(zx_timer_cancel(h), name, b"cancel");
 
     // Set with far future deadline
-    assert_ok(
-        unsafe { zx_timer_set(h, i64::MAX, 0) },
-        name,
-        b"set far future",
-    );
+    assert_ok(zx_timer_set(h, i64::MAX, 0), name, b"set far future");
 
     // Cancel again
-    assert_ok(unsafe { zx_timer_cancel(h) }, name, b"cancel far future");
+    assert_ok(zx_timer_cancel(h), name, b"cancel far future");
 
-    unsafe { zx_handle_close(h) };
+    zx_handle_close(h);
     pass(name);
 }
 
@@ -135,9 +129,9 @@ fn set_negative_deadline() {
     });
 
     // Negative deadline (past time) should succeed
-    assert_ok(unsafe { zx_timer_set(h, -1, 0) }, name, b"set -1");
+    assert_ok(zx_timer_set(h, -1, 0), name, b"set -1");
 
-    unsafe { zx_handle_close(h) };
+    zx_handle_close(h);
     pass(name);
 }
 
@@ -149,9 +143,9 @@ fn set_negative_deadline_max() {
         0
     });
 
-    assert_ok(unsafe { zx_timer_set(h, i64::MIN, 0) }, name, b"set MIN");
+    assert_ok(zx_timer_set(h, i64::MIN, 0), name, b"set MIN");
 
-    unsafe { zx_handle_close(h) };
+    zx_handle_close(h);
     pass(name);
 }
 
@@ -164,12 +158,12 @@ fn restart() {
     });
 
     // Set, cancel, set again (restart)
-    assert_ok(unsafe { zx_timer_set(h, i64::MAX, 0) }, name, b"set");
-    assert_ok(unsafe { zx_timer_cancel(h) }, name, b"cancel");
-    assert_ok(unsafe { zx_timer_set(h, i64::MAX, 0) }, name, b"restart");
-    assert_ok(unsafe { zx_timer_cancel(h) }, name, b"cancel 2");
+    assert_ok(zx_timer_set(h, i64::MAX, 0), name, b"set");
+    assert_ok(zx_timer_cancel(h), name, b"cancel");
+    assert_ok(zx_timer_set(h, i64::MAX, 0), name, b"restart");
+    assert_ok(zx_timer_cancel(h), name, b"cancel 2");
 
-    unsafe { zx_handle_close(h) };
+    zx_handle_close(h);
     pass(name);
 }
 
@@ -186,16 +180,13 @@ fn basic_info() {
     let mut actual: usize = 0;
     let mut avail: usize = 0;
     assert_ok(
-        unsafe {
-            zx_object_get_info(
-                h,
-                ZX_INFO_HANDLE_BASIC,
-                buf.as_mut_ptr(),
-                32,
-                &mut actual,
-                &mut avail,
-            )
-        },
+        zx_object_get_info(
+            h,
+            ZX_INFO_HANDLE_BASIC,
+            &mut buf[..32],
+            &mut actual,
+            &mut avail,
+        ),
         name,
         b"get_info",
     );
@@ -206,7 +197,7 @@ fn basic_info() {
         fail(name, b"wrong obj_type (expected 22=Timer)");
     }
 
-    unsafe { zx_handle_close(h) };
+    zx_handle_close(h);
     pass(name);
 }
 

@@ -45,7 +45,7 @@ fn assert_status(got: ZxStatus, expected: ZxStatus, name: &[u8], msg: &[u8]) {
 
 fn port_create() -> HandleValue {
     let mut h: HandleValue = 0;
-    let s = unsafe { zx_port_create(0, &mut h) };
+    let s = zx_port_create(0, &mut h);
     if s != ZX_OK {
         fail(b"port_create", b"failed");
     }
@@ -56,12 +56,7 @@ fn port_create() -> HandleValue {
 fn port_create_invalid_options() {
     let name = b"port_create_invalid_options";
     let mut h: HandleValue = 0;
-    assert_status(
-        unsafe { zx_port_create(0xFF, &mut h) },
-        ZX_ERR_INVALID_ARGS,
-        name,
-        b"",
-    );
+    assert_status(zx_port_create(0xFF, &mut h), ZX_ERR_INVALID_ARGS, name, b"");
     pass(name);
 }
 
@@ -72,21 +67,21 @@ fn port_queue_wrong_type() {
     let mut ch0: HandleValue = 0;
     let mut ch1: HandleValue = 0;
     assert_ok(
-        unsafe { zx_channel_create(0, &mut ch0, &mut ch1) },
+        zx_channel_create(0, &mut ch0, &mut ch1),
         name,
         b"channel create",
     );
 
-    let packet = [0u8; PORT_PACKET_SIZE];
+    let packet_as_struct = zx::sys::PortPacket::default();
     assert_status(
-        unsafe { zx_port_queue(ch0, packet.as_ptr()) },
+        zx_port_queue(ch0, &packet_as_struct),
         ZX_ERR_WRONG_TYPE,
         name,
         b"",
     );
 
-    unsafe { zx_handle_close(ch0) };
-    unsafe { zx_handle_close(ch1) };
+    zx_handle_close(ch0);
+    zx_handle_close(ch1);
     pass(name);
 }
 
@@ -102,20 +97,20 @@ fn port_queue_access_denied() {
     // (BASIC & !WAIT) | IO — include DUPLICATE but not WAIT.
     let mut read_only: HandleValue = 0;
     assert_ok(
-        unsafe { zx_handle_replace(port_h, ZX_RIGHT_READ | ZX_RIGHT_INSPECT, &mut read_only) },
+        zx_handle_replace(port_h, ZX_RIGHT_READ | ZX_RIGHT_INSPECT, &mut read_only),
         name,
         b"replace read-only",
     );
 
-    let packet = [0u8; PORT_PACKET_SIZE];
+    let packet_as_struct = zx::sys::PortPacket::default();
     assert_status(
-        unsafe { zx_port_queue(read_only, packet.as_ptr()) },
+        zx_port_queue(read_only, &packet_as_struct),
         ZX_ERR_ACCESS_DENIED,
         name,
         b"",
     );
 
-    unsafe { zx_handle_close(read_only) };
+    zx_handle_close(read_only);
     pass(name);
 }
 
@@ -123,11 +118,11 @@ fn port_queue_access_denied() {
 fn port_cancel_bad_source() {
     let name = b"port_cancel_bad_source";
     let port_h = port_create();
-    let s = unsafe { zx_port_cancel(port_h, 0xDEAD_BEEF, 0) };
+    let s = zx_port_cancel(port_h, 0xDEAD_BEEF, 0);
     if s == ZX_OK {
         fail(name, b"should fail with bad source handle");
     }
-    unsafe { zx_handle_close(port_h) };
+    zx_handle_close(port_h);
     pass(name);
 }
 
@@ -138,20 +133,15 @@ fn port_cancel_key_wrong_type() {
     let mut ch0: HandleValue = 0;
     let mut ch1: HandleValue = 0;
     assert_ok(
-        unsafe { zx_channel_create(0, &mut ch0, &mut ch1) },
+        zx_channel_create(0, &mut ch0, &mut ch1),
         name,
         b"channel create",
     );
 
-    assert_status(
-        unsafe { zx_port_cancel_key(ch0, 0, 0) },
-        ZX_ERR_WRONG_TYPE,
-        name,
-        b"",
-    );
+    assert_status(zx_port_cancel_key(ch0, 0, 0), ZX_ERR_WRONG_TYPE, name, b"");
 
-    unsafe { zx_handle_close(ch0) };
-    unsafe { zx_handle_close(ch1) };
+    zx_handle_close(ch0);
+    zx_handle_close(ch1);
     pass(name);
 }
 
@@ -159,11 +149,11 @@ fn port_cancel_key_wrong_type() {
 fn port_queue_null_ptr() {
     let name = b"port_queue_null_ptr";
     let port_h = port_create();
-    let s = unsafe { zx_port_queue(port_h, core::ptr::null()) };
+    let s = unsafe { raw::zx_port_queue(port_h, core::ptr::null()) };
     if s == ZX_OK {
         fail(name, b"null packet should fail");
     }
-    unsafe { zx_handle_close(port_h) };
+    zx_handle_close(port_h);
     pass(name);
 }
 
@@ -172,21 +162,17 @@ fn port_async_wait_invalid_option() {
     let name = b"port_async_wait_invalid_option";
     let port_h = port_create();
     let mut event_h: HandleValue = 0;
-    assert_ok(
-        unsafe { zx_event_create(0, &mut event_h) },
-        name,
-        b"event create",
-    );
+    assert_ok(zx_event_create(0, &mut event_h), name, b"event create");
 
     assert_status(
-        unsafe { zx_object_wait_async(event_h, port_h, 0, ZX_EVENT_SIGNALED, 0xFF) },
+        zx_object_wait_async(event_h, port_h, 0, ZX_EVENT_SIGNALED, 0xFF),
         ZX_ERR_INVALID_ARGS,
         name,
         b"",
     );
 
-    unsafe { zx_handle_close(event_h) };
-    unsafe { zx_handle_close(port_h) };
+    zx_handle_close(event_h);
+    zx_handle_close(port_h);
     pass(name);
 }
 
@@ -197,28 +183,24 @@ fn port_cancel_wrong_type() {
     let mut ch0: HandleValue = 0;
     let mut ch1: HandleValue = 0;
     assert_ok(
-        unsafe { zx_channel_create(0, &mut ch0, &mut ch1) },
+        zx_channel_create(0, &mut ch0, &mut ch1),
         name,
         b"channel create",
     );
 
     let mut event_h: HandleValue = 0;
-    assert_ok(
-        unsafe { zx_event_create(0, &mut event_h) },
-        name,
-        b"event create",
-    );
+    assert_ok(zx_event_create(0, &mut event_h), name, b"event create");
 
     assert_status(
-        unsafe { zx_port_cancel(ch0, event_h, 0) },
+        zx_port_cancel(ch0, event_h, 0),
         ZX_ERR_WRONG_TYPE,
         name,
         b"",
     );
 
-    unsafe { zx_handle_close(ch0) };
-    unsafe { zx_handle_close(ch1) };
-    unsafe { zx_handle_close(event_h) };
+    zx_handle_close(ch0);
+    zx_handle_close(ch1);
+    zx_handle_close(event_h);
     pass(name);
 }
 
@@ -231,27 +213,23 @@ fn port_cancel_access_denied() {
     // requires it (the C++ test drops ZX_RIGHT_WRITE from the port).
     let mut read_only: HandleValue = 0;
     assert_ok(
-        unsafe { zx_handle_replace(port_h, ZX_RIGHT_READ | ZX_RIGHT_INSPECT, &mut read_only) },
+        zx_handle_replace(port_h, ZX_RIGHT_READ | ZX_RIGHT_INSPECT, &mut read_only),
         name,
         b"replace read-only",
     );
 
     let mut event_h: HandleValue = 0;
-    assert_ok(
-        unsafe { zx_event_create(0, &mut event_h) },
-        name,
-        b"event create",
-    );
+    assert_ok(zx_event_create(0, &mut event_h), name, b"event create");
 
     assert_status(
-        unsafe { zx_port_cancel(read_only, event_h, 0) },
+        zx_port_cancel(read_only, event_h, 0),
         ZX_ERR_ACCESS_DENIED,
         name,
         b"",
     );
 
-    unsafe { zx_handle_close(read_only) };
-    unsafe { zx_handle_close(event_h) };
+    zx_handle_close(read_only);
+    zx_handle_close(event_h);
     pass(name);
 }
 
@@ -265,27 +243,23 @@ fn port_wait_async_port_access_denied() {
     // drops ZX_RIGHT_WRITE from the port).
     let mut read_only: HandleValue = 0;
     assert_ok(
-        unsafe { zx_handle_replace(port_h, ZX_RIGHT_READ | ZX_RIGHT_INSPECT, &mut read_only) },
+        zx_handle_replace(port_h, ZX_RIGHT_READ | ZX_RIGHT_INSPECT, &mut read_only),
         name,
         b"replace read-only port",
     );
 
     let mut event_h: HandleValue = 0;
-    assert_ok(
-        unsafe { zx_event_create(0, &mut event_h) },
-        name,
-        b"event create",
-    );
+    assert_ok(zx_event_create(0, &mut event_h), name, b"event create");
 
     assert_status(
-        unsafe { zx_object_wait_async(event_h, read_only, 0, ZX_EVENT_SIGNALED, 0) },
+        zx_object_wait_async(event_h, read_only, 0, ZX_EVENT_SIGNALED, 0),
         ZX_ERR_ACCESS_DENIED,
         name,
         b"",
     );
 
-    unsafe { zx_handle_close(read_only) };
-    unsafe { zx_handle_close(event_h) };
+    zx_handle_close(read_only);
+    zx_handle_close(event_h);
     pass(name);
 }
 
@@ -295,28 +269,24 @@ fn port_wait_async_port_wrong_type() {
     let mut ch0: HandleValue = 0;
     let mut ch1: HandleValue = 0;
     assert_ok(
-        unsafe { zx_channel_create(0, &mut ch0, &mut ch1) },
+        zx_channel_create(0, &mut ch0, &mut ch1),
         name,
         b"channel create",
     );
 
     let mut event_h: HandleValue = 0;
-    assert_ok(
-        unsafe { zx_event_create(0, &mut event_h) },
-        name,
-        b"event create",
-    );
+    assert_ok(zx_event_create(0, &mut event_h), name, b"event create");
 
     assert_status(
-        unsafe { zx_object_wait_async(event_h, ch0, 0, ZX_EVENT_SIGNALED, 0) },
+        zx_object_wait_async(event_h, ch0, 0, ZX_EVENT_SIGNALED, 0),
         ZX_ERR_WRONG_TYPE,
         name,
         b"",
     );
 
-    unsafe { zx_handle_close(ch0) };
-    unsafe { zx_handle_close(ch1) };
-    unsafe { zx_handle_close(event_h) };
+    zx_handle_close(ch0);
+    zx_handle_close(ch1);
+    zx_handle_close(event_h);
     pass(name);
 }
 
@@ -326,30 +296,26 @@ fn port_wait_async_target_access_denied() {
     let port_h = port_create();
 
     let mut event_h: HandleValue = 0;
-    assert_ok(
-        unsafe { zx_event_create(0, &mut event_h) },
-        name,
-        b"event create",
-    );
+    assert_ok(zx_event_create(0, &mut event_h), name, b"event create");
 
     // Dup event with SIGNAL only (no WAIT)
     let mut no_wait: HandleValue = 0;
     assert_ok(
-        unsafe { zx_handle_duplicate(event_h, ZX_RIGHT_SIGNAL | ZX_RIGHT_INSPECT, &mut no_wait) },
+        zx_handle_duplicate(event_h, ZX_RIGHT_SIGNAL | ZX_RIGHT_INSPECT, &mut no_wait),
         name,
         b"dup no-wait event",
     );
 
     assert_status(
-        unsafe { zx_object_wait_async(no_wait, port_h, 0, ZX_EVENT_SIGNALED, 0) },
+        zx_object_wait_async(no_wait, port_h, 0, ZX_EVENT_SIGNALED, 0),
         ZX_ERR_ACCESS_DENIED,
         name,
         b"",
     );
 
-    unsafe { zx_handle_close(no_wait) };
-    unsafe { zx_handle_close(event_h) };
-    unsafe { zx_handle_close(port_h) };
+    zx_handle_close(no_wait);
+    zx_handle_close(event_h);
+    zx_handle_close(port_h);
     pass(name);
 }
 

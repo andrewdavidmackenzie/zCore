@@ -14,8 +14,11 @@ impl Socket {
     pub fn create(options: u32) -> Result<(Socket, Socket), Status> {
         let mut h0: RawHandle = 0;
         let mut h1: RawHandle = 0;
-        Status::ok(unsafe { syscall::zx_socket_create(options, &mut h0, &mut h1) })?;
-        unsafe { Ok((Socket(Handle::from_raw(h0)), Socket(Handle::from_raw(h1)))) }
+        Status::ok(syscall::zx_socket_create(options, &mut h0, &mut h1))?;
+        Ok((
+            Socket(Handle::from_syscall(h0)),
+            Socket(Handle::from_syscall(h1)),
+        ))
     }
 
     /// Write data to the socket.
@@ -23,9 +26,12 @@ impl Socket {
     /// Returns the number of bytes actually written.
     pub fn write(&self, data: &[u8]) -> Result<usize, Status> {
         let mut actual: usize = 0;
-        Status::ok(unsafe {
-            syscall::zx_socket_write(self.raw_handle(), 0, data.as_ptr(), data.len(), &mut actual)
-        })?;
+        Status::ok(syscall::zx_socket_write(
+            self.raw_handle(),
+            0,
+            data,
+            &mut actual,
+        ))?;
         Ok(actual)
     }
 
@@ -34,15 +40,12 @@ impl Socket {
     /// Returns the number of bytes actually read.
     pub fn read(&self, buf: &mut [u8]) -> Result<usize, Status> {
         let mut actual: usize = 0;
-        Status::ok(unsafe {
-            syscall::zx_socket_read(
-                self.raw_handle(),
-                0,
-                buf.as_mut_ptr(),
-                buf.len(),
-                &mut actual,
-            )
-        })?;
+        Status::ok(syscall::zx_socket_read(
+            self.raw_handle(),
+            0,
+            buf,
+            Some(&mut actual),
+        ))?;
         Ok(actual)
     }
 }

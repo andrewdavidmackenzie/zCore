@@ -51,14 +51,14 @@ fn create_valid_priority(resource: HandleValue) {
     let info = make_priority_info(16); // DEFAULT priority
     let mut h: HandleValue = 0;
     assert_ok(
-        unsafe { zx_profile_create(resource, 0, info.as_ptr(), &mut h) },
+        zx_profile_create(resource, 0, &info, &mut h),
         name,
         b"create",
     );
     if h == 0 {
         fail(name, b"handle is 0");
     }
-    unsafe { zx_handle_close(h) };
+    zx_handle_close(h);
     pass(name);
 }
 
@@ -68,17 +68,17 @@ fn create_invalid_priority(resource: HandleValue) {
     // Priority -1 is invalid
     let info = make_priority_info(-1);
     let mut h: HandleValue = 0;
-    let s = unsafe { zx_profile_create(resource, 0, info.as_ptr(), &mut h) };
+    let s = zx_profile_create(resource, 0, &info, &mut h);
     if s == ZX_OK {
-        unsafe { zx_handle_close(h) };
+        zx_handle_close(h);
         fail(name, b"priority -1 should fail");
     }
 
     // Priority 32 is out of range (0-31)
     let info = make_priority_info(32);
-    let s = unsafe { zx_profile_create(resource, 0, info.as_ptr(), &mut h) };
+    let s = zx_profile_create(resource, 0, &info, &mut h);
     if s == ZX_OK {
-        unsafe { zx_handle_close(h) };
+        zx_handle_close(h);
         fail(name, b"priority 32 should fail");
     }
 
@@ -91,7 +91,7 @@ fn apply_priority_profile(resource: HandleValue, proc_h: HandleValue) {
     let info = make_priority_info(16);
     let mut profile: HandleValue = 0;
     assert_ok(
-        unsafe { zx_profile_create(resource, 0, info.as_ptr(), &mut profile) },
+        zx_profile_create(resource, 0, &info, &mut profile),
         name,
         b"create profile",
     );
@@ -99,19 +99,19 @@ fn apply_priority_profile(resource: HandleValue, proc_h: HandleValue) {
     let mut thread: HandleValue = 0;
     let tname = b"profile-t\0";
     assert_ok(
-        unsafe { zx_thread_create(proc_h, tname.as_ptr(), tname.len() - 1, 0, &mut thread) },
+        zx_thread_create(proc_h, &tname[..tname.len() - 1], 0, &mut thread),
         name,
         b"create thread",
     );
 
     assert_ok(
-        unsafe { zx_object_set_profile(thread, profile, 0) },
+        zx_object_set_profile(thread, profile, 0),
         name,
         b"set profile",
     );
 
-    unsafe { zx_handle_close(thread) };
-    unsafe { zx_handle_close(profile) };
+    zx_handle_close(thread);
+    zx_handle_close(profile);
     pass(name);
 }
 
@@ -120,7 +120,7 @@ fn create_bad_handle() {
     let name = b"create_bad_handle";
     let info = make_priority_info(16);
     let mut h: HandleValue = 0;
-    let s = unsafe { zx_profile_create(0xDEAD, 0, info.as_ptr(), &mut h) };
+    let s = zx_profile_create(0xDEAD, 0, &info, &mut h);
     if s != ZX_ERR_BAD_HANDLE {
         fail(name, b"expected BAD_HANDLE");
     }
@@ -131,21 +131,17 @@ fn create_bad_handle() {
 fn create_wrong_type() {
     let name = b"create_wrong_type";
     let mut event: HandleValue = 0;
-    assert_ok(
-        unsafe { zx_event_create(0, &mut event) },
-        name,
-        b"event create",
-    );
+    assert_ok(zx_event_create(0, &mut event), name, b"event create");
 
     let info = make_priority_info(16);
     let mut h: HandleValue = 0;
-    let s = unsafe { zx_profile_create(event, 0, info.as_ptr(), &mut h) };
+    let s = zx_profile_create(event, 0, &info, &mut h);
     if s == ZX_OK {
-        unsafe { zx_handle_close(h) };
+        zx_handle_close(h);
         fail(name, b"event should not work as resource");
     }
 
-    unsafe { zx_handle_close(event) };
+    zx_handle_close(event);
     pass(name);
 }
 
@@ -159,14 +155,14 @@ fn create_priority_and_cpu_mask(resource: HandleValue) {
 
     let mut h: HandleValue = 0;
     assert_ok(
-        unsafe { zx_profile_create(resource, 0, info.as_ptr(), &mut h) },
+        zx_profile_create(resource, 0, &info, &mut h),
         name,
         b"create",
     );
     if h == 0 {
         fail(name, b"handle is 0");
     }
-    unsafe { zx_handle_close(h) };
+    zx_handle_close(h);
     pass(name);
 }
 
@@ -176,26 +172,22 @@ fn apply_wrong_type(resource: HandleValue) {
     let info = make_priority_info(16);
     let mut profile: HandleValue = 0;
     assert_ok(
-        unsafe { zx_profile_create(resource, 0, info.as_ptr(), &mut profile) },
+        zx_profile_create(resource, 0, &info, &mut profile),
         name,
         b"create profile",
     );
 
     // Apply to an event (not a thread) — should fail
     let mut event: HandleValue = 0;
-    assert_ok(
-        unsafe { zx_event_create(0, &mut event) },
-        name,
-        b"event create",
-    );
+    assert_ok(zx_event_create(0, &mut event), name, b"event create");
 
-    let s = unsafe { zx_object_set_profile(event, profile, 0) };
+    let s = zx_object_set_profile(event, profile, 0);
     if s == ZX_OK {
         fail(name, b"apply to event should fail");
     }
 
-    unsafe { zx_handle_close(event) };
-    unsafe { zx_handle_close(profile) };
+    zx_handle_close(event);
+    zx_handle_close(profile);
     pass(name);
 }
 

@@ -50,9 +50,9 @@ fn invalid_priorities(resource: HandleValue) {
     for &prio in &[0i32, 8, 31] {
         let info = make_profile_info(FLAG_MEMORY_PRIORITY, prio);
         let mut h: HandleValue = 0;
-        let s = unsafe { zx_profile_create(resource, 0, info.as_ptr(), &mut h) };
+        let s = zx_profile_create(resource, 0, &info, &mut h);
         if s == ZX_OK {
-            unsafe { zx_handle_close(h) };
+            zx_handle_close(h);
             fail(name, b"bad priority should fail");
         }
     }
@@ -61,11 +61,11 @@ fn invalid_priorities(resource: HandleValue) {
     for &prio in &[16i32, 24] {
         let info = make_profile_info(FLAG_MEMORY_PRIORITY, prio);
         let mut h: HandleValue = 0;
-        let s = unsafe { zx_profile_create(resource, 0, info.as_ptr(), &mut h) };
+        let s = zx_profile_create(resource, 0, &info, &mut h);
         if s != ZX_OK {
             fail(name, b"valid priority should succeed");
         }
-        unsafe { zx_handle_close(h) };
+        zx_handle_close(h);
     }
 
     pass(name);
@@ -78,9 +78,9 @@ fn memory_or_thread(resource: HandleValue) {
     for &flag in &[FLAG_PRIORITY, FLAG_CPU_MASK, FLAG_DEADLINE] {
         let info = make_profile_info(FLAG_MEMORY_PRIORITY | flag, 16);
         let mut h: HandleValue = 0;
-        let s = unsafe { zx_profile_create(resource, 0, info.as_ptr(), &mut h) };
+        let s = zx_profile_create(resource, 0, &info, &mut h);
         if s == ZX_OK {
-            unsafe { zx_handle_close(h) };
+            zx_handle_close(h);
             fail(name, b"memory + sched flag should fail");
         }
     }
@@ -95,7 +95,7 @@ fn apply_profile(resource: HandleValue) {
     // Create a memory priority profile
     let info = make_profile_info(FLAG_MEMORY_PRIORITY, 16); // DEFAULT priority
     let mut profile_h: HandleValue = 0;
-    let s = unsafe { zx_profile_create(resource, 0, info.as_ptr(), &mut profile_h) };
+    let s = zx_profile_create(resource, 0, &info, &mut profile_h);
     if s != ZX_OK {
         fail(name, b"profile create");
     }
@@ -106,14 +106,14 @@ fn apply_profile(resource: HandleValue) {
     if let Some(bs) = bootstrap {
         let vmar = bs.find(zircon_abi::processargs::PA_VMAR_ROOT);
         if vmar != 0 {
-            let s = unsafe { zx_object_set_profile(vmar, profile_h, 0) };
+            let s = zx_object_set_profile(vmar, profile_h, 0);
             if s != ZX_OK {
                 fail(name, b"set profile on VMAR");
             }
         }
     }
 
-    unsafe { zx_handle_close(profile_h) };
+    zx_handle_close(profile_h);
     pass(name);
 }
 

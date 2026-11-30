@@ -43,12 +43,7 @@ fn assert_status(got: ZxStatus, expected: ZxStatus, name: &[u8], msg: &[u8]) {
 /// C++: TEST(SyscallGenerationTest, HandleCopyoutFailure)
 fn handle_copyout_failure() {
     let name = b"handle_copyout_failure";
-    assert_status(
-        unsafe { zx_handle_close(0xDEAD_BEEF) },
-        ZX_ERR_BAD_HANDLE,
-        name,
-        b"",
-    );
+    assert_status(zx_handle_close(0xDEAD_BEEF), ZX_ERR_BAD_HANDLE, name, b"");
     pass(name);
 }
 
@@ -58,7 +53,7 @@ fn handle_create_failure() {
     let mut h0: HandleValue = 0;
     let mut h1: HandleValue = 0;
     assert_status(
-        unsafe { zx_channel_create(0xFFFF, &mut h0, &mut h1) },
+        zx_channel_create(0xFFFF, &mut h0, &mut h1),
         ZX_ERR_INVALID_ARGS,
         name,
         b"",
@@ -71,12 +66,12 @@ fn handle_create_success() {
     let name = b"handle_create_success";
     let mut h0: HandleValue = 0;
     let mut h1: HandleValue = 0;
-    assert_ok(unsafe { zx_channel_create(0, &mut h0, &mut h1) }, name, b"");
+    assert_ok(zx_channel_create(0, &mut h0, &mut h1), name, b"");
     if h0 == 0 || h1 == 0 || h0 == h1 {
         fail(name, b"bad handles");
     }
-    unsafe { zx_handle_close(h0) };
-    unsafe { zx_handle_close(h1) };
+    zx_handle_close(h0);
+    zx_handle_close(h1);
     pass(name);
 }
 
@@ -84,19 +79,19 @@ fn handle_create_success() {
 fn rust_handle_syscall() {
     let name = b"rust_handle_syscall";
     let mut h: HandleValue = 0;
-    assert_ok(unsafe { zx_event_create(0, &mut h) }, name, b"event create");
+    assert_ok(zx_event_create(0, &mut h), name, b"event create");
 
     let mut dup_h: HandleValue = 0;
     assert_ok(
-        unsafe { zx_handle_duplicate(h, ZX_RIGHT_SAME_RIGHTS, &mut dup_h) },
+        zx_handle_duplicate(h, ZX_RIGHT_SAME_RIGHTS, &mut dup_h),
         name,
         b"duplicate",
     );
     if dup_h == 0 || dup_h == h {
         fail(name, b"bad dup handle");
     }
-    unsafe { zx_handle_close(h) };
-    unsafe { zx_handle_close(dup_h) };
+    zx_handle_close(h);
+    zx_handle_close(dup_h);
     pass(name);
 }
 
@@ -104,7 +99,7 @@ fn rust_handle_syscall() {
 fn rust_pointer_syscalls() {
     let name = b"rust_pointer_syscalls";
     assert_status(
-        unsafe { zx_channel_create(0, core::ptr::null_mut(), core::ptr::null_mut()) },
+        unsafe { raw::zx_channel_create(0, core::ptr::null_mut(), core::ptr::null_mut()) },
         ZX_ERR_INVALID_ARGS,
         name,
         b"",
@@ -116,14 +111,9 @@ fn rust_pointer_syscalls() {
 fn rust_syscall() {
     let name = b"rust_syscall";
     let mut h: HandleValue = 0;
-    assert_ok(unsafe { zx_event_create(0, &mut h) }, name, b"event create");
-    assert_ok(unsafe { zx_handle_close(h) }, name, b"close");
-    assert_status(
-        unsafe { zx_handle_close(h) },
-        ZX_ERR_BAD_HANDLE,
-        name,
-        b"double close",
-    );
+    assert_ok(zx_event_create(0, &mut h), name, b"event create");
+    assert_ok(zx_handle_close(h), name, b"close");
+    assert_status(zx_handle_close(h), ZX_ERR_BAD_HANDLE, name, b"double close");
     pass(name);
 }
 
@@ -132,26 +122,26 @@ fn rust_wrapper() {
     let name = b"rust_wrapper";
     // Create event, duplicate with no rights, then try to dup again
     let mut h: HandleValue = 0;
-    assert_ok(unsafe { zx_event_create(0, &mut h) }, name, b"event create");
+    assert_ok(zx_event_create(0, &mut h), name, b"event create");
 
     // Duplicate with no rights — in user mode we can't create a handle
     // with Rights::empty() directly, but we can try dup with 0 rights.
     let mut dup_h: HandleValue = 0;
-    let s = unsafe { zx_handle_duplicate(h, 0, &mut dup_h) };
+    let s = zx_handle_duplicate(h, 0, &mut dup_h);
     // Dup with 0 rights may fail or succeed depending on kernel policy.
     // If it succeeds, try to dup the no-rights handle — should fail.
     if s == ZX_OK {
         let mut dup2: HandleValue = 0;
         assert_status(
-            unsafe { zx_handle_duplicate(dup_h, ZX_RIGHT_SAME_RIGHTS, &mut dup2) },
+            zx_handle_duplicate(dup_h, ZX_RIGHT_SAME_RIGHTS, &mut dup2),
             ZX_ERR_ACCESS_DENIED,
             name,
             b"dup from no-rights",
         );
-        unsafe { zx_handle_close(dup_h) };
+        zx_handle_close(dup_h);
     }
 
-    unsafe { zx_handle_close(h) };
+    zx_handle_close(h);
     pass(name);
 }
 
@@ -159,11 +149,11 @@ fn rust_wrapper() {
 fn syscall_test() {
     let name = b"syscall";
     let mut h: HandleValue = 0;
-    assert_ok(unsafe { zx_event_create(0, &mut h) }, name, b"event create");
+    assert_ok(zx_event_create(0, &mut h), name, b"event create");
     if h == 0 {
         fail(name, b"handle is 0");
     }
-    unsafe { zx_handle_close(h) };
+    zx_handle_close(h);
     pass(name);
 }
 
@@ -171,14 +161,14 @@ fn syscall_test() {
 fn widening_signed_narrow() {
     let name = b"widening_signed_narrow";
     let mut h: HandleValue = 0;
-    assert_ok(unsafe { zx_event_create(0, &mut h) }, name, b"event create");
+    assert_ok(zx_event_create(0, &mut h), name, b"event create");
     // Signal with USER_SIGNAL_7 (bit 31 — high bit set)
     assert_ok(
-        unsafe { zx_object_signal(h, 0, ZX_USER_SIGNAL_7) },
+        zx_object_signal(h, 0, ZX_USER_SIGNAL_7),
         name,
         b"signal high bit",
     );
-    unsafe { zx_handle_close(h) };
+    zx_handle_close(h);
     pass(name);
 }
 
@@ -186,15 +176,11 @@ fn widening_signed_narrow() {
 fn widening_unsigned_narrow() {
     let name = b"widening_unsigned_narrow";
     let mut h: HandleValue = 0;
-    assert_ok(
-        unsafe { zx_event_create(0u32, &mut h) },
-        name,
-        b"event create",
-    );
+    assert_ok(zx_event_create(0u32, &mut h), name, b"event create");
     if h == 0 {
         fail(name, b"handle is 0");
     }
-    unsafe { zx_handle_close(h) };
+    zx_handle_close(h);
     pass(name);
 }
 
@@ -203,7 +189,7 @@ fn wrapper() {
     let name = b"wrapper";
     let mut h: HandleValue = 0;
     assert_status(
-        unsafe { zx_event_create(0xFFFF, &mut h) },
+        zx_event_create(0xFFFF, &mut h),
         ZX_ERR_INVALID_ARGS,
         name,
         b"",

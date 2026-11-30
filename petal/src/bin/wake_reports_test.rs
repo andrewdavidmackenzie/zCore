@@ -29,31 +29,31 @@ fn fail(name: &[u8], msg: &[u8]) {
 fn port_bound_bad_report_requests() {
     let name = b"bad_report_requests";
     let mut port: HandleValue = 0;
-    let s = unsafe { zx_port_create(0, &mut port) };
+    let s = zx_port_create(0, &mut port);
     if s != ZX_OK {
         fail(name, b"port create");
     }
 
     let mut event: HandleValue = 0;
-    let s = unsafe { zx_event_create(0, &mut event) };
+    let s = zx_event_create(0, &mut event);
     if s != ZX_OK {
         fail(name, b"event create");
     }
 
     // Subscribe event to port
-    let s = unsafe { zx_object_wait_async(event, port, 1, 1 << 24, 0) };
+    let s = zx_object_wait_async(event, port, 1, 1 << 24, 0);
     if s != ZX_OK {
         fail(name, b"wait_async");
     }
 
     // Cancel
-    let s = unsafe { zx_port_cancel(port, event, 1) };
+    let s = zx_port_cancel(port, event, 1);
     if s != ZX_OK {
         fail(name, b"cancel");
     }
 
-    unsafe { zx_handle_close(event) };
-    unsafe { zx_handle_close(port) };
+    zx_handle_close(event);
+    zx_handle_close(port);
     pass(name);
 }
 

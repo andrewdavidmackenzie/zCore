@@ -10,7 +10,7 @@
 //! use zx::{Channel, Status};
 //!
 //! let (ch0, ch1) = Channel::create()?;
-//! ch0.write(b"hello", &[])?;
+//! ch0.write(b"hello", &mut [])?;
 //! let mut buf = [0u8; 64];
 //! let (bytes, _handles) = ch1.read(&mut buf, &mut [])?;
 //! # Ok::<(), Status>(())
@@ -24,6 +24,8 @@
 
 #![no_std]
 #![deny(warnings)]
+
+extern crate alloc;
 
 /// Raw syscall bindings re-exported from `zircon-abi`.
 pub mod sys {

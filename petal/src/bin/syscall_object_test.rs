@@ -45,26 +45,19 @@ fn get_info_handle_basic() {
     let name = b"get_info_handle_basic";
     let mut h0: HandleValue = 0;
     let mut h1: HandleValue = 0;
-    assert_ok(
-        unsafe { zx_channel_create(0, &mut h0, &mut h1) },
-        name,
-        b"create",
-    );
+    assert_ok(zx_channel_create(0, &mut h0, &mut h1), name, b"create");
 
     let mut buf = [0u8; 32];
     let mut actual: usize = 0;
     let mut avail: usize = 0;
     assert_ok(
-        unsafe {
-            zx_object_get_info(
-                h0,
-                ZX_INFO_HANDLE_BASIC,
-                buf.as_mut_ptr(),
-                32,
-                &mut actual,
-                &mut avail,
-            )
-        },
+        zx_object_get_info(
+            h0,
+            ZX_INFO_HANDLE_BASIC,
+            &mut buf[..32],
+            &mut actual,
+            &mut avail,
+        ),
         name,
         b"get_info",
     );
@@ -78,8 +71,8 @@ fn get_info_handle_basic() {
         fail(name, b"wrong obj_type (expected 4=Channel)");
     }
 
-    unsafe { zx_handle_close(h0) };
-    unsafe { zx_handle_close(h1) };
+    zx_handle_close(h0);
+    zx_handle_close(h1);
     pass(name);
 }
 
@@ -90,16 +83,13 @@ fn get_info_bad_handle() {
     let mut actual: usize = 0;
     let mut avail: usize = 0;
     assert_status(
-        unsafe {
-            zx_object_get_info(
-                0xDEAD_BEEF,
-                ZX_INFO_HANDLE_BASIC,
-                buf.as_mut_ptr(),
-                32,
-                &mut actual,
-                &mut avail,
-            )
-        },
+        zx_object_get_info(
+            0xDEAD_BEEF,
+            ZX_INFO_HANDLE_BASIC,
+            &mut buf[..32],
+            &mut actual,
+            &mut avail,
+        ),
         ZX_ERR_BAD_HANDLE,
         name,
         b"",
@@ -125,7 +115,7 @@ fn set_get_property_name() {
     // Set name
     let obj_name = b"test-proc\0";
     assert_ok(
-        unsafe { zx_object_set_property(proc_h, ZX_PROP_NAME, obj_name.as_ptr(), obj_name.len()) },
+        zx_object_set_property(proc_h, ZX_PROP_NAME, obj_name),
         name,
         b"set name",
     );
@@ -135,7 +125,7 @@ fn set_get_property_name() {
     // full 32-byte buffer.
     let mut buf = [0xA5u8; 32];
     assert_ok(
-        unsafe { zx_object_get_property(proc_h, ZX_PROP_NAME, buf.as_mut_ptr(), buf.len()) },
+        zx_object_get_property(proc_h, ZX_PROP_NAME, &mut buf),
         name,
         b"get name",
     );
@@ -153,25 +143,13 @@ fn object_signal_self() {
     let name = b"object_signal_self";
     let mut h0: HandleValue = 0;
     let mut h1: HandleValue = 0;
-    assert_ok(
-        unsafe { zx_channel_create(0, &mut h0, &mut h1) },
-        name,
-        b"create",
-    );
+    assert_ok(zx_channel_create(0, &mut h0, &mut h1), name, b"create");
 
-    assert_ok(
-        unsafe { zx_object_signal(h0, 0, 1 << 24) },
-        name,
-        b"set signal",
-    );
-    assert_ok(
-        unsafe { zx_object_signal(h0, 1 << 24, 0) },
-        name,
-        b"clear signal",
-    );
+    assert_ok(zx_object_signal(h0, 0, 1 << 24), name, b"set signal");
+    assert_ok(zx_object_signal(h0, 1 << 24, 0), name, b"clear signal");
 
-    unsafe { zx_handle_close(h0) };
-    unsafe { zx_handle_close(h1) };
+    zx_handle_close(h0);
+    zx_handle_close(h1);
     pass(name);
 }
 
@@ -180,22 +158,13 @@ fn object_signal_invalid_bits() {
     let name = b"object_signal_invalid_bits";
     let mut h0: HandleValue = 0;
     let mut h1: HandleValue = 0;
-    assert_ok(
-        unsafe { zx_channel_create(0, &mut h0, &mut h1) },
-        name,
-        b"create",
-    );
+    assert_ok(zx_channel_create(0, &mut h0, &mut h1), name, b"create");
 
     // READABLE (bit 0) is kernel signal
-    assert_status(
-        unsafe { zx_object_signal(h0, 0, 1) },
-        ZX_ERR_INVALID_ARGS,
-        name,
-        b"",
-    );
+    assert_status(zx_object_signal(h0, 0, 1), ZX_ERR_INVALID_ARGS, name, b"");
 
-    unsafe { zx_handle_close(h0) };
-    unsafe { zx_handle_close(h1) };
+    zx_handle_close(h0);
+    zx_handle_close(h1);
     pass(name);
 }
 
@@ -208,32 +177,16 @@ fn close_many() {
     let mut h3: HandleValue = 0;
     let mut h4: HandleValue = 0;
     let mut h5: HandleValue = 0;
-    assert_ok(
-        unsafe { zx_channel_create(0, &mut h0, &mut h1) },
-        name,
-        b"create 0",
-    );
-    assert_ok(
-        unsafe { zx_channel_create(0, &mut h2, &mut h3) },
-        name,
-        b"create 1",
-    );
-    assert_ok(
-        unsafe { zx_channel_create(0, &mut h4, &mut h5) },
-        name,
-        b"create 2",
-    );
+    assert_ok(zx_channel_create(0, &mut h0, &mut h1), name, b"create 0");
+    assert_ok(zx_channel_create(0, &mut h2, &mut h3), name, b"create 1");
+    assert_ok(zx_channel_create(0, &mut h4, &mut h5), name, b"create 2");
 
     let handles = [h0, h1, h2, h3, h4, h5];
-    assert_ok(
-        unsafe { zx_handle_close_many(handles.as_ptr(), handles.len()) },
-        name,
-        b"close_many",
-    );
+    assert_ok(zx_handle_close_many(&handles), name, b"close_many");
 
     // All should be gone
     for &h in &handles {
-        let s = unsafe { zx_handle_check_valid(h) };
+        let s = zx_handle_check_valid(h);
         if s == ZX_OK {
             fail(name, b"handle still valid");
         }
@@ -247,23 +200,19 @@ fn handle_check_valid_test() {
     let name = b"handle_check_valid";
     let mut h0: HandleValue = 0;
     let mut h1: HandleValue = 0;
-    assert_ok(
-        unsafe { zx_channel_create(0, &mut h0, &mut h1) },
-        name,
-        b"create",
-    );
+    assert_ok(zx_channel_create(0, &mut h0, &mut h1), name, b"create");
 
     // Valid handle
-    assert_ok(unsafe { zx_handle_check_valid(h0) }, name, b"valid");
+    assert_ok(zx_handle_check_valid(h0), name, b"valid");
 
     // Handle 0 is INVALID
-    let s = unsafe { zx_handle_check_valid(0) };
+    let s = zx_handle_check_valid(0);
     if s == ZX_OK {
         fail(name, b"handle 0 should be invalid");
     }
 
-    unsafe { zx_handle_close(h0) };
-    unsafe { zx_handle_close(h1) };
+    zx_handle_close(h0);
+    zx_handle_close(h1);
     pass(name);
 }
 

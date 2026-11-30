@@ -42,7 +42,7 @@ fn close_many_handles() {
         let mut h0: HandleValue = 0;
         let mut h1: HandleValue = 0;
         assert_ok(
-            unsafe { zx_eventpair_create(0, &mut h0, &mut h1) },
+            zx_eventpair_create(0, &mut h0, &mut h1),
             name,
             b"eventpair create",
         );
@@ -51,15 +51,11 @@ fn close_many_handles() {
     }
 
     // Close all at once
-    assert_ok(
-        unsafe { zx_handle_close_many(handles.as_ptr(), handles.len()) },
-        name,
-        b"close_many",
-    );
+    assert_ok(zx_handle_close_many(&handles), name, b"close_many");
 
     // All should be gone
     for &h in &handles {
-        let s = unsafe { zx_handle_check_valid(h) };
+        let s = zx_handle_check_valid(h);
         // Should return NOT_FOUND or BAD_HANDLE
         if s == ZX_OK {
             fail(name, b"handle still valid after close_many");
@@ -74,11 +70,11 @@ fn replace_success_orig_invalid() {
     let name = b"replace_success_orig_invalid";
 
     let mut h: HandleValue = 0;
-    assert_ok(unsafe { zx_event_create(0, &mut h) }, name, b"event create");
+    assert_ok(zx_event_create(0, &mut h), name, b"event create");
 
     let mut h2: HandleValue = 0;
     assert_ok(
-        unsafe { zx_handle_replace(h, ZX_RIGHT_SAME_RIGHTS, &mut h2) },
+        zx_handle_replace(h, ZX_RIGHT_SAME_RIGHTS, &mut h2),
         name,
         b"replace",
     );
@@ -87,19 +83,15 @@ fn replace_success_orig_invalid() {
     }
 
     // Original should be invalid
-    let s = unsafe { zx_handle_check_valid(h) };
+    let s = zx_handle_check_valid(h);
     if s == ZX_OK {
         fail(name, b"original should be invalid after replace");
     }
 
     // New handle should be valid
-    assert_ok(
-        unsafe { zx_handle_check_valid(h2) },
-        name,
-        b"new handle invalid",
-    );
+    assert_ok(zx_handle_check_valid(h2), name, b"new handle invalid");
 
-    unsafe { zx_handle_close(h2) };
+    zx_handle_close(h2);
     pass(name);
 }
 
@@ -110,38 +102,32 @@ fn replace_failure_both_invalid() {
     // Create event, duplicate with a reduced subset of its rights
     // (WAIT | INSPECT are in ZX_DEFAULT_EVENT_RIGHTS).
     let mut h: HandleValue = 0;
-    assert_ok(unsafe { zx_event_create(0, &mut h) }, name, b"event create");
+    assert_ok(zx_event_create(0, &mut h), name, b"event create");
 
     let mut reduced: HandleValue = 0;
     assert_ok(
-        unsafe { zx_handle_duplicate(h, ZX_RIGHT_WAIT | ZX_RIGHT_INSPECT, &mut reduced) },
+        zx_handle_duplicate(h, ZX_RIGHT_WAIT | ZX_RIGHT_INSPECT, &mut reduced),
         name,
         b"duplicate with reduced rights",
     );
-    unsafe { zx_handle_close(h) };
+    zx_handle_close(h);
 
     // Try to replace with rights that include SIGNAL (escalation) —
     // should fail: replace may only reduce rights.
     let mut h2: HandleValue = 0;
-    let s = unsafe {
-        zx_handle_replace(
-            reduced,
-            ZX_RIGHT_WAIT | ZX_RIGHT_INSPECT | ZX_RIGHT_SIGNAL,
-            &mut h2,
-        )
-    };
+    let s = zx_handle_replace(
+        reduced,
+        ZX_RIGHT_WAIT | ZX_RIGHT_INSPECT | ZX_RIGHT_SIGNAL,
+        &mut h2,
+    );
     if s == ZX_OK {
         fail(name, b"escalation should fail");
     }
 
     // In zCore, replace does NOT consume the source on failure
-    assert_ok(
-        unsafe { zx_handle_check_valid(reduced) },
-        name,
-        b"source still valid",
-    );
+    assert_ok(zx_handle_check_valid(reduced), name, b"source still valid");
 
-    unsafe { zx_handle_close(reduced) };
+    zx_handle_close(reduced);
     pass(name);
 }
 

@@ -10,6 +10,7 @@ extern crate alloc;
 extern crate petal;
 
 use alloc::vec;
+use zerocopy::IntoBytes;
 use zx::sys::*;
 
 const ZX_INFO_HANDLE_BASIC: u32 = 2;
@@ -47,7 +48,7 @@ fn assert_status(got: ZxStatus, expected: ZxStatus, name: &[u8], msg: &[u8]) {
 fn socket_create(options: u32) -> (HandleValue, HandleValue) {
     let mut h0: HandleValue = 0;
     let mut h1: HandleValue = 0;
-    let s = unsafe { zx_socket_create(options, &mut h0, &mut h1) };
+    let s = zx_socket_create(options, &mut h0, &mut h1);
     if s != ZX_OK {
         fail(b"socket_create", b"failed");
     }
@@ -61,13 +62,13 @@ fn empty_socket_should_wait() {
     let mut buf = [0u8; 16];
     let mut actual: usize = 0;
     assert_status(
-        unsafe { zx_socket_read(h1, 0, buf.as_mut_ptr(), buf.len(), &mut actual) },
+        zx_socket_read(h1, 0, &mut buf, Some(&mut actual)),
         ZX_ERR_SHOULD_WAIT,
         name,
         b"",
     );
-    unsafe { zx_handle_close(h0) };
-    unsafe { zx_handle_close(h1) };
+    zx_handle_close(h0);
+    zx_handle_close(h1);
     pass(name);
 }
 
@@ -78,18 +79,14 @@ fn write_read_data_verify() {
 
     let data = b"hello socket";
     let mut actual: usize = 0;
-    assert_ok(
-        unsafe { zx_socket_write(h0, 0, data.as_ptr(), data.len(), &mut actual) },
-        name,
-        b"write",
-    );
+    assert_ok(zx_socket_write(h0, 0, data, &mut actual), name, b"write");
     if actual != data.len() {
         fail(name, b"write actual wrong");
     }
 
     let mut buf = [0u8; 32];
     assert_ok(
-        unsafe { zx_socket_read(h1, 0, buf.as_mut_ptr(), buf.len(), &mut actual) },
+        zx_socket_read(h1, 0, &mut buf, Some(&mut actual)),
         name,
         b"read",
     );
@@ -100,8 +97,8 @@ fn write_read_data_verify() {
         fail(name, b"data mismatch");
     }
 
-    unsafe { zx_handle_close(h0) };
-    unsafe { zx_handle_close(h1) };
+    zx_handle_close(h0);
+    zx_handle_close(h1);
     pass(name);
 }
 
@@ -109,18 +106,18 @@ fn write_read_data_verify() {
 fn peer_closed_error() {
     let name = b"peer_closed_error";
     let (h0, h1) = socket_create(0);
-    unsafe { zx_handle_close(h1) };
+    zx_handle_close(h1);
 
     let data = b"test";
     let mut actual: usize = 0;
     assert_status(
-        unsafe { zx_socket_write(h0, 0, data.as_ptr(), data.len(), &mut actual) },
+        zx_socket_write(h0, 0, data, &mut actual),
         ZX_ERR_PEER_CLOSED,
         name,
         b"",
     );
 
-    unsafe { zx_handle_close(h0) };
+    zx_handle_close(h0);
     pass(name);
 }
 
@@ -131,16 +128,12 @@ fn peeking_leaves_data() {
 
     let data = b"peek";
     let mut actual: usize = 0;
-    assert_ok(
-        unsafe { zx_socket_write(h0, 0, data.as_ptr(), data.len(), &mut actual) },
-        name,
-        b"write",
-    );
+    assert_ok(zx_socket_write(h0, 0, data, &mut actual), name, b"write");
 
     // Peek (option 8 = ZX_SOCKET_PEEK)
     let mut buf = [0u8; 16];
     assert_ok(
-        unsafe { zx_socket_read(h1, 8, buf.as_mut_ptr(), buf.len(), &mut actual) },
+        zx_socket_read(h1, 8, &mut buf, Some(&mut actual)),
         name,
         b"peek",
     );
@@ -153,7 +146,7 @@ fn peeking_leaves_data() {
 
     // Data should still be there
     assert_ok(
-        unsafe { zx_socket_read(h1, 0, buf.as_mut_ptr(), buf.len(), &mut actual) },
+        zx_socket_read(h1, 0, &mut buf, Some(&mut actual)),
         name,
         b"read after peek",
     );
@@ -161,8 +154,8 @@ fn peeking_leaves_data() {
         fail(name, b"read actual wrong after peek");
     }
 
-    unsafe { zx_handle_close(h0) };
-    unsafe { zx_handle_close(h1) };
+    zx_handle_close(h0);
+    zx_handle_close(h1);
     pass(name);
 }
 
@@ -172,7 +165,7 @@ fn create_invalid_args() {
     let mut h0: HandleValue = 0;
     let mut h1: HandleValue = 0;
     // Invalid options (not 0 or 1)
-    let s = unsafe { zx_socket_create(0xFF, &mut h0, &mut h1) };
+    let s = zx_socket_create(0xFF, &mut h0, &mut h1);
     if s == ZX_OK {
         fail(name, b"invalid options should fail");
     }
@@ -186,13 +179,13 @@ fn zero_size() {
 
     let mut actual: usize = 0;
     assert_ok(
-        unsafe { zx_socket_write(h0, 0, core::ptr::null(), 0, &mut actual) },
+        zx_socket_write(h0, 0, &[], &mut actual),
         name,
         b"zero write",
     );
 
-    unsafe { zx_handle_close(h0) };
-    unsafe { zx_handle_close(h1) };
+    zx_handle_close(h0);
+    zx_handle_close(h1);
     pass(name);
 }
 
@@ -205,16 +198,13 @@ fn default_rights_and_type() {
     let mut actual: usize = 0;
     let mut avail: usize = 0;
     assert_ok(
-        unsafe {
-            zx_object_get_info(
-                h0,
-                ZX_INFO_HANDLE_BASIC,
-                buf.as_mut_ptr(),
-                32,
-                &mut actual,
-                &mut avail,
-            )
-        },
+        zx_object_get_info(
+            h0,
+            ZX_INFO_HANDLE_BASIC,
+            &mut buf[..32],
+            &mut actual,
+            &mut avail,
+        ),
         name,
         b"get_info",
     );
@@ -225,8 +215,8 @@ fn default_rights_and_type() {
         fail(name, b"wrong obj_type (expected 14=Socket)");
     }
 
-    unsafe { zx_handle_close(h0) };
-    unsafe { zx_handle_close(h1) };
+    zx_handle_close(h0);
+    zx_handle_close(h1);
     pass(name);
 }
 
@@ -237,14 +227,14 @@ fn non_allowed_signals() {
 
     // Bit 0 (READABLE) is a kernel signal
     assert_status(
-        unsafe { zx_object_signal(h0, 0, 1) },
+        zx_object_signal(h0, 0, 1),
         ZX_ERR_INVALID_ARGS,
         name,
         b"kernel signal",
     );
 
-    unsafe { zx_handle_close(h0) };
-    unsafe { zx_handle_close(h1) };
+    zx_handle_close(h0);
+    zx_handle_close(h1);
     pass(name);
 }
 
@@ -256,14 +246,7 @@ fn set_thresholds_prop() {
     // Set RX threshold to 100
     let val: usize = 100;
     assert_ok(
-        unsafe {
-            zx_object_set_property(
-                h0,
-                ZX_PROP_SOCKET_RX_THRESHOLD,
-                &val as *const _ as *const u8,
-                core::mem::size_of::<usize>(),
-            )
-        },
+        zx_object_set_property(h0, ZX_PROP_SOCKET_RX_THRESHOLD, val.as_bytes()),
         name,
         b"set rx threshold",
     );
@@ -271,14 +254,7 @@ fn set_thresholds_prop() {
     // Get RX threshold
     let mut read_val: usize = 0;
     assert_ok(
-        unsafe {
-            zx_object_get_property(
-                h0,
-                ZX_PROP_SOCKET_RX_THRESHOLD,
-                &mut read_val as *mut _ as *mut u8,
-                core::mem::size_of::<usize>(),
-            )
-        },
+        zx_object_get_property(h0, ZX_PROP_SOCKET_RX_THRESHOLD, read_val.as_mut_bytes()),
         name,
         b"get rx threshold",
     );
@@ -286,8 +262,8 @@ fn set_thresholds_prop() {
         fail(name, b"rx threshold mismatch");
     }
 
-    unsafe { zx_handle_close(h0) };
-    unsafe { zx_handle_close(h1) };
+    zx_handle_close(h0);
+    zx_handle_close(h1);
     pass(name);
 }
 
@@ -295,18 +271,14 @@ fn set_thresholds_prop() {
 fn set_disposition_wrong_type() {
     let name = b"set_disposition_wrong_type";
     let mut event: HandleValue = 0;
-    assert_ok(
-        unsafe { zx_event_create(0, &mut event) },
-        name,
-        b"event create",
-    );
+    assert_ok(zx_event_create(0, &mut event), name, b"event create");
 
-    let s = unsafe { zx_socket_set_disposition(event, 0, 0) };
+    let s = zx_socket_set_disposition(event, 0, 0);
     if s != ZX_ERR_WRONG_TYPE {
         fail(name, b"expected WRONG_TYPE");
     }
 
-    unsafe { zx_handle_close(event) };
+    zx_handle_close(event);
     pass(name);
 }
 
@@ -318,25 +290,23 @@ fn set_disposition_handle_without_right() {
     // Dup without MANAGE_SOCKET
     let mut limited: HandleValue = 0;
     assert_ok(
-        unsafe {
-            zx_handle_duplicate(
-                h0,
-                ZX_RIGHT_READ | ZX_RIGHT_WRITE | ZX_RIGHT_WAIT | ZX_RIGHT_INSPECT,
-                &mut limited,
-            )
-        },
+        zx_handle_duplicate(
+            h0,
+            ZX_RIGHT_READ | ZX_RIGHT_WRITE | ZX_RIGHT_WAIT | ZX_RIGHT_INSPECT,
+            &mut limited,
+        ),
         name,
         b"dup",
     );
 
-    let s = unsafe { zx_socket_set_disposition(limited, 0, 1) };
+    let s = zx_socket_set_disposition(limited, 0, 1);
     if s != ZX_ERR_ACCESS_DENIED {
         fail(name, b"expected ACCESS_DENIED");
     }
 
-    unsafe { zx_handle_close(limited) };
-    unsafe { zx_handle_close(h0) };
-    unsafe { zx_handle_close(h1) };
+    zx_handle_close(limited);
+    zx_handle_close(h0);
+    zx_handle_close(h1);
     pass(name);
 }
 
@@ -347,18 +317,14 @@ fn large_write_read() {
 
     let data = vec![0xABu8; 4096];
     let mut actual: usize = 0;
-    assert_ok(
-        unsafe { zx_socket_write(h0, 0, data.as_ptr(), data.len(), &mut actual) },
-        name,
-        b"write",
-    );
+    assert_ok(zx_socket_write(h0, 0, &data, &mut actual), name, b"write");
     if actual != 4096 {
         fail(name, b"write actual wrong");
     }
 
     let mut buf = vec![0u8; 4096];
     assert_ok(
-        unsafe { zx_socket_read(h1, 0, buf.as_mut_ptr(), buf.len(), &mut actual) },
+        zx_socket_read(h1, 0, &mut buf, Some(&mut actual)),
         name,
         b"read",
     );
@@ -369,8 +335,8 @@ fn large_write_read() {
         fail(name, b"data mismatch");
     }
 
-    unsafe { zx_handle_close(h0) };
-    unsafe { zx_handle_close(h1) };
+    zx_handle_close(h0);
+    zx_handle_close(h1);
     pass(name);
 }
 

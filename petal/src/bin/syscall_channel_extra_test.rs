@@ -42,7 +42,7 @@ fn assert_status(got: ZxStatus, expected: ZxStatus, name: &[u8], msg: &[u8]) {
 fn channel_create() -> (HandleValue, HandleValue) {
     let mut h0: HandleValue = 0;
     let mut h1: HandleValue = 0;
-    let s = unsafe { zx_channel_create(0, &mut h0, &mut h1) };
+    let s = zx_channel_create(0, &mut h0, &mut h1);
     if s != ZX_OK {
         fail(b"channel_create", b"failed");
     }
@@ -55,37 +55,20 @@ fn write_and_read_via_syscall() {
     let (h0, h1) = channel_create();
 
     let data = b"hello";
-    assert_ok(
-        unsafe {
-            zx_channel_write(
-                h0,
-                0,
-                data.as_ptr(),
-                data.len() as u32,
-                core::ptr::null(),
-                0,
-            )
-        },
-        name,
-        b"write",
-    );
+    assert_ok(zx_channel_write(h0, 0, data, &[]), name, b"write");
 
     let mut buf = [0u8; 64];
     let mut actual_bytes: u32 = 0;
     let mut actual_handles: u32 = 0;
     assert_ok(
-        unsafe {
-            zx_channel_read(
-                h1,
-                0,
-                buf.as_mut_ptr(),
-                core::ptr::null_mut(),
-                buf.len() as u32,
-                0,
-                &mut actual_bytes,
-                &mut actual_handles,
-            )
-        },
+        zx_channel_read(
+            h1,
+            0,
+            &mut buf,
+            &mut [],
+            Some(&mut actual_bytes),
+            Some(&mut actual_handles),
+        ),
         name,
         b"read",
     );
@@ -96,8 +79,8 @@ fn write_and_read_via_syscall() {
         fail(name, b"data mismatch");
     }
 
-    unsafe { zx_handle_close(h0) };
-    unsafe { zx_handle_close(h1) };
+    zx_handle_close(h0);
+    zx_handle_close(h1);
     pass(name);
 }
 
@@ -108,22 +91,18 @@ fn write_handle_transfer() {
 
     // Create an event to transfer
     let mut event: HandleValue = 0;
-    assert_ok(
-        unsafe { zx_event_create(0, &mut event) },
-        name,
-        b"event create",
-    );
+    assert_ok(zx_event_create(0, &mut event), name, b"event create");
 
     // Write event handle through ch0
     let handles = [event];
     assert_ok(
-        unsafe { zx_channel_write(ch0, 0, core::ptr::null(), 0, handles.as_ptr(), 1) },
+        zx_channel_write(ch0, 0, &[], &handles[..1]),
         name,
         b"write handle",
     );
 
     // Event handle should be consumed (invalid now)
-    let s = unsafe { zx_handle_check_valid(event) };
+    let s = zx_handle_check_valid(event);
     if s == ZX_OK {
         fail(name, b"event should be consumed");
     }
@@ -133,18 +112,7 @@ fn write_handle_transfer() {
     let mut ab: u32 = 0;
     let mut ah: u32 = 0;
     assert_ok(
-        unsafe {
-            zx_channel_read(
-                ch1,
-                0,
-                core::ptr::null_mut(),
-                recv.as_mut_ptr(),
-                0,
-                1,
-                &mut ab,
-                &mut ah,
-            )
-        },
+        zx_channel_read(ch1, 0, &mut [], &mut recv, Some(&mut ab), Some(&mut ah)),
         name,
         b"read handle",
     );
@@ -157,14 +125,14 @@ fn write_handle_transfer() {
 
     // Received handle should be valid
     assert_ok(
-        unsafe { zx_handle_check_valid(recv[0]) },
+        zx_handle_check_valid(recv[0]),
         name,
         b"received handle valid",
     );
 
-    unsafe { zx_handle_close(recv[0]) };
-    unsafe { zx_handle_close(ch0) };
-    unsafe { zx_handle_close(ch1) };
+    zx_handle_close(recv[0]);
+    zx_handle_close(ch0);
+    zx_handle_close(ch1);
     pass(name);
 }
 
@@ -178,36 +146,25 @@ fn write_without_write_right() {
     // Reduce rights via replace (Fuchsia's pattern): channels lack the
     // DUPLICATE right by default, so zx_handle_duplicate would fail.
     assert_ok(
-        unsafe {
-            zx_handle_replace(
-                h0,
-                ZX_RIGHT_READ | ZX_RIGHT_WAIT | ZX_RIGHT_INSPECT,
-                &mut ro,
-            )
-        },
+        zx_handle_replace(
+            h0,
+            ZX_RIGHT_READ | ZX_RIGHT_WAIT | ZX_RIGHT_INSPECT,
+            &mut ro,
+        ),
         name,
         b"replace",
     );
 
     let data = b"test";
     assert_status(
-        unsafe {
-            zx_channel_write(
-                ro,
-                0,
-                data.as_ptr(),
-                data.len() as u32,
-                core::ptr::null(),
-                0,
-            )
-        },
+        zx_channel_write(ro, 0, data, &[]),
         ZX_ERR_ACCESS_DENIED,
         name,
         b"",
     );
 
-    unsafe { zx_handle_close(ro) };
-    unsafe { zx_handle_close(h1) };
+    zx_handle_close(ro);
+    zx_handle_close(h1);
     pass(name);
 }
 
@@ -218,14 +175,14 @@ fn write_data_too_large() {
 
     let big = vec![0u8; 65537];
     assert_status(
-        unsafe { zx_channel_write(h0, 0, big.as_ptr(), big.len() as u32, core::ptr::null(), 0) },
+        zx_channel_write(h0, 0, &big, &[]),
         ZX_ERR_OUT_OF_RANGE,
         name,
         b"",
     );
 
-    unsafe { zx_handle_close(h0) };
-    unsafe { zx_handle_close(h1) };
+    zx_handle_close(h0);
+    zx_handle_close(h1);
     pass(name);
 }
 

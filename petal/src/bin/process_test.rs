@@ -39,16 +39,18 @@ fn assert_ok(s: ZxStatus, name: &[u8], msg: &[u8]) {
 /// Create process with empty name
 fn empty_name_succeeds(job_h: HandleValue) {
     let name = b"empty_name_succeeds";
-    let pname = b"\0";
     let mut proc_h: HandleValue = 0;
     let mut vmar_h: HandleValue = 0;
+    // Zero-length name: a pointer to a NUL byte with length 0,
+    // mirroring the C++ test's zx_process_create(job, "", 0, ...).
+    let pname = b"\0";
     assert_ok(
-        unsafe { zx_process_create(job_h, pname.as_ptr(), 0, 0, &mut proc_h, &mut vmar_h) },
+        zx_process_create(job_h, &pname[..0], 0, &mut proc_h, &mut vmar_h),
         name,
         b"create",
     );
-    unsafe { zx_handle_close(proc_h) };
-    unsafe { zx_handle_close(vmar_h) };
+    zx_handle_close(proc_h);
+    zx_handle_close(vmar_h);
     pass(name);
 }
 
@@ -59,16 +61,7 @@ fn long_name_succeeds(job_h: HandleValue) {
     let mut proc_h: HandleValue = 0;
     let mut vmar_h: HandleValue = 0;
     assert_ok(
-        unsafe {
-            zx_process_create(
-                job_h,
-                long.as_ptr(),
-                long.len() - 1,
-                0,
-                &mut proc_h,
-                &mut vmar_h,
-            )
-        },
+        zx_process_create(job_h, &long[..long.len() - 1], 0, &mut proc_h, &mut vmar_h),
         name,
         b"create",
     );
@@ -76,7 +69,7 @@ fn long_name_succeeds(job_h: HandleValue) {
     // Get the name back
     let mut buf = [0u8; 64];
     assert_ok(
-        unsafe { zx_object_get_property(proc_h, ZX_PROP_NAME, buf.as_mut_ptr(), 64) },
+        zx_object_get_property(proc_h, ZX_PROP_NAME, &mut buf[..64]),
         name,
         b"get name",
     );
@@ -86,8 +79,8 @@ fn long_name_succeeds(job_h: HandleValue) {
         fail(name, b"name prefix wrong");
     }
 
-    unsafe { zx_handle_close(proc_h) };
-    unsafe { zx_handle_close(vmar_h) };
+    zx_handle_close(proc_h);
+    zx_handle_close(vmar_h);
     pass(name);
 }
 
@@ -98,16 +91,13 @@ fn info_reflects_process_state(job_h: HandleValue) {
     let mut proc_h: HandleValue = 0;
     let mut vmar_h: HandleValue = 0;
     assert_ok(
-        unsafe {
-            zx_process_create(
-                job_h,
-                pname.as_ptr(),
-                pname.len() - 1,
-                0,
-                &mut proc_h,
-                &mut vmar_h,
-            )
-        },
+        zx_process_create(
+            job_h,
+            &pname[..pname.len() - 1],
+            0,
+            &mut proc_h,
+            &mut vmar_h,
+        ),
         name,
         b"create",
     );
@@ -117,16 +107,13 @@ fn info_reflects_process_state(job_h: HandleValue) {
     let mut actual: usize = 0;
     let mut avail: usize = 0;
     assert_ok(
-        unsafe {
-            zx_object_get_info(
-                proc_h,
-                ZX_INFO_HANDLE_BASIC,
-                buf.as_mut_ptr(),
-                32,
-                &mut actual,
-                &mut avail,
-            )
-        },
+        zx_object_get_info(
+            proc_h,
+            ZX_INFO_HANDLE_BASIC,
+            &mut buf[..32],
+            &mut actual,
+            &mut avail,
+        ),
         name,
         b"get_info",
     );
@@ -137,8 +124,8 @@ fn info_reflects_process_state(job_h: HandleValue) {
         fail(name, b"wrong obj_type (expected 1=Process)");
     }
 
-    unsafe { zx_handle_close(proc_h) };
-    unsafe { zx_handle_close(vmar_h) };
+    zx_handle_close(proc_h);
+    zx_handle_close(vmar_h);
     pass(name);
 }
 
@@ -149,24 +136,21 @@ fn kill_process(job_h: HandleValue) {
     let mut proc_h: HandleValue = 0;
     let mut vmar_h: HandleValue = 0;
     assert_ok(
-        unsafe {
-            zx_process_create(
-                job_h,
-                pname.as_ptr(),
-                pname.len() - 1,
-                0,
-                &mut proc_h,
-                &mut vmar_h,
-            )
-        },
+        zx_process_create(
+            job_h,
+            &pname[..pname.len() - 1],
+            0,
+            &mut proc_h,
+            &mut vmar_h,
+        ),
         name,
         b"create",
     );
 
-    assert_ok(unsafe { zx_task_kill(proc_h) }, name, b"kill");
+    assert_ok(zx_task_kill(proc_h), name, b"kill");
 
-    unsafe { zx_handle_close(proc_h) };
-    unsafe { zx_handle_close(vmar_h) };
+    zx_handle_close(proc_h);
+    zx_handle_close(vmar_h);
     pass(name);
 }
 
@@ -176,11 +160,10 @@ fn create_invalid_options(job_h: HandleValue) {
     let pname = b"test\0";
     let mut proc_h: HandleValue = 0;
     let mut vmar_h: HandleValue = 0;
-    let s =
-        unsafe { zx_process_create(job_h, pname.as_ptr(), 4, 0xFFFF, &mut proc_h, &mut vmar_h) };
+    let s = zx_process_create(job_h, &pname[..4], 0xFFFF, &mut proc_h, &mut vmar_h);
     if s == ZX_OK {
-        unsafe { zx_handle_close(proc_h) };
-        unsafe { zx_handle_close(vmar_h) };
+        zx_handle_close(proc_h);
+        zx_handle_close(vmar_h);
         fail(name, b"invalid options should fail");
     }
     pass(name);
@@ -192,7 +175,7 @@ fn create_bad_handle() {
     let pname = b"test\0";
     let mut proc_h: HandleValue = 0;
     let mut vmar_h: HandleValue = 0;
-    let s = unsafe { zx_process_create(0xDEAD, pname.as_ptr(), 4, 0, &mut proc_h, &mut vmar_h) };
+    let s = zx_process_create(0xDEAD, &pname[..4], 0, &mut proc_h, &mut vmar_h);
     if s != ZX_ERR_BAD_HANDLE {
         fail(name, b"expected BAD_HANDLE");
     }

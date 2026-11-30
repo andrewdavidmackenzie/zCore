@@ -52,14 +52,14 @@ fn assert_status(got: ZxStatus, expected: ZxStatus, name: &[u8], msg: &[u8]) {
 fn delivered(proc_h: HandleValue) {
     let name = b"delivered";
     let mut channel_h: HandleValue = 0;
-    let s = unsafe { zx_task_create_exception_channel(proc_h, 0, &mut channel_h) };
+    let s = zx_task_create_exception_channel(proc_h, 0, &mut channel_h);
     if s != ZX_OK {
         fail(name, b"create exception channel");
     }
     if channel_h == 0 {
         fail(name, b"channel handle is 0");
     }
-    unsafe { zx_handle_close(channel_h) };
+    zx_handle_close(channel_h);
     pass(name);
 }
 
@@ -70,7 +70,7 @@ fn invalid_args(proc_h: HandleValue) {
     // Bad handle
     let mut channel_h: HandleValue = 0;
     assert_status(
-        unsafe { zx_task_create_exception_channel(0xDEAD, 0, &mut channel_h) },
+        zx_task_create_exception_channel(0xDEAD, 0, &mut channel_h),
         ZX_ERR_BAD_HANDLE,
         name,
         b"bad handle",
@@ -79,7 +79,7 @@ fn invalid_args(proc_h: HandleValue) {
     // Invalid option
     let mut channel_h2: HandleValue = 0;
     assert_status(
-        unsafe { zx_task_create_exception_channel(proc_h, 99, &mut channel_h2) },
+        zx_task_create_exception_channel(proc_h, 99, &mut channel_h2),
         ZX_ERR_INVALID_ARGS,
         name,
         b"invalid option",
@@ -96,15 +96,12 @@ fn non_fatal(proc_h: HandleValue) {
     // Create a thread
     let mut thread_h: HandleValue = 0;
     let thread_name = b"exc-thread\0";
-    let s = unsafe {
-        zx_thread_create(
-            proc_h,
-            thread_name.as_ptr(),
-            thread_name.len() - 1,
-            0,
-            &mut thread_h,
-        )
-    };
+    let s = zx_thread_create(
+        proc_h,
+        &thread_name[..thread_name.len() - 1],
+        0,
+        &mut thread_h,
+    );
     if s != ZX_OK {
         fail(name, b"thread create");
     }
@@ -112,13 +109,13 @@ fn non_fatal(proc_h: HandleValue) {
     // Debugger option (1) on thread should fail
     let mut channel_h: HandleValue = 0;
     assert_status(
-        unsafe { zx_task_create_exception_channel(thread_h, 1, &mut channel_h) },
+        zx_task_create_exception_channel(thread_h, 1, &mut channel_h),
         ZX_ERR_INVALID_ARGS,
         name,
         b"debugger on thread should fail",
     );
 
-    unsafe { zx_handle_close(thread_h) };
+    zx_handle_close(thread_h);
     pass(name);
 }
 

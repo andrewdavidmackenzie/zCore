@@ -31,16 +31,16 @@ fn timer_invalid_args() {
     let mut h: HandleValue = 0;
 
     // clock_id=3 is invalid
-    let s = unsafe { zx_timer_create(3, 0, &mut h) };
+    let s = zx_timer_create(3, 0, &mut h);
     if s == ZX_OK {
-        unsafe { zx_handle_close(h) };
+        zx_handle_close(h);
         fail(name, b"clock_id 3 should fail");
     }
 
     // options=0xFF is invalid
-    let s = unsafe { zx_timer_create(0xFF, 0, &mut h) };
+    let s = zx_timer_create(0xFF, 0, &mut h);
     if s == ZX_OK {
-        unsafe { zx_handle_close(h) };
+        zx_handle_close(h);
         fail(name, b"options 0xFF should fail");
     }
 

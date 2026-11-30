@@ -29,25 +29,25 @@ fn fail(name: &[u8], msg: &[u8]) {
 fn presignal_single_wait() {
     let name = b"presignal_single_wait";
     let mut h: HandleValue = 0;
-    let s = unsafe { zx_event_create(0, &mut h) };
+    let s = zx_event_create(0, &mut h);
     if s != ZX_OK {
         fail(name, b"create");
     }
 
     // Signal
-    let s = unsafe { zx_object_signal(h, 0, 1 << 24) };
+    let s = zx_object_signal(h, 0, 1 << 24);
     if s != ZX_OK {
         fail(name, b"signal");
     }
 
     // Wait should return immediately
     let mut pending: u32 = 0;
-    let s = unsafe { zx_object_wait_one(h, 1 << 24, 0, &mut pending) };
+    let s = zx_object_wait_one(h, 1 << 24, 0, Some(&mut pending));
     if s != ZX_OK {
         fail(name, b"wait should succeed");
     }
 
-    unsafe { zx_handle_close(h) };
+    zx_handle_close(h);
     pass(name);
 }
 
@@ -55,18 +55,18 @@ fn presignal_single_wait() {
 fn timeout_single_wait() {
     let name = b"timeout_single_wait";
     let mut h: HandleValue = 0;
-    let s = unsafe { zx_event_create(0, &mut h) };
+    let s = zx_event_create(0, &mut h);
     if s != ZX_OK {
         fail(name, b"create");
     }
 
     let mut pending: u32 = 0;
-    let s = unsafe { zx_object_wait_one(h, 1 << 24, 0, &mut pending) };
+    let s = zx_object_wait_one(h, 1 << 24, 0, Some(&mut pending));
     if s != ZX_ERR_TIMED_OUT {
         fail(name, b"expected TIMED_OUT");
     }
 
-    unsafe { zx_handle_close(h) };
+    zx_handle_close(h);
     pass(name);
 }
 
@@ -74,37 +74,37 @@ fn timeout_single_wait() {
 fn reset_cycle() {
     let name = b"reset_cycle";
     let mut h: HandleValue = 0;
-    let s = unsafe { zx_event_create(0, &mut h) };
+    let s = zx_event_create(0, &mut h);
     if s != ZX_OK {
         fail(name, b"create");
     }
 
     // Signal
-    let s = unsafe { zx_object_signal(h, 0, 1 << 24) };
+    let s = zx_object_signal(h, 0, 1 << 24);
     if s != ZX_OK {
         fail(name, b"signal");
     }
 
     // Should be signaled
     let mut pending: u32 = 0;
-    let s = unsafe { zx_object_wait_one(h, 1 << 24, 0, &mut pending) };
+    let s = zx_object_wait_one(h, 1 << 24, 0, Some(&mut pending));
     if s != ZX_OK {
         fail(name, b"wait after signal");
     }
 
     // Clear
-    let s = unsafe { zx_object_signal(h, 1 << 24, 0) };
+    let s = zx_object_signal(h, 1 << 24, 0);
     if s != ZX_OK {
         fail(name, b"clear");
     }
 
     // Should time out now
-    let s = unsafe { zx_object_wait_one(h, 1 << 24, 0, &mut pending) };
+    let s = zx_object_wait_one(h, 1 << 24, 0, Some(&mut pending));
     if s != ZX_ERR_TIMED_OUT {
         fail(name, b"should time out after clear");
     }
 
-    unsafe { zx_handle_close(h) };
+    zx_handle_close(h);
     pass(name);
 }
 

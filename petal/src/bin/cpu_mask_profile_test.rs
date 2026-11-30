@@ -59,7 +59,7 @@ fn empty_mask_is_valid(resource: HandleValue, proc_h: HandleValue) {
     let info = make_cpu_mask_info(0); // empty mask
     let mut profile_h: HandleValue = 0;
     assert_ok(
-        unsafe { zx_profile_create(resource, 0, info.as_ptr(), &mut profile_h) },
+        zx_profile_create(resource, 0, &info, &mut profile_h),
         name,
         b"profile create",
     );
@@ -71,19 +71,19 @@ fn empty_mask_is_valid(resource: HandleValue, proc_h: HandleValue) {
     let mut thread_h: HandleValue = 0;
     let tname = b"cpu-mask-t\0";
     assert_ok(
-        unsafe { zx_thread_create(proc_h, tname.as_ptr(), tname.len() - 1, 0, &mut thread_h) },
+        zx_thread_create(proc_h, &tname[..tname.len() - 1], 0, &mut thread_h),
         name,
         b"thread create",
     );
 
     assert_ok(
-        unsafe { zx_object_set_profile(thread_h, profile_h, 0) },
+        zx_object_set_profile(thread_h, profile_h, 0),
         name,
         b"set profile",
     );
 
-    unsafe { zx_handle_close(thread_h) };
-    unsafe { zx_handle_close(profile_h) };
+    zx_handle_close(thread_h);
+    zx_handle_close(profile_h);
     pass(name);
 }
 
@@ -94,7 +94,7 @@ fn apply_profile(resource: HandleValue, proc_h: HandleValue) {
     let info = make_cpu_mask_info(1); // CPU 0
     let mut profile_h: HandleValue = 0;
     assert_ok(
-        unsafe { zx_profile_create(resource, 0, info.as_ptr(), &mut profile_h) },
+        zx_profile_create(resource, 0, &info, &mut profile_h),
         name,
         b"profile create",
     );
@@ -102,19 +102,19 @@ fn apply_profile(resource: HandleValue, proc_h: HandleValue) {
     let mut thread_h: HandleValue = 0;
     let tname = b"cpu-apply\0";
     assert_ok(
-        unsafe { zx_thread_create(proc_h, tname.as_ptr(), tname.len() - 1, 0, &mut thread_h) },
+        zx_thread_create(proc_h, &tname[..tname.len() - 1], 0, &mut thread_h),
         name,
         b"thread create",
     );
 
     assert_ok(
-        unsafe { zx_object_set_profile(thread_h, profile_h, 0) },
+        zx_object_set_profile(thread_h, profile_h, 0),
         name,
         b"set profile",
     );
 
-    unsafe { zx_handle_close(thread_h) };
-    unsafe { zx_handle_close(profile_h) };
+    zx_handle_close(thread_h);
+    zx_handle_close(profile_h);
     pass(name);
 }
 

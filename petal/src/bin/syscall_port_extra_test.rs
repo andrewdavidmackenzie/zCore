@@ -44,11 +44,11 @@ fn assert_status(got: ZxStatus, expected: ZxStatus, name: &[u8], msg: &[u8]) {
 fn port_create_bind_to_interrupt() {
     let name = b"port_create_bind_to_interrupt";
     let mut h: HandleValue = 0;
-    assert_ok(unsafe { zx_port_create(1, &mut h) }, name, b"");
+    assert_ok(zx_port_create(1, &mut h), name, b"");
     if h == 0 {
         fail(name, b"handle is 0");
     }
-    unsafe { zx_handle_close(h) };
+    zx_handle_close(h);
     pass(name);
 }
 
@@ -56,34 +56,29 @@ fn port_create_bind_to_interrupt() {
 fn port_queue_user_packet() {
     let name = b"port_queue_user_packet";
     let mut h: HandleValue = 0;
-    assert_ok(unsafe { zx_port_create(0, &mut h) }, name, b"create");
+    assert_ok(zx_port_create(0, &mut h), name, b"create");
 
-    let packet = [0u8; PORT_PACKET_SIZE];
-    assert_ok(unsafe { zx_port_queue(h, packet.as_ptr()) }, name, b"queue");
+    let packet = zx::sys::PortPacket::default();
+    assert_ok(zx_port_queue(h, &packet), name, b"queue");
 
-    unsafe { zx_handle_close(h) };
+    zx_handle_close(h);
     pass(name);
 }
 
 /// Queue bad handle
 fn port_queue_bad_handle() {
     let name = b"port_queue_bad_handle";
-    let packet = [0u8; PORT_PACKET_SIZE];
-    assert_status(
-        unsafe { zx_port_queue(0xDEAD, packet.as_ptr()) },
-        ZX_ERR_BAD_HANDLE,
-        name,
-        b"",
-    );
+    let packet = zx::sys::PortPacket::default();
+    assert_status(zx_port_queue(0xDEAD, &packet), ZX_ERR_BAD_HANDLE, name, b"");
     pass(name);
 }
 
 /// Wait bad handle
 fn port_wait_bad_handle() {
     let name = b"port_wait_bad_handle";
-    let mut packet = [0u8; PORT_PACKET_SIZE];
+    let mut packet = zx::sys::PortPacket::default();
     assert_status(
-        unsafe { zx_port_wait(0xDEAD, 0, packet.as_mut_ptr()) },
+        zx_port_wait(0xDEAD, 0, &mut packet),
         ZX_ERR_BAD_HANDLE,
         name,
         b"",
@@ -95,18 +90,14 @@ fn port_wait_bad_handle() {
 fn port_cancel_bad_handle() {
     let name = b"port_cancel_bad_handle";
     let mut event: HandleValue = 0;
-    assert_ok(
-        unsafe { zx_event_create(0, &mut event) },
-        name,
-        b"event create",
-    );
+    assert_ok(zx_event_create(0, &mut event), name, b"event create");
     assert_status(
-        unsafe { zx_port_cancel(0xDEAD, event, 0) },
+        zx_port_cancel(0xDEAD, event, 0),
         ZX_ERR_BAD_HANDLE,
         name,
         b"",
     );
-    unsafe { zx_handle_close(event) };
+    zx_handle_close(event);
     pass(name);
 }
 
@@ -114,7 +105,7 @@ fn port_cancel_bad_handle() {
 fn port_cancel_key_bad_handle() {
     let name = b"port_cancel_key_bad_handle";
     assert_status(
-        unsafe { zx_port_cancel_key(0xDEAD, 0, 0) },
+        zx_port_cancel_key(0xDEAD, 0, 0),
         ZX_ERR_BAD_HANDLE,
         name,
         b"",

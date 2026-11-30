@@ -16,3 +16,4 @@ skip_package = true
 zircon-abi = { path = "../zircon-abi", features = ["userspace"] }
 
 # Profile settings are in the workspace root Cargo.toml
+zerocopy = { version = "0.8", default-features = false, features = ["derive"] }

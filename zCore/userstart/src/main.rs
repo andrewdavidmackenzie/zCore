@@ -13,6 +13,7 @@
 #![no_main]
 
 use core::panic::PanicInfo;
+use zerocopy::IntoBytes;
 use zircon_abi::consts::*;
 use zircon_abi::errors::*;
 use zircon_abi::processargs::*;
@@ -59,18 +60,17 @@ pub extern "C" fn _start(bootstrap_handle: HandleValue, _arg2: usize) -> ! {
     let mut actual_bytes: u32 = 0;
     let mut actual_handles: u32 = 0;
 
-    check("channel_read", unsafe {
+    check(
+        "channel_read",
         zx_channel_read(
             bootstrap_handle,
             0, // options
-            data_buf.as_mut_ptr(),
-            handles.as_mut_ptr(),
-            data_buf.len() as u32,
-            MAX_HANDLES as u32,
-            &mut actual_bytes,
-            &mut actual_handles,
-        )
-    });
+            &mut data_buf,
+            &mut handles,
+            Some(&mut actual_bytes),
+            Some(&mut actual_handles),
+        ),
+    );
 
     debug_print(b"userstart: received bootstrap handles\n");
 
@@ -91,18 +91,14 @@ pub extern "C" fn _start(bootstrap_handle: HandleValue, _arg2: usize) -> ! {
     let mut handles2 = [ZX_HANDLE_INVALID; MAX_HANDLES];
     let mut actual_bytes2: u32 = 0;
     let mut actual_handles2: u32 = 0;
-    let msg2_status = unsafe {
-        zx_channel_read(
-            bootstrap_handle,
-            0, // options
-            data_buf2.as_mut_ptr(),
-            handles2.as_mut_ptr(),
-            data_buf2.len() as u32,
-            MAX_HANDLES as u32,
-            &mut actual_bytes2,
-            &mut actual_handles2,
-        )
-    };
+    let msg2_status = zx_channel_read(
+        bootstrap_handle,
+        0, // options
+        &mut data_buf2,
+        &mut handles2,
+        Some(&mut actual_bytes2),
+        Some(&mut actual_handles2),
+    );
     let num_handles2 = if msg2_status == ZX_OK {
         actual_handles2 as usize
     } else {
@@ -110,7 +106,7 @@ pub extern "C" fn _start(bootstrap_handle: HandleValue, _arg2: usize) -> ! {
     };
 
     // Close the bootstrap channel -- we've read all the messages.
-    unsafe { zx_handle_close(bootstrap_handle) };
+    zx_handle_close(bootstrap_handle);
 
     // Parse the processargs header to find handles by type tag.
     let msg_data = &data_buf[..actual_bytes as usize];
@@ -172,17 +168,17 @@ pub extern "C" fn _start(bootstrap_handle: HandleValue, _arg2: usize) -> ! {
 
     // Step 2: Read the ZBI VMO to find the init program
     let mut zbi_size: usize = 0;
-    check("vmo_get_size", unsafe {
-        zx_vmo_get_size(zbi_vmo, &mut zbi_size)
-    });
+    check("vmo_get_size", zx_vmo_get_size(zbi_vmo, &mut zbi_size));
 
     if zbi_size == 0 || zbi_size > 16 * 1024 * 1024 {
         debug_print(b"userstart: ZBI size invalid\n");
-        unsafe { zx_process_exit(1) };
+        zx_process_exit(1);
     }
 
     // Map the ZBI VMO into our address space to read it
     let mut zbi_addr: usize = 0;
+    // SAFETY: fresh mapping into our own root VMAR — no live mapping
+    // is replaced.
     check("vmar_map(zbi)", unsafe {
         zx_vmar_map(
             vmar_self,
@@ -202,7 +198,7 @@ pub extern "C" fn _start(bootstrap_handle: HandleValue, _arg2: usize) -> ! {
         Some(entry) => entry,
         None => {
             debug_print(b"userstart: no program found in ZBI bootfs\n");
-            unsafe { zx_process_exit(1) };
+            zx_process_exit(1);
         }
     };
 
@@ -214,29 +210,29 @@ pub extern "C" fn _start(bootstrap_handle: HandleValue, _arg2: usize) -> ! {
     let proc_name = b"init";
     let mut init_proc: HandleValue = ZX_HANDLE_INVALID;
     let mut init_vmar: HandleValue = ZX_HANDLE_INVALID;
-    check("process_create", unsafe {
+    check(
+        "process_create",
         zx_process_create(
             root_job,
-            proc_name.as_ptr(),
-            proc_name.len(),
+            proc_name,
             0, // options
             &mut init_proc,
             &mut init_vmar,
-        )
-    });
+        ),
+    );
 
     // Step 5: Create a thread in the new process
     let thread_name = b"init-main";
     let mut init_thread: HandleValue = ZX_HANDLE_INVALID;
-    check("thread_create", unsafe {
+    check(
+        "thread_create",
         zx_thread_create(
             init_proc,
-            thread_name.as_ptr(),
-            thread_name.len(),
+            thread_name,
             0, // options
             &mut init_thread,
-        )
-    });
+        ),
+    );
 
     // Step 6: Load program as ELF, mapping each PT_LOAD segment
     // with correct permissions (RX for code, RW for data).
@@ -246,12 +242,15 @@ pub extern "C" fn _start(bootstrap_handle: HandleValue, _arg2: usize) -> ! {
     let stack_pages = 8;
     let stack_size = stack_pages * page_size();
     let mut stack_vmo: HandleValue = ZX_HANDLE_INVALID;
-    check("vmo_create(stack)", unsafe {
-        zx_vmo_create(stack_size as u64, 0, &mut stack_vmo)
-    });
+    check(
+        "vmo_create(stack)",
+        zx_vmo_create(stack_size as u64, 0, &mut stack_vmo),
+    );
 
     // Map stack (VMAR allocator chooses address)
     let mut stack_base: usize = 0;
+    // SAFETY: fresh mapping into the init process's new VMAR — no
+    // live mapping is replaced.
     check("vmar_map(stack)", unsafe {
         zx_vmar_map(
             init_vmar,
@@ -269,6 +268,8 @@ pub extern "C" fn _start(bootstrap_handle: HandleValue, _arg2: usize) -> ! {
     // Step 7b: Map vDSO into the init process.
     // Map as a single contiguous block (VMAR allocator chooses the address).
     let mut vdso_code_addr: usize = 0;
+    // SAFETY: fresh mapping into the init process's new VMAR — no
+    // live mapping is replaced.
     let s = unsafe {
         zx_vmar_map(
             init_vmar,
@@ -290,21 +291,24 @@ pub extern "C" fn _start(bootstrap_handle: HandleValue, _arg2: usize) -> ! {
     // Step 8: Create a channel to forward bootstrap handles to init
     let mut init_channel_local: HandleValue = ZX_HANDLE_INVALID;
     let mut init_channel_remote: HandleValue = ZX_HANDLE_INVALID;
-    check("channel_create", unsafe {
-        zx_channel_create(0, &mut init_channel_local, &mut init_channel_remote)
-    });
+    check(
+        "channel_create",
+        zx_channel_create(0, &mut init_channel_local, &mut init_channel_remote),
+    );
 
     // Duplicate the process and thread handles: the originals stay
     // with userstart (process_start borrows them by handle value);
     // the copies go into init's message 1.
     let mut init_proc_self: HandleValue = ZX_HANDLE_INVALID;
-    check("handle_duplicate(proc_self)", unsafe {
-        zx_handle_duplicate(init_proc, ZX_RIGHT_SAME_RIGHTS, &mut init_proc_self)
-    });
+    check(
+        "handle_duplicate(proc_self)",
+        zx_handle_duplicate(init_proc, ZX_RIGHT_SAME_RIGHTS, &mut init_proc_self),
+    );
     let mut init_thread_self: HandleValue = ZX_HANDLE_INVALID;
-    check("handle_duplicate(thread_self)", unsafe {
-        zx_handle_duplicate(init_thread, ZX_RIGHT_SAME_RIGHTS, &mut init_thread_self)
-    });
+    check(
+        "handle_duplicate(thread_self)",
+        zx_handle_duplicate(init_thread, ZX_RIGHT_SAME_RIGHTS, &mut init_thread_self),
+    );
 
     // Forward the bootstrap pair to init (#884), using the shared
     // processargs writer — the same structure the rootfs-spawn path
@@ -342,16 +346,10 @@ pub extern "C" fn _start(bootstrap_handle: HandleValue, _arg2: usize) -> ! {
         debug_print(b"userstart: message 1 buffer too small\n");
         process_exit(1);
     }
-    check("channel_write(msg1)", unsafe {
-        zx_channel_write(
-            init_channel_local,
-            0,
-            msg1_buf.as_ptr(),
-            msg1_len as u32,
-            msg1_handles.as_ptr(),
-            msg1_handles.len() as u32,
-        )
-    });
+    check(
+        "channel_write(msg1)",
+        zx_channel_write(init_channel_local, 0, &msg1_buf[..msg1_len], &msg1_handles),
+    );
 
     // Message 2: forward the extended handles that were received.
     let ext_pairs: [(u32, HandleValue); 6] = [
@@ -379,26 +377,26 @@ pub extern "C" fn _start(bootstrap_handle: HandleValue, _arg2: usize) -> ! {
             debug_print(b"userstart: message 2 buffer too small\n");
             process_exit(1);
         }
-        check("channel_write(msg2)", unsafe {
+        check(
+            "channel_write(msg2)",
             zx_channel_write(
                 init_channel_local,
                 0,
-                msg2_buf.as_ptr(),
-                msg2_len as u32,
-                msg2_handles.as_ptr(),
-                msg2_n as u32,
-            )
-        });
+                &msg2_buf[..msg2_len],
+                &msg2_handles[..msg2_n],
+            ),
+        );
     }
     // Close any message-2 handles that were not forwarded.
     for &h in handles2.iter().take(num_handles2) {
         if h != ZX_HANDLE_INVALID && !msg2_handles[..msg2_n].contains(&h) {
-            unsafe { zx_handle_close(h) };
+            zx_handle_close(h);
         }
     }
 
     debug_print(b"userstart: starting init process\n");
-    check("process_start", unsafe {
+    check(
+        "process_start",
         zx_process_start(
             init_proc,
             init_thread,
@@ -406,21 +404,22 @@ pub extern "C" fn _start(bootstrap_handle: HandleValue, _arg2: usize) -> ! {
             stack_top,
             init_channel_remote, // pass channel to init
             vdso_code_addr,      // vDSO base address
-        )
-    });
+        ),
+    );
 
     debug_print(b"userstart: init process started, waiting for it to exit\n");
 
     // Wait for the init process to terminate
     let mut observed: u32 = 0;
-    check("object_wait_one", unsafe {
+    check(
+        "object_wait_one",
         zx_object_wait_one(
             init_proc,
             ZX_PROCESS_TERMINATED,
             i64::MAX, // ZX_TIME_INFINITE
-            &mut observed,
-        )
-    });
+            Some(&mut observed),
+        ),
+    );
 
     debug_print(b"userstart: init process exited, shutting down\n");
 
@@ -433,20 +432,18 @@ pub extern "C" fn _start(bootstrap_handle: HandleValue, _arg2: usize) -> ! {
     // root_job, and root_resource were transferred to init via
     // message 1 — closing them here would close already-transferred
     // (invalid) handles.
-    unsafe {
-        zx_handle_close(init_proc);
-        zx_handle_close(init_thread);
-        // code_vmo is local to load_elf/load_flat and already consumed
-        zx_handle_close(stack_vmo);
-        // Close remaining bootstrap handles, skipping transferred ones.
-        let transferred = [root_job, root_resource, zbi_vmo, vdso_vmo];
-        for &h in &handles[..num_handles] {
-            if h != ZX_HANDLE_INVALID && !transferred.contains(&h) {
-                zx_handle_close(h);
-            }
+    zx_handle_close(init_proc);
+    zx_handle_close(init_thread);
+    // code_vmo is local to load_elf/load_flat and already consumed
+    zx_handle_close(stack_vmo);
+    // Close remaining bootstrap handles, skipping transferred ones.
+    let transferred = [root_job, root_resource, zbi_vmo, vdso_vmo];
+    for &h in &handles[..num_handles] {
+        if h != ZX_HANDLE_INVALID && !transferred.contains(&h) {
+            zx_handle_close(h);
         }
-        zx_process_exit(0);
     }
+    zx_process_exit(0);
 }
 
 /// Apply ELF dynamic relocations from the PT_DYNAMIC segment.
@@ -556,9 +553,10 @@ fn apply_elf_relocations(
             let load_bias = mapped_addr as i64 - elf_base as i64;
             let value = (load_bias + r_addend) as u64;
             let vmo_off = (r_offset - elf_base) as u64;
-            check("vmo_write(reloc)", unsafe {
-                zx_vmo_write(vmo, &value as *const u64 as *const u8, vmo_off, 8)
-            });
+            check(
+                "vmo_write(reloc)",
+                zx_vmo_write(vmo, value.as_bytes(), vmo_off),
+            );
         }
         // Other relocation types are not expected in static-pie petal binaries.
         i += RELA_ENTRY_SIZE;
@@ -615,9 +613,10 @@ fn load_elf(data: &[u8], vmar: HandleValue) -> (usize, usize) {
     let vmo_size = total_pages * page_size();
 
     let mut code_vmo: HandleValue = ZX_HANDLE_INVALID;
-    check("vmo_create(elf)", unsafe {
-        zx_vmo_create(vmo_size as u64, 0, &mut code_vmo)
-    });
+    check(
+        "vmo_create(elf)",
+        zx_vmo_create(vmo_size as u64, 0, &mut code_vmo),
+    );
 
     // Write each PT_LOAD segment into the VMO at (p_vaddr - elf_base).
     // The VMO starts at the page-aligned ELF base, so segment data is
@@ -633,22 +632,23 @@ fn load_elf(data: &[u8], vmar: HandleValue) -> (usize, usize) {
         let p_filesz = u64::from_le_bytes(ph[32..40].try_into().unwrap()) as usize;
 
         if p_filesz > 0 && p_offset + p_filesz <= data.len() {
-            check("vmo_write(seg)", unsafe {
+            check(
+                "vmo_write(seg)",
                 zx_vmo_write(
                     code_vmo,
-                    data[p_offset..].as_ptr(),
+                    &data[p_offset..p_offset + p_filesz],
                     (p_vaddr - elf_base) as u64,
-                    p_filesz,
-                )
-            });
+                ),
+            );
         }
     }
 
     // Make executable before mapping so PERM_EXECUTE is allowed.
     let mut exec_vmo: HandleValue = ZX_HANDLE_INVALID;
-    check("vmo_replace_as_executable", unsafe {
-        zx_vmo_replace_as_executable(code_vmo, ZX_HANDLE_INVALID, &mut exec_vmo)
-    });
+    check(
+        "vmo_replace_as_executable",
+        zx_vmo_replace_as_executable(code_vmo, ZX_HANDLE_INVALID, &mut exec_vmo),
+    );
     code_vmo = exec_vmo;
 
     // Map the entire VMO into the child process's VMAR.
@@ -661,6 +661,8 @@ fn load_elf(data: &[u8], vmar: HandleValue) -> (usize, usize) {
     let vm_flags = ZX_VM_MAP_RANGE | ZX_VM_PERM_READ | ZX_VM_PERM_WRITE | ZX_VM_PERM_EXECUTE;
 
     let mut mapped_addr: usize = 0;
+    // SAFETY: fresh mapping into the target process's VMAR — no live
+    // mapping is replaced.
     check("vmar_map(elf)", unsafe {
         zx_vmar_map(
             vmar,
@@ -701,20 +703,23 @@ fn load_flat(data: &[u8], vmar: HandleValue) -> (usize, usize) {
     let map_size = code_pages * page_size();
 
     let mut code_vmo: HandleValue = ZX_HANDLE_INVALID;
-    check("vmo_create", unsafe {
-        zx_vmo_create(map_size as u64, 0, &mut code_vmo)
-    });
-    check("vmo_write", unsafe {
-        zx_vmo_write(code_vmo, data.as_ptr(), 0, code_size)
-    });
+    check(
+        "vmo_create",
+        zx_vmo_create(map_size as u64, 0, &mut code_vmo),
+    );
+    check("vmo_write", zx_vmo_write(code_vmo, &data[..code_size], 0));
     let mut exec_vmo: HandleValue = ZX_HANDLE_INVALID;
-    check("vmo_replace_as_executable", unsafe {
-        zx_vmo_replace_as_executable(code_vmo, ZX_HANDLE_INVALID, &mut exec_vmo)
-    });
+    check(
+        "vmo_replace_as_executable",
+        zx_vmo_replace_as_executable(code_vmo, ZX_HANDLE_INVALID, &mut exec_vmo),
+    );
     code_vmo = exec_vmo;
 
     let code_base: usize = 0x10000;
     let mut entry_addr: usize = 0;
+    // SAFETY: fresh SPECIFIC mapping at code_base in the target
+    // process's VMAR — the range was just allocated, nothing live is
+    // replaced.
     check("vmar_map(flat)", unsafe {
         zx_vmar_map(
             vmar,

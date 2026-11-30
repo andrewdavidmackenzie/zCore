@@ -49,7 +49,7 @@ fn k_hotplug_test() {
 
     // Send "ut hotplug" command
     let cmd = b"ut hotplug";
-    let status = unsafe { zx_debug_send_command(resource_h, cmd.as_ptr(), cmd.len()) };
+    let status = zx_debug_send_command(resource_h, cmd);
     // The C++ test expects ZX_OK because Fuchsia runs in-kernel unit
     // tests. zCore accepts "ut <name>" as a stub returning OK. If the
     // resource validation or command parsing fails, that's the real bug.

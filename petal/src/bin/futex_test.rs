@@ -8,6 +8,7 @@
 
 extern crate petal;
 
+use zx::sys::raw;
 use zx::sys::*;
 
 fn pass(name: &[u8]) {
@@ -30,9 +31,7 @@ fn wait_value_mismatch() {
     let name = b"wait_value_mismatch";
     let futex_val: i32 = 42;
     // Expected value is 99 but actual is 42 -> BAD_STATE
-    let s = unsafe {
-        zx_futex_wait(&futex_val as *const i32, 99, 0, 0 /* deadline=0 */)
-    };
+    let s = zx_futex_wait(&futex_val, 99, 0, 0);
     if s != ZX_ERR_BAD_STATE {
         fail(name, b"expected BAD_STATE");
     }
@@ -42,7 +41,7 @@ fn wait_value_mismatch() {
 /// Wait with bad (null) address
 fn wait_bad_address() {
     let name = b"wait_bad_address";
-    let s = unsafe { zx_futex_wait(core::ptr::null(), 0, 0, 0) };
+    let s = unsafe { raw::zx_futex_wait(core::ptr::null(), 0, 0, 0) };
     // Should fail — null address is invalid
     if s == ZX_OK {
         fail(name, b"null address should fail");
@@ -56,7 +55,7 @@ fn misaligned_futex_addr() {
     // Create a buffer and use a misaligned pointer
     let buf = [0u8; 8];
     let misaligned = unsafe { buf.as_ptr().add(1) as *const i32 };
-    let s = unsafe { zx_futex_wait(misaligned, 0, 0, 0) };
+    let s = unsafe { raw::zx_futex_wait(misaligned, 0, 0, 0) };
     // Should fail with INVALID_ARGS (misaligned)
     if s == ZX_OK {
         fail(name, b"misaligned should fail");
@@ -68,7 +67,7 @@ fn misaligned_futex_addr() {
 fn wake_with_wake_count_zero() {
     let name = b"wake_with_wake_count_zero";
     let futex_val: i32 = 0;
-    let s = unsafe { zx_futex_wake(&futex_val as *const i32, 0) };
+    let s = zx_futex_wake(&futex_val, 0);
     if s != ZX_OK {
         fail(name, b"wake 0 should succeed");
     }
@@ -79,7 +78,7 @@ fn wake_with_wake_count_zero() {
 fn wakeup_address() {
     let name = b"wakeup_address";
     let futex_val: i32 = 0;
-    let s = unsafe { zx_futex_wake(&futex_val as *const i32, 1) };
+    let s = zx_futex_wake(&futex_val, 1);
     if s != ZX_OK {
         fail(name, b"wake should succeed");
     }
@@ -91,7 +90,7 @@ fn wait_timeout() {
     let name = b"wait_timeout";
     let futex_val: i32 = 0;
     // Expected value matches, deadline=0 -> should time out immediately
-    let s = unsafe { zx_futex_wait(&futex_val as *const i32, 0, 0, 0) };
+    let s = zx_futex_wait(&futex_val, 0, 0, 0);
     if s != ZX_ERR_TIMED_OUT {
         fail(name, b"expected TIMED_OUT");
     }
@@ -104,16 +103,14 @@ fn requeue_value_mismatch() {
     let wake_addr: i32 = 42;
     let requeue_addr: i32 = 0;
     // Value mismatch: actual=42, expected=99
-    let s = unsafe {
-        zx_futex_requeue(
-            &wake_addr as *const i32,
-            0,  // wake_count
-            99, // current_value (mismatches 42)
-            &requeue_addr as *const i32,
-            0, // requeue_count
-            0, // new_requeue_owner
-        )
-    };
+    let s = zx_futex_requeue(
+        &wake_addr,
+        0,  // wake_count
+        99, // current_value (mismatches 42)
+        &requeue_addr,
+        0, // requeue_count
+        0, // new_requeue_owner
+    );
     if s != ZX_ERR_BAD_STATE {
         fail(name, b"expected BAD_STATE");
     }
@@ -124,16 +121,10 @@ fn requeue_value_mismatch() {
 fn requeue_same_addr() {
     let name = b"requeue_same_addr";
     let futex_val: i32 = 0;
-    let s = unsafe {
-        zx_futex_requeue(
-            &futex_val as *const i32,
-            0,
-            0,
-            &futex_val as *const i32, // same address
-            0,
-            0,
-        )
-    };
+    let s = zx_futex_requeue(
+        &futex_val, 0, 0, &futex_val, // same address
+        0, 0,
+    );
     if s != ZX_ERR_INVALID_ARGS {
         fail(name, b"expected INVALID_ARGS");
     }

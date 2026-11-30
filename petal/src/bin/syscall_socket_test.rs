@@ -8,6 +8,7 @@
 
 extern crate petal;
 
+use zx::sys::raw;
 use zx::sys::*;
 
 // Socket options
@@ -84,7 +85,7 @@ fn assert_status(got: ZxStatus, expected: ZxStatus, name: &[u8], msg: &[u8]) {
 fn socket_create(options: u32) -> (HandleValue, HandleValue) {
     let mut h0: HandleValue = 0;
     let mut h1: HandleValue = 0;
-    let s = unsafe { zx_socket_create(options, &mut h0, &mut h1) };
+    let s = zx_socket_create(options, &mut h0, &mut h1);
     if s != ZX_OK {
         fail(b"socket_create", b"failed");
     }
@@ -99,28 +100,26 @@ fn write_without_write_right() {
     // Dup with READ only (no WRITE)
     let mut read_only: HandleValue = 0;
     assert_ok(
-        unsafe {
-            zx_handle_duplicate(
-                h0,
-                ZX_RIGHT_READ | ZX_RIGHT_WAIT | ZX_RIGHT_INSPECT,
-                &mut read_only,
-            )
-        },
+        zx_handle_duplicate(
+            h0,
+            ZX_RIGHT_READ | ZX_RIGHT_WAIT | ZX_RIGHT_INSPECT,
+            &mut read_only,
+        ),
         name,
         b"dup",
     );
 
     let mut actual: usize = 0;
     assert_status(
-        unsafe { zx_socket_write(read_only, 0, b"test".as_ptr(), 4, &mut actual) },
+        zx_socket_write(read_only, 0, b"test", &mut actual),
         ZX_ERR_ACCESS_DENIED,
         name,
         b"",
     );
 
-    unsafe { zx_handle_close(read_only) };
-    unsafe { zx_handle_close(h0) };
-    unsafe { zx_handle_close(h1) };
+    zx_handle_close(read_only);
+    zx_handle_close(h0);
+    zx_handle_close(h1);
     pass(name);
 }
 
@@ -132,13 +131,11 @@ fn read_without_read_right() {
     // Dup with WRITE only (no READ)
     let mut write_only: HandleValue = 0;
     assert_ok(
-        unsafe {
-            zx_handle_duplicate(
-                h0,
-                ZX_RIGHT_WRITE | ZX_RIGHT_WAIT | ZX_RIGHT_INSPECT,
-                &mut write_only,
-            )
-        },
+        zx_handle_duplicate(
+            h0,
+            ZX_RIGHT_WRITE | ZX_RIGHT_WAIT | ZX_RIGHT_INSPECT,
+            &mut write_only,
+        ),
         name,
         b"dup",
     );
@@ -146,15 +143,15 @@ fn read_without_read_right() {
     let mut buf = [0u8; 16];
     let mut actual: usize = 0;
     assert_status(
-        unsafe { zx_socket_read(write_only, 0, buf.as_mut_ptr(), buf.len(), &mut actual) },
+        zx_socket_read(write_only, 0, &mut buf, Some(&mut actual)),
         ZX_ERR_ACCESS_DENIED,
         name,
         b"",
     );
 
-    unsafe { zx_handle_close(write_only) };
-    unsafe { zx_handle_close(h0) };
-    unsafe { zx_handle_close(h1) };
+    zx_handle_close(write_only);
+    zx_handle_close(h0);
+    zx_handle_close(h1);
     pass(name);
 }
 
@@ -163,21 +160,17 @@ fn write_wrong_type() {
     let name = b"write_wrong_type";
     // Create a VMO (not a socket)
     let mut vmo_h: HandleValue = 0;
-    assert_ok(
-        unsafe { zx_vmo_create(4096, 0, &mut vmo_h) },
-        name,
-        b"vmo create",
-    );
+    assert_ok(zx_vmo_create(4096, 0, &mut vmo_h), name, b"vmo create");
 
     let mut actual: usize = 0;
     assert_status(
-        unsafe { zx_socket_write(vmo_h, 0, b"test".as_ptr(), 4, &mut actual) },
+        zx_socket_write(vmo_h, 0, b"test", &mut actual),
         ZX_ERR_WRONG_TYPE,
         name,
         b"",
     );
 
-    unsafe { zx_handle_close(vmo_h) };
+    zx_handle_close(vmo_h);
     pass(name);
 }
 
@@ -185,22 +178,18 @@ fn write_wrong_type() {
 fn read_wrong_type() {
     let name = b"read_wrong_type";
     let mut vmo_h: HandleValue = 0;
-    assert_ok(
-        unsafe { zx_vmo_create(4096, 0, &mut vmo_h) },
-        name,
-        b"vmo create",
-    );
+    assert_ok(zx_vmo_create(4096, 0, &mut vmo_h), name, b"vmo create");
 
     let mut buf = [0u8; 16];
     let mut actual: usize = 0;
     assert_status(
-        unsafe { zx_socket_read(vmo_h, 0, buf.as_mut_ptr(), buf.len(), &mut actual) },
+        zx_socket_read(vmo_h, 0, &mut buf, Some(&mut actual)),
         ZX_ERR_WRONG_TYPE,
         name,
         b"",
     );
 
-    unsafe { zx_handle_close(vmo_h) };
+    zx_handle_close(vmo_h);
     pass(name);
 }
 
@@ -210,14 +199,14 @@ fn invalid_handles() {
 
     let mut actual: usize = 0;
     assert_status(
-        unsafe { zx_socket_write(0xDEAD, 0, b"x".as_ptr(), 1, &mut actual) },
+        zx_socket_write(0xDEAD, 0, b"x", &mut actual),
         ZX_ERR_BAD_HANDLE,
         name,
         b"write bad handle",
     );
     let mut buf = [0u8; 1];
     assert_status(
-        unsafe { zx_socket_read(0xDEAD, 0, buf.as_mut_ptr(), 1, &mut actual) },
+        zx_socket_read(0xDEAD, 0, &mut buf, Some(&mut actual)),
         ZX_ERR_BAD_HANDLE,
         name,
         b"read bad handle",
@@ -233,13 +222,13 @@ fn write_from_bad_buffer() {
 
     let bad_ptr = 4096 as *const u8; // unmapped address
     let mut actual: usize = 0;
-    let s = unsafe { zx_socket_write(h0, 0, bad_ptr, 1, &mut actual) };
+    let s = unsafe { raw::zx_socket_write(h0, 0, bad_ptr, 1, &mut actual) };
     if s == ZX_OK {
         fail(name, b"write from bad buffer should fail");
     }
 
-    unsafe { zx_handle_close(h0) };
-    unsafe { zx_handle_close(h1) };
+    zx_handle_close(h0);
+    zx_handle_close(h1);
     pass(name);
 }
 
@@ -249,13 +238,13 @@ fn write_from_null_buffer() {
     let (h0, h1) = socket_create(ZX_SOCKET_STREAM);
 
     let mut actual: usize = 0;
-    let s = unsafe { zx_socket_write(h0, 0, core::ptr::null(), 1, &mut actual) };
+    let s = unsafe { raw::zx_socket_write(h0, 0, core::ptr::null(), 1, &mut actual) };
     if s == ZX_OK {
         fail(name, b"write from null should fail");
     }
 
-    unsafe { zx_handle_close(h0) };
-    unsafe { zx_handle_close(h1) };
+    zx_handle_close(h0);
+    zx_handle_close(h1);
     pass(name);
 }
 
@@ -266,20 +255,16 @@ fn read_into_null_buffer() {
 
     // Write some data first
     let mut actual: usize = 0;
-    assert_ok(
-        unsafe { zx_socket_write(h0, 0, b"data".as_ptr(), 4, &mut actual) },
-        name,
-        b"write",
-    );
+    assert_ok(zx_socket_write(h0, 0, b"data", &mut actual), name, b"write");
 
     // Read into null
-    let s = unsafe { zx_socket_read(h1, 0, core::ptr::null_mut(), 4, &mut actual) };
+    let s = unsafe { raw::zx_socket_read(h1, 0, core::ptr::null_mut(), 4, &mut actual) };
     if s == ZX_OK {
         fail(name, b"read into null should fail");
     }
 
-    unsafe { zx_handle_close(h0) };
-    unsafe { zx_handle_close(h1) };
+    zx_handle_close(h0);
+    zx_handle_close(h1);
     pass(name);
 }
 
@@ -289,28 +274,17 @@ fn get_property_rx_threshold_wrong_type() {
     // Use a VMO like the C++ original: VMOs carry GET_PROPERTY rights,
     // so the failure comes from the type check (WRONG_TYPE), not rights.
     let mut vmo_h: HandleValue = 0;
-    assert_ok(
-        unsafe { zx_vmo_create(4096, 0, &mut vmo_h) },
-        name,
-        b"vmo create",
-    );
+    assert_ok(zx_vmo_create(4096, 0, &mut vmo_h), name, b"vmo create");
 
-    let mut val: usize = 0;
+    let mut val = [0u8; 8];
     assert_status(
-        unsafe {
-            zx_object_get_property(
-                vmo_h,
-                ZX_PROP_SOCKET_RX_THRESHOLD,
-                &mut val as *mut _ as *mut u8,
-                core::mem::size_of::<usize>(),
-            )
-        },
+        zx_object_get_property(vmo_h, ZX_PROP_SOCKET_RX_THRESHOLD, &mut val),
         ZX_ERR_WRONG_TYPE,
         name,
         b"",
     );
 
-    unsafe { zx_handle_close(vmo_h) };
+    zx_handle_close(vmo_h);
     pass(name);
 }
 
@@ -320,28 +294,17 @@ fn set_property_rx_threshold_wrong_type() {
     // Use a VMO like the C++ original: VMOs carry SET_PROPERTY rights,
     // so the failure comes from the type check (WRONG_TYPE), not rights.
     let mut vmo_h: HandleValue = 0;
-    assert_ok(
-        unsafe { zx_vmo_create(4096, 0, &mut vmo_h) },
-        name,
-        b"vmo create",
-    );
+    assert_ok(zx_vmo_create(4096, 0, &mut vmo_h), name, b"vmo create");
 
-    let val: usize = 0;
+    let val = [0u8; 8];
     assert_status(
-        unsafe {
-            zx_object_set_property(
-                vmo_h,
-                ZX_PROP_SOCKET_RX_THRESHOLD,
-                &val as *const _ as *const u8,
-                core::mem::size_of::<usize>(),
-            )
-        },
+        zx_object_set_property(vmo_h, ZX_PROP_SOCKET_RX_THRESHOLD, &val),
         ZX_ERR_WRONG_TYPE,
         name,
         b"",
     );
 
-    unsafe { zx_handle_close(vmo_h) };
+    zx_handle_close(vmo_h);
     pass(name);
 }
 
@@ -353,9 +316,7 @@ fn disable_write_local() {
     // Disable write on the local endpoint: the `disposition` argument
     // controls THIS socket's writes (disposition_peer controls the peer's).
     assert_ok(
-        unsafe {
-            zx_socket_set_disposition(h0, 1 /* ZX_SOCKET_DISPOSITION_WRITE_DISABLED */, 0)
-        },
+        zx_socket_set_disposition(h0, 1 /* ZX_SOCKET_DISPOSITION_WRITE_DISABLED */, 0),
         name,
         b"disable write",
     );
@@ -363,14 +324,14 @@ fn disable_write_local() {
     // Write should fail with BAD_STATE
     let mut actual: usize = 0;
     assert_status(
-        unsafe { zx_socket_write(h0, 0, b"test".as_ptr(), 4, &mut actual) },
+        zx_socket_write(h0, 0, b"test", &mut actual),
         ZX_ERR_BAD_STATE,
         name,
         b"write after disable",
     );
 
-    unsafe { zx_handle_close(h0) };
-    unsafe { zx_handle_close(h1) };
+    zx_handle_close(h0);
+    zx_handle_close(h1);
     pass(name);
 }
 

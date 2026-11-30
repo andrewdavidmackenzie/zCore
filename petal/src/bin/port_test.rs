@@ -43,36 +43,26 @@ fn assert_status(got: ZxStatus, expected: ZxStatus, name: &[u8], msg: &[u8]) {
 fn port_queue_and_close() {
     let name = b"port_queue_and_close";
     let mut port: HandleValue = 0;
-    assert_ok(unsafe { zx_port_create(0, &mut port) }, name, b"create");
+    assert_ok(zx_port_create(0, &mut port), name, b"create");
 
-    // Queue a user packet (zeroed)
-    let mut packet = [0u8; PORT_PACKET_SIZE];
-    // Set key to 42 (u64 at offset 0)
-    packet[0..8].copy_from_slice(&42u64.to_ne_bytes());
-    // Set type to ZX_PKT_TYPE_USER (0) at offset 8 (u32)
-    // Type 0 = user packet
-
-    assert_ok(
-        unsafe { zx_port_queue(port, packet.as_ptr()) },
-        name,
-        b"queue",
-    );
+    // Queue a user packet (zeroed, key 42)
+    let packet = zx::sys::PortPacket {
+        key: 42,
+        ..Default::default()
+    };
+    assert_ok(zx_port_queue(port, &packet), name, b"queue");
 
     // Wait and read it back (timeout=0, should succeed immediately)
-    let mut recv = [0u8; PORT_PACKET_SIZE];
-    assert_ok(
-        unsafe { zx_port_wait(port, 0, recv.as_mut_ptr()) },
-        name,
-        b"wait",
-    );
+    let mut recv_struct = zx::sys::PortPacket::default();
+    assert_ok(zx_port_wait(port, 0, &mut recv_struct), name, b"wait");
 
     // Check key
-    let key = u64::from_ne_bytes(recv[0..8].try_into().unwrap());
+    let key = recv_struct.key;
     if key != 42 {
         fail(name, b"key mismatch");
     }
 
-    unsafe { zx_handle_close(port) };
+    zx_handle_close(port);
     pass(name);
 }
 
@@ -80,16 +70,16 @@ fn port_queue_and_close() {
 fn cancel_key() {
     let name = b"cancel_key";
     let mut port: HandleValue = 0;
-    assert_ok(unsafe { zx_port_create(0, &mut port) }, name, b"create");
+    assert_ok(zx_port_create(0, &mut port), name, b"create");
 
     // Cancel with key 0 — should succeed (nothing to cancel, but no error)
-    let s = unsafe { zx_port_cancel_key(port, 0, 0) };
+    let s = zx_port_cancel_key(port, 0, 0);
     // May return OK or NOT_FOUND depending on implementation
     if s != ZX_OK && s != ZX_ERR_NOT_FOUND {
         fail(name, b"unexpected error");
     }
 
-    unsafe { zx_handle_close(port) };
+    zx_handle_close(port);
     pass(name);
 }
 
@@ -97,7 +87,7 @@ fn cancel_key() {
 fn cancel_key_access_denied() {
     let name = b"cancel_key_access_denied";
     let mut port: HandleValue = 0;
-    assert_ok(unsafe { zx_port_create(0, &mut port) }, name, b"create");
+    assert_ok(zx_port_create(0, &mut port), name, b"create");
 
     // Reduce rights via replace, dropping WRITE — zx_port_cancel_key
     // requires it (the C++ Cancel* tests replace with
@@ -106,19 +96,19 @@ fn cancel_key_access_denied() {
     // (BASIC & !WAIT) | IO — include DUPLICATE but not WAIT.
     let mut ro: HandleValue = 0;
     assert_ok(
-        unsafe { zx_handle_replace(port, ZX_RIGHT_READ | ZX_RIGHT_INSPECT, &mut ro) },
+        zx_handle_replace(port, ZX_RIGHT_READ | ZX_RIGHT_INSPECT, &mut ro),
         name,
         b"replace",
     );
 
     assert_status(
-        unsafe { zx_port_cancel_key(ro, 0, 0) },
+        zx_port_cancel_key(ro, 0, 0),
         ZX_ERR_ACCESS_DENIED,
         name,
         b"",
     );
 
-    unsafe { zx_handle_close(ro) };
+    zx_handle_close(ro);
     pass(name);
 }
 
@@ -126,16 +116,16 @@ fn cancel_key_access_denied() {
 fn cancel_key_invalid_options() {
     let name = b"cancel_key_invalid_options";
     let mut port: HandleValue = 0;
-    assert_ok(unsafe { zx_port_create(0, &mut port) }, name, b"create");
+    assert_ok(zx_port_create(0, &mut port), name, b"create");
 
     assert_status(
-        unsafe { zx_port_cancel_key(port, 0xFF, 0) },
+        zx_port_cancel_key(port, 0xFF, 0),
         ZX_ERR_INVALID_ARGS,
         name,
         b"",
     );
 
-    unsafe { zx_handle_close(port) };
+    zx_handle_close(port);
     pass(name);
 }
 
@@ -144,31 +134,21 @@ fn port_edge_trigger_cancel() {
     let name = b"port_edge_trigger_cancel";
     let mut port: HandleValue = 0;
     let mut event: HandleValue = 0;
-    assert_ok(
-        unsafe { zx_port_create(0, &mut port) },
-        name,
-        b"port create",
-    );
-    assert_ok(
-        unsafe { zx_event_create(0, &mut event) },
-        name,
-        b"event create",
-    );
+    assert_ok(zx_port_create(0, &mut port), name, b"port create");
+    assert_ok(zx_event_create(0, &mut event), name, b"event create");
 
     // Subscribe to signal on event via port
     assert_ok(
-        unsafe {
-            zx_object_wait_async(event, port, 42, 1 << 24 /* USER_SIGNAL_0 */, 0)
-        },
+        zx_object_wait_async(event, port, 42, 1 << 24 /* USER_SIGNAL_0 */, 0),
         name,
         b"wait_async",
     );
 
     // Cancel the subscription
-    assert_ok(unsafe { zx_port_cancel(port, event, 42) }, name, b"cancel");
+    assert_ok(zx_port_cancel(port, event, 42), name, b"cancel");
 
-    unsafe { zx_handle_close(event) };
-    unsafe { zx_handle_close(port) };
+    zx_handle_close(event);
+    zx_handle_close(port);
     pass(name);
 }
 

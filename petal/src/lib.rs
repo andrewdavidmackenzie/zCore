@@ -74,18 +74,14 @@ impl Bootstrap {
         };
         let mut ab: u32 = 0;
         let mut ah: u32 = 0;
-        let s = unsafe {
-            zx::sys::zx_channel_read(
-                ch,
-                0,
-                b.data.as_mut_ptr(),
-                b.handles.as_mut_ptr(),
-                b.data.len() as u32,
-                b.handles.len() as u32,
-                &mut ab,
-                &mut ah,
-            )
-        };
+        let s = zx::sys::zx_channel_read(
+            ch,
+            0,
+            &mut b.data,
+            &mut b.handles,
+            Some(&mut ab),
+            Some(&mut ah),
+        );
         if s == 0 {
             b.data_len = ab as usize;
             b.num_handles = ah as usize;
@@ -95,18 +91,7 @@ impl Bootstrap {
                          ab: &mut u32,
                          ah: &mut u32|
              -> zircon_abi::errors::ZxStatus {
-                unsafe {
-                    zx::sys::zx_channel_read(
-                        ch,
-                        0,
-                        data.as_mut_ptr(),
-                        handles.as_mut_ptr(),
-                        data.len() as u32,
-                        handles.len() as u32,
-                        ab,
-                        ah,
-                    )
-                }
+                zx::sys::zx_channel_read(ch, 0, data, handles, Some(ab), Some(ah))
             };
             let mut data2 = alloc::vec![0u8; 512];
             let mut handles2 = alloc::vec![0u32; 16];
@@ -127,7 +112,7 @@ impl Bootstrap {
                 b.handles2 = handles2;
             }
         }
-        unsafe { zx::sys::zx_handle_close(ch) };
+        zx::sys::zx_handle_close(ch);
         if s != 0 {
             return None;
         }

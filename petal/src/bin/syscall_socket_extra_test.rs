@@ -36,19 +36,15 @@ fn shutdown_write() {
     let name = b"shutdown_write";
     let mut h0: HandleValue = 0;
     let mut h1: HandleValue = 0;
-    assert_ok(
-        unsafe { zx_socket_create(0, &mut h0, &mut h1) },
-        name,
-        b"create",
-    );
+    assert_ok(zx_socket_create(0, &mut h0, &mut h1), name, b"create");
 
     // Shutdown write on h0 (flag 1 = SHUTDOWN_WRITE)
-    assert_ok(unsafe { zx_socket_shutdown(h0, 1) }, name, b"shutdown");
+    assert_ok(zx_socket_shutdown(h0, 1), name, b"shutdown");
 
     // h0 can no longer write
     let data = b"fail";
     let mut actual: usize = 0;
-    let s = unsafe { zx_socket_write(h0, 0, data.as_ptr(), data.len(), &mut actual) };
+    let s = zx_socket_write(h0, 0, data, &mut actual);
     if s != ZX_ERR_BAD_STATE {
         fail(name, b"expected BAD_STATE after shutdown");
     }
@@ -56,7 +52,7 @@ fn shutdown_write() {
     // h1 can still write to h0
     let data2 = b"ok";
     assert_ok(
-        unsafe { zx_socket_write(h1, 0, data2.as_ptr(), data2.len(), &mut actual) },
+        zx_socket_write(h1, 0, data2, &mut actual),
         name,
         b"h1 write",
     );
@@ -64,8 +60,8 @@ fn shutdown_write() {
         fail(name, b"h1 write actual != 2");
     }
 
-    unsafe { zx_handle_close(h0) };
-    unsafe { zx_handle_close(h1) };
+    zx_handle_close(h0);
+    zx_handle_close(h1);
     pass(name);
 }
 

@@ -47,7 +47,7 @@ fn assert_ok(s: ZxStatus, name: &[u8], msg: &[u8]) {
 
 fn vmo_create_discardable(size: u64) -> HandleValue {
     let mut h: HandleValue = 0;
-    let s = unsafe { zx_vmo_create(size, ZX_VMO_DISCARDABLE, &mut h) };
+    let s = zx_vmo_create(size, ZX_VMO_DISCARDABLE, &mut h);
     if s != ZX_OK {
         fail(b"vmo_create_discardable", b"failed");
     }
@@ -62,7 +62,7 @@ fn create_discardable() {
     if h == 0 {
         fail(name, b"handle is 0");
     }
-    unsafe { zx_handle_close(h) };
+    zx_handle_close(h);
     pass(name);
 }
 
@@ -75,28 +75,25 @@ fn lock_unlock() {
     // Lock
     let mut lock_state = [0u8; LOCK_STATE_SIZE];
     assert_ok(
-        unsafe {
-            zx_vmo_op_range(
-                h,
-                ZX_VMO_OP_LOCK,
-                0,
-                page_size,
-                lock_state.as_mut_ptr(),
-                LOCK_STATE_SIZE,
-            )
-        },
+        zx_vmo_op_range(
+            h,
+            ZX_VMO_OP_LOCK,
+            0,
+            page_size,
+            &mut lock_state[..LOCK_STATE_SIZE],
+        ),
         name,
         b"lock",
     );
 
     // Unlock
     assert_ok(
-        unsafe { zx_vmo_op_range(h, ZX_VMO_OP_UNLOCK, 0, page_size, core::ptr::null_mut(), 0) },
+        zx_vmo_op_range(h, ZX_VMO_OP_UNLOCK, 0, page_size, &mut []),
         name,
         b"unlock",
     );
 
-    unsafe { zx_handle_close(h) };
+    zx_handle_close(h);
     pass(name);
 }
 
@@ -109,34 +106,31 @@ fn double_unlock() {
     // Lock
     let mut lock_state = [0u8; LOCK_STATE_SIZE];
     assert_ok(
-        unsafe {
-            zx_vmo_op_range(
-                h,
-                ZX_VMO_OP_LOCK,
-                0,
-                page_size,
-                lock_state.as_mut_ptr(),
-                LOCK_STATE_SIZE,
-            )
-        },
+        zx_vmo_op_range(
+            h,
+            ZX_VMO_OP_LOCK,
+            0,
+            page_size,
+            &mut lock_state[..LOCK_STATE_SIZE],
+        ),
         name,
         b"lock",
     );
 
     // First unlock
     assert_ok(
-        unsafe { zx_vmo_op_range(h, ZX_VMO_OP_UNLOCK, 0, page_size, core::ptr::null_mut(), 0) },
+        zx_vmo_op_range(h, ZX_VMO_OP_UNLOCK, 0, page_size, &mut []),
         name,
         b"unlock 1",
     );
 
     // Second unlock should fail
-    let s = unsafe { zx_vmo_op_range(h, ZX_VMO_OP_UNLOCK, 0, page_size, core::ptr::null_mut(), 0) };
+    let s = zx_vmo_op_range(h, ZX_VMO_OP_UNLOCK, 0, page_size, &mut []);
     if s == ZX_OK {
         fail(name, b"double unlock should fail");
     }
 
-    unsafe { zx_handle_close(h) };
+    zx_handle_close(h);
     pass(name);
 }
 
@@ -147,12 +141,12 @@ fn discardable_not_resizable() {
     let h = vmo_create_discardable(page_size);
 
     // Try to resize — should fail
-    let s = unsafe { zx_vmo_set_size(h, 2 * page_size) };
+    let s = zx_vmo_set_size(h, 2 * page_size);
     if s == ZX_OK {
         fail(name, b"resize should fail on discardable");
     }
 
-    unsafe { zx_handle_close(h) };
+    zx_handle_close(h);
     pass(name);
 }
 
@@ -161,28 +155,21 @@ fn lock_non_discardable_fails() {
     let name = b"lock_non_discardable_fails";
     let page_size = zx_system_get_page_size() as u64;
     let mut h: HandleValue = 0;
-    assert_ok(
-        unsafe { zx_vmo_create(page_size, 0, &mut h) },
-        name,
-        b"create",
-    );
+    assert_ok(zx_vmo_create(page_size, 0, &mut h), name, b"create");
 
     let mut lock_state = [0u8; LOCK_STATE_SIZE];
-    let s = unsafe {
-        zx_vmo_op_range(
-            h,
-            ZX_VMO_OP_LOCK,
-            0,
-            page_size,
-            lock_state.as_mut_ptr(),
-            LOCK_STATE_SIZE,
-        )
-    };
+    let s = zx_vmo_op_range(
+        h,
+        ZX_VMO_OP_LOCK,
+        0,
+        page_size,
+        &mut lock_state[..LOCK_STATE_SIZE],
+    );
     if s == ZX_OK {
         fail(name, b"lock on non-discardable should fail");
     }
 
-    unsafe { zx_handle_close(h) };
+    zx_handle_close(h);
     pass(name);
 }
 
@@ -196,47 +183,29 @@ fn nested_lock() {
     let mut ls1 = [0u8; LOCK_STATE_SIZE];
     let mut ls2 = [0u8; LOCK_STATE_SIZE];
     assert_ok(
-        unsafe {
-            zx_vmo_op_range(
-                h,
-                ZX_VMO_OP_LOCK,
-                0,
-                page_size,
-                ls1.as_mut_ptr(),
-                LOCK_STATE_SIZE,
-            )
-        },
+        zx_vmo_op_range(h, ZX_VMO_OP_LOCK, 0, page_size, &mut ls1[..LOCK_STATE_SIZE]),
         name,
         b"lock 1",
     );
     assert_ok(
-        unsafe {
-            zx_vmo_op_range(
-                h,
-                ZX_VMO_OP_LOCK,
-                0,
-                page_size,
-                ls2.as_mut_ptr(),
-                LOCK_STATE_SIZE,
-            )
-        },
+        zx_vmo_op_range(h, ZX_VMO_OP_LOCK, 0, page_size, &mut ls2[..LOCK_STATE_SIZE]),
         name,
         b"lock 2",
     );
 
     // Unlock twice
     assert_ok(
-        unsafe { zx_vmo_op_range(h, ZX_VMO_OP_UNLOCK, 0, page_size, core::ptr::null_mut(), 0) },
+        zx_vmo_op_range(h, ZX_VMO_OP_UNLOCK, 0, page_size, &mut []),
         name,
         b"unlock 1",
     );
     assert_ok(
-        unsafe { zx_vmo_op_range(h, ZX_VMO_OP_UNLOCK, 0, page_size, core::ptr::null_mut(), 0) },
+        zx_vmo_op_range(h, ZX_VMO_OP_UNLOCK, 0, page_size, &mut []),
         name,
         b"unlock 2",
     );
 
-    unsafe { zx_handle_close(h) };
+    zx_handle_close(h);
     pass(name);
 }
 

@@ -14,6 +14,7 @@
 
 extern crate petal;
 
+use zx::sys::raw;
 use zx::sys::*;
 
 /// `ZX_HANDLE_OP_MOVE` (kernel: channel.rs ZX_HANDLE_OP_MOVE = 0).
@@ -53,7 +54,7 @@ fn assert_status(got: ZxStatus, expected: ZxStatus, name: &[u8], msg: &[u8]) {
 fn channel_create() -> (HandleValue, HandleValue) {
     let mut h0: HandleValue = 0;
     let mut h1: HandleValue = 0;
-    let s = unsafe { zx_channel_create(0, &mut h0, &mut h1) };
+    let s = zx_channel_create(0, &mut h0, &mut h1);
     if s != ZX_OK {
         fail(b"channel_create", b"failed");
     }
@@ -62,7 +63,7 @@ fn channel_create() -> (HandleValue, HandleValue) {
 
 fn event_create() -> HandleValue {
     let mut ev: HandleValue = 0;
-    let s = unsafe { zx_event_create(0, &mut ev) };
+    let s = zx_event_create(0, &mut ev);
     if s != ZX_OK {
         fail(b"event_create", b"failed");
     }
@@ -87,32 +88,16 @@ fn write_etc_move_ok() {
     }];
     // 0 means "default/same rights" per the ABI check in the kernel
     // (`rights != SAME_RIGHTS` guards the conversion), so keep 0.
-    let s =
-        unsafe { zx_channel_write_etc(ch0, 0, core::ptr::null(), 0, dispositions.as_mut_ptr(), 1) };
+    let s = zx_channel_write_etc(ch0, 0, &[], &mut dispositions);
     assert_status(s, ZX_OK, name, b"expected OK for a valid MOVE");
     assert_status(dispositions[0].result, ZX_OK, name, b"disposition result");
     // Read it back from the peer end: the event handle arrived there.
-    let mut got: HandleValue = 0;
-    let s = unsafe {
-        zx_channel_read(
-            ch1,
-            0,
-            core::ptr::null_mut(),
-            &mut got,
-            0,
-            1,
-            core::ptr::null_mut(),
-            core::ptr::null_mut(),
-        )
-    };
+    let mut got = [0u32; 1];
+    let s = zx_channel_read(ch1, 0, &mut [], &mut got, None, None);
     if s != ZX_OK {
         fail(name, b"read back failed");
     }
-    unsafe {
-        zx_handle_close(got);
-        zx_handle_close(ch1);
-        zx_handle_close(ch0);
-    }
+
     pass(name);
 }
 
@@ -130,8 +115,7 @@ fn write_etc_invalid_rights_bit() {
         rights: 1 << 25, // undefined Rights bit
         result: 0,
     }];
-    let s =
-        unsafe { zx_channel_write_etc(ch0, 0, core::ptr::null(), 0, dispositions.as_mut_ptr(), 1) };
+    let s = zx_channel_write_etc(ch0, 0, &[], &mut dispositions);
     assert_status(s, ZX_ERR_INVALID_ARGS, name, b"expected INVALID_ARGS");
     assert_status(
         dispositions[0].result,
@@ -141,16 +125,14 @@ fn write_etc_invalid_rights_bit() {
     );
     // MOVE semantics: the source handle is consumed even on failure.
     let mut out: HandleValue = 0;
-    let s = unsafe { zx_handle_duplicate(ev, 0, &mut out) };
+    let s = zx_handle_duplicate(ev, 0, &mut out);
     assert_status(
         s,
         ZX_ERR_BAD_HANDLE,
         name,
         b"MOVE should consume the source",
     );
-    unsafe {
-        zx_handle_close(ch0);
-    }
+
     pass(name);
 }
 
@@ -177,8 +159,7 @@ fn write_etc_move_twice() {
             result: 0,
         },
     ];
-    let s =
-        unsafe { zx_channel_write_etc(ch0, 0, core::ptr::null(), 0, dispositions.as_mut_ptr(), 2) };
+    let s = zx_channel_write_etc(ch0, 0, &[], &mut dispositions);
     assert_status(s, ZX_ERR_BAD_HANDLE, name, b"expected BAD_HANDLE overall");
     let second = dispositions[1].result;
     assert_status(
@@ -187,9 +168,7 @@ fn write_etc_move_twice() {
         name,
         b"second disposition result",
     );
-    unsafe {
-        zx_handle_close(ch0);
-    }
+
     pass(name);
 }
 
@@ -205,13 +184,9 @@ fn write_etc_invalid_op() {
         rights: 0,
         result: 0,
     }];
-    let s =
-        unsafe { zx_channel_write_etc(ch0, 0, core::ptr::null(), 0, dispositions.as_mut_ptr(), 1) };
+    let s = zx_channel_write_etc(ch0, 0, &[], &mut dispositions);
     assert_status(s, ZX_ERR_INVALID_ARGS, name, b"expected INVALID_ARGS");
-    unsafe {
-        zx_handle_close(ev);
-        zx_handle_close(ch0);
-    }
+
     pass(name);
 }
 
@@ -227,13 +202,9 @@ fn write_etc_type_mismatch() {
         rights: 0,
         result: 0,
     }];
-    let s =
-        unsafe { zx_channel_write_etc(ch0, 0, core::ptr::null(), 0, dispositions.as_mut_ptr(), 1) };
+    let s = zx_channel_write_etc(ch0, 0, &[], &mut dispositions);
     assert_status(s, ZX_ERR_WRONG_TYPE, name, b"expected WRONG_TYPE");
-    unsafe {
-        zx_handle_close(ev);
-        zx_handle_close(ch0);
-    }
+
     pass(name);
 }
 
@@ -251,8 +222,7 @@ fn write_etc_dup_elevated_rights() {
         rights: ZX_RIGHT_EXECUTE,
         result: 0,
     }];
-    let s =
-        unsafe { zx_channel_write_etc(ch0, 0, core::ptr::null(), 0, dispositions.as_mut_ptr(), 1) };
+    let s = zx_channel_write_etc(ch0, 0, &[], &mut dispositions);
     assert_status(s, ZX_ERR_INVALID_ARGS, name, b"expected INVALID_ARGS");
     assert_status(
         dispositions[0].result,
@@ -262,25 +232,10 @@ fn write_etc_dup_elevated_rights() {
     );
     // Nothing may have been delivered: messages written via ch0
     // arrive at the PEER — an empty peer must return SHOULD_WAIT.
-    let mut got: HandleValue = 0;
-    let s = unsafe {
-        zx_channel_read(
-            ch1,
-            0,
-            core::ptr::null_mut(),
-            &mut got,
-            0,
-            1,
-            core::ptr::null_mut(),
-            core::ptr::null_mut(),
-        )
-    };
+    let mut got = [0u32; 1];
+    let s = zx_channel_read(ch1, 0, &mut [], &mut got, None, None);
     assert_status(s, ZX_ERR_SHOULD_WAIT, name, b"peer must be empty");
-    unsafe {
-        zx_handle_close(ev);
-        zx_handle_close(ch1);
-        zx_handle_close(ch0);
-    }
+
     pass(name);
 }
 
@@ -289,13 +244,15 @@ fn write_etc_dup_elevated_rights() {
 fn write_etc_null_dispositions() {
     let name = b"write_etc_null_dispositions";
     let (ch0, _ch1) = channel_create();
-    let s = unsafe { zx_channel_write_etc(ch0, 0, core::ptr::null(), 0, core::ptr::null_mut(), 2) };
+    // Deliberately-invalid pointer argument: only expressible via
+    // the raw binding (the safe API rejects it by construction).
+    let s = unsafe {
+        raw::zx_channel_write_etc(ch0, 0, core::ptr::null(), 0, core::ptr::null_mut(), 2)
+    };
     if s == ZX_OK {
         fail(name, b"NULL dispositions accepted");
     }
-    unsafe {
-        zx_handle_close(ch0);
-    }
+
     pass(name);
 }
 
@@ -335,8 +292,7 @@ fn write_etc_self_channel() {
         rights: 0,
         result: 0,
     }];
-    let s =
-        unsafe { zx_channel_write_etc(ch0, 0, core::ptr::null(), 0, dispositions.as_mut_ptr(), 1) };
+    let s = zx_channel_write_etc(ch0, 0, &[], &mut dispositions);
     assert_status(s, ZX_ERR_NOT_SUPPORTED, name, b"expected NOT_SUPPORTED");
     assert_status(
         dispositions[0].result,
@@ -344,9 +300,7 @@ fn write_etc_self_channel() {
         name,
         b"disposition result",
     );
-    unsafe {
-        zx_handle_close(ch0);
-    }
+
     pass(name);
 }
 
@@ -373,36 +327,17 @@ fn write_etc_dup_same_handle_twice() {
             result: 0,
         },
     ];
-    let s =
-        unsafe { zx_channel_write_etc(ch0, 0, core::ptr::null(), 0, dispositions.as_mut_ptr(), 2) };
+    let s = zx_channel_write_etc(ch0, 0, &[], &mut dispositions);
     assert_status(s, ZX_OK, name, b"expected OK for repeated DUP");
     // Read both copies back from the peer.
     let mut got: [HandleValue; 2] = [0; 2];
-    let s = unsafe {
-        zx_channel_read(
-            ch1,
-            0,
-            core::ptr::null_mut(),
-            got.as_mut_ptr(),
-            0,
-            2,
-            core::ptr::null_mut(),
-            core::ptr::null_mut(),
-        )
-    };
+    let s = zx_channel_read(ch1, 0, &mut [], &mut got, None, None);
     assert_status(s, ZX_OK, name, b"read back both copies");
     // The source must still be usable (DUP preserves it).
     let mut out: HandleValue = 0;
-    let s = unsafe { zx_handle_duplicate(ev, 0, &mut out) };
+    let s = zx_handle_duplicate(ev, 0, &mut out);
     assert_status(s, ZX_OK, name, b"DUP source must be preserved");
-    unsafe {
-        zx_handle_close(out);
-        zx_handle_close(got[0]);
-        zx_handle_close(got[1]);
-        zx_handle_close(ev);
-        zx_handle_close(ch1);
-        zx_handle_close(ch0);
-    }
+
     pass(name);
 }
 
@@ -426,7 +361,7 @@ fn get_info_raw(
     actual: &mut usize,
     avail: &mut usize,
 ) -> ZxStatus {
-    unsafe { zx_object_get_info(handle, topic, buf.as_mut_ptr(), buf.len(), actual, avail) }
+    zx_object_get_info(handle, topic, buf, actual, avail)
 }
 
 /// Type-specific topics against every wrong handle type: the kernel
@@ -438,7 +373,7 @@ fn get_info_topic_matrix() {
     let (ch0, _ch1) = channel_create();
     let ev = event_create();
     let mut vmo: HandleValue = 0;
-    let s = unsafe { zx_vmo_create(4096, 0, &mut vmo) };
+    let s = zx_vmo_create(4096, 0, &mut vmo);
     if s != ZX_OK {
         fail(name, b"vmo_create failed");
     }
@@ -513,9 +448,10 @@ fn get_info_topic_matrix() {
     let s = get_info_raw(ev, TOPIC_HANDLE_BASIC, &mut tiny, &mut actual, &mut avail);
     assert_status(s, ZX_ERR_BUFFER_TOO_SMALL, name, b"tiny buffer");
 
-    // NULL buffer with nonzero size on a record topic.
+    // NULL buffer with nonzero size on a record topic — only
+    // expressible via the raw binding.
     let s = unsafe {
-        zx_object_get_info(
+        raw::zx_object_get_info(
             ev,
             TOPIC_HANDLE_BASIC,
             core::ptr::null_mut(),
@@ -528,11 +464,6 @@ fn get_info_topic_matrix() {
         fail(name, b"NULL buffer accepted");
     }
 
-    unsafe {
-        zx_handle_close(vmo);
-        zx_handle_close(ev);
-        zx_handle_close(ch0);
-    }
     pass(name);
 }
 
@@ -548,7 +479,7 @@ fn task_wrong_handle_types() {
     let (ch0, _ch1) = channel_create();
     let ev = event_create();
     let mut vmo: HandleValue = 0;
-    let s = unsafe { zx_vmo_create(4096, 0, &mut vmo) };
+    let s = zx_vmo_create(4096, 0, &mut vmo);
     if s != ZX_OK {
         fail(name, b"vmo_create failed");
     }
@@ -557,28 +488,23 @@ fn task_wrong_handle_types() {
     let mut token: HandleValue = 0;
     let mut out: HandleValue = 0;
     for (handle, _) in wrong.iter() {
-        let s = unsafe { zx_task_kill(*handle) };
+        let s = zx_task_kill(*handle);
         assert_status(s, ZX_ERR_WRONG_TYPE, name, b"task_kill");
-        let s = unsafe { zx_task_suspend_token(*handle, &mut token) };
+        let s = zx_task_suspend_token(*handle, &mut token);
         assert_status(s, ZX_ERR_WRONG_TYPE, name, b"task_suspend_token");
-        let s = unsafe { zx_task_create_exception_channel(*handle, 0, &mut out) };
+        let s = zx_task_create_exception_channel(*handle, 0, &mut out);
         assert_status(s, ZX_ERR_WRONG_TYPE, name, b"exception_channel");
     }
 
     // Invalid handle values: BAD_HANDLE.
     let bad: HandleValue = 0xDEAD_BEEF;
-    let s = unsafe { zx_task_kill(bad) };
+    let s = zx_task_kill(bad);
     assert_status(s, ZX_ERR_BAD_HANDLE, name, b"kill bad handle");
-    let s = unsafe { zx_task_suspend_token(bad, &mut token) };
+    let s = zx_task_suspend_token(bad, &mut token);
     assert_status(s, ZX_ERR_BAD_HANDLE, name, b"suspend bad handle");
-    let s = unsafe { zx_task_create_exception_channel(bad, 0, &mut out) };
+    let s = zx_task_create_exception_channel(bad, 0, &mut out);
     assert_status(s, ZX_ERR_BAD_HANDLE, name, b"exception_channel bad handle");
 
-    unsafe {
-        zx_handle_close(vmo);
-        zx_handle_close(ev);
-        zx_handle_close(ch0);
-    }
     pass(name);
 }
 
@@ -592,21 +518,21 @@ fn vmo_vmar_edge_cases() {
     // Invalid creation options (bit 20 is outside
     // RESIZABLE|DISCARDABLE|UNBOUNDED): INVALID_ARGS.
     let mut vmo: HandleValue = 0;
-    let s = unsafe { zx_vmo_create(4096, 1 << 20, &mut vmo) };
+    let s = zx_vmo_create(4096, 1 << 20, &mut vmo);
     assert_status(s, ZX_ERR_INVALID_ARGS, name, b"invalid vmo options");
 
     // RESIZABLE and UNBOUNDED are mutually exclusive: INVALID_ARGS.
-    let s = unsafe { zx_vmo_create(4096, (1 << 1) | (1 << 4), &mut vmo) };
+    let s = zx_vmo_create(4096, (1 << 1) | (1 << 4), &mut vmo);
     assert_status(s, ZX_ERR_INVALID_ARGS, name, b"resizable+unbounded");
 
     // Typed operations on wrong handle types: WRONG_TYPE.
     let ev = event_create();
     let (ch0, _ch1) = channel_create();
     let mut buf = [0u8; 8];
-    let s = unsafe { zx_vmo_read(ev, buf.as_mut_ptr(), 0, 8) };
+    let s = zx_vmo_read(ev, &mut buf, 0);
     assert_status(s, ZX_ERR_WRONG_TYPE, name, b"vmo_read on event");
     let mut size: usize = 0;
-    let s = unsafe { zx_vmo_get_size(ch0, &mut size) };
+    let s = zx_vmo_get_size(ch0, &mut size);
     assert_status(s, ZX_ERR_WRONG_TYPE, name, b"vmo_get_size on channel");
 
     // VMAR map edges via the bootstrap root VMAR.
@@ -618,13 +544,15 @@ fn vmo_vmar_edge_cases() {
     if root_vmar == 0 {
         fail(name, b"no root vmar");
     }
-    let s = unsafe { zx_vmo_create(4096, 0, &mut vmo) };
+    let s = zx_vmo_create(4096, 0, &mut vmo);
     if s != ZX_OK {
         fail(name, b"vmo_create failed");
     }
 
     // Zero length: INVALID_ARGS.
     let mut addr: usize = 0;
+    // SAFETY: fresh mapping into the root VMAR; the zero length is
+    // rejected by the kernel before any mapping is installed.
     let s = unsafe {
         zx_vmar_map(
             root_vmar,
@@ -641,31 +569,25 @@ fn vmo_vmar_edge_cases() {
     }
 
     // Wrong VMAR handle type: WRONG_TYPE.
+    // SAFETY: fresh mapping (expected to fail on handle type).
     let s = unsafe { zx_vmar_map(ev, ZX_VM_PERM_READ, 0, vmo, 0, 4096, &mut addr) };
     assert_status(s, ZX_ERR_WRONG_TYPE, name, b"vmar_map on event");
 
     // VMO without ZX_RIGHT_MAP: ACCESS_DENIED. Strip the right via
     // zx_handle_replace (which also exercises replace semantics).
     let mut no_map: HandleValue = 0;
-    let s = unsafe {
-        zx_handle_replace(
-            vmo,
-            ZX_RIGHT_READ | ZX_RIGHT_DUPLICATE | ZX_RIGHT_TRANSFER,
-            &mut no_map,
-        )
-    };
+    let s = zx_handle_replace(
+        vmo,
+        ZX_RIGHT_READ | ZX_RIGHT_DUPLICATE | ZX_RIGHT_TRANSFER,
+        &mut no_map,
+    );
     if s != ZX_OK {
         fail(name, b"handle_replace failed");
     }
+    // SAFETY: fresh mapping (expected to fail on missing VMO right).
     let s = unsafe { zx_vmar_map(root_vmar, ZX_VM_PERM_READ, 0, no_map, 0, 4096, &mut addr) };
     assert_status(s, ZX_ERR_ACCESS_DENIED, name, b"map without MAP right");
 
-    unsafe {
-        zx_handle_close(no_map);
-        zx_handle_close(vmo);
-        zx_handle_close(ev);
-        zx_handle_close(ch0);
-    }
     pass(name);
 }
 
@@ -682,7 +604,7 @@ fn property_wrong_handle_types() {
     let (ch0, _ch1) = channel_create();
     let ev = event_create();
     let mut vmo: HandleValue = 0;
-    let s = unsafe { zx_vmo_create(4096, 0, &mut vmo) };
+    let s = zx_vmo_create(4096, 0, &mut vmo);
     if s != ZX_OK {
         fail(name, b"vmo_create failed");
     }
@@ -692,39 +614,34 @@ fn property_wrong_handle_types() {
     // dispatch (Fuchsia: get_dispatcher_with_rights with GET_PROPERTY,
     // then the typed match) — a channel lacks GET_PROPERTY, so
     // cross-type properties on it are ACCESS_DENIED.
-    let s = unsafe { zx_object_get_property(ch0, PROP_PROCESS_DEBUG_ADDR, value.as_mut_ptr(), 8) };
+    let s = zx_object_get_property(ch0, PROP_PROCESS_DEBUG_ADDR, &mut value);
     assert_status(s, ZX_ERR_ACCESS_DENIED, name, b"debug_addr on channel");
-    let s = unsafe { zx_object_get_property(ev, PROP_NAME, value.as_mut_ptr(), 8) };
+    let s = zx_object_get_property(ev, PROP_NAME, &mut value);
     assert_status(
         s,
         ZX_ERR_ACCESS_DENIED,
         name,
         b"name on event (no GET_PROPERTY)",
     );
-    let s = unsafe { zx_object_get_property(ch0, PROP_VMO_CONTENT_SIZE, value.as_mut_ptr(), 8) };
+    let s = zx_object_get_property(ch0, PROP_VMO_CONTENT_SIZE, &mut value);
     assert_status(s, ZX_ERR_ACCESS_DENIED, name, b"content_size on channel");
 
     // A VMO carries GET_PROPERTY: a process-scoped property on it
     // passes the rights gate and fails the typed dispatch — WRONG_TYPE.
-    let s = unsafe { zx_object_get_property(vmo, PROP_PROCESS_DEBUG_ADDR, value.as_mut_ptr(), 8) };
+    let s = zx_object_get_property(vmo, PROP_PROCESS_DEBUG_ADDR, &mut value);
     assert_status(s, ZX_ERR_WRONG_TYPE, name, b"debug_addr on vmo");
 
     // set_property with a cross-type handle: SET_PROPERTY rights
     // first — ACCESS_DENIED on a channel.
-    let s = unsafe { zx_object_set_property(ch0, PROP_PROCESS_DEBUG_ADDR, value.as_ptr(), 8) };
+    let s = zx_object_set_property(ch0, PROP_PROCESS_DEBUG_ADDR, &value);
     assert_status(s, ZX_ERR_ACCESS_DENIED, name, b"set debug_addr on channel");
 
     // Unknown property numbers on a handle that passes the rights
     // gate (the VMO): NOT_SUPPORTED — Fuchsia's get match default.
-    let s = unsafe { zx_object_get_property(vmo, 0, value.as_mut_ptr(), 8) };
+    let s = zx_object_get_property(vmo, 0, &mut value);
     assert_status(s, ZX_ERR_NOT_SUPPORTED, name, b"unknown property 0");
-    let s = unsafe { zx_object_get_property(vmo, 100, value.as_mut_ptr(), 8) };
+    let s = zx_object_get_property(vmo, 100, &mut value);
     assert_status(s, ZX_ERR_NOT_SUPPORTED, name, b"unknown property 100");
 
-    unsafe {
-        zx_handle_close(vmo);
-        zx_handle_close(ev);
-        zx_handle_close(ch0);
-    }
     pass(name);
 }

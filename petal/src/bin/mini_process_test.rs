@@ -42,7 +42,7 @@ fn get_koid(job_h: HandleValue) {
     let mut proc_h: HandleValue = 0;
     let mut vmar_h: HandleValue = 0;
     assert_ok(
-        unsafe { zx_process_create(job_h, pname.as_ptr(), 4, 0, &mut proc_h, &mut vmar_h) },
+        zx_process_create(job_h, &pname[..4], 0, &mut proc_h, &mut vmar_h),
         name,
         b"create",
     );
@@ -51,16 +51,13 @@ fn get_koid(job_h: HandleValue) {
     let mut actual: usize = 0;
     let mut avail: usize = 0;
     assert_ok(
-        unsafe {
-            zx_object_get_info(
-                proc_h,
-                ZX_INFO_HANDLE_BASIC,
-                buf.as_mut_ptr(),
-                32,
-                &mut actual,
-                &mut avail,
-            )
-        },
+        zx_object_get_info(
+            proc_h,
+            ZX_INFO_HANDLE_BASIC,
+            &mut buf[..32],
+            &mut actual,
+            &mut avail,
+        ),
         name,
         b"get_info",
     );
@@ -69,8 +66,8 @@ fn get_koid(job_h: HandleValue) {
         fail(name, b"koid is 0");
     }
 
-    unsafe { zx_handle_close(proc_h) };
-    unsafe { zx_handle_close(vmar_h) };
+    zx_handle_close(proc_h);
+    zx_handle_close(vmar_h);
     pass(name);
 }
 
@@ -78,21 +75,21 @@ fn get_koid(job_h: HandleValue) {
 fn duplicate_handle() {
     let name = b"duplicate_handle";
     let mut h: HandleValue = 0;
-    assert_ok(unsafe { zx_event_create(0, &mut h) }, name, b"create");
+    assert_ok(zx_event_create(0, &mut h), name, b"create");
 
     let mut dup: HandleValue = 0;
     assert_ok(
-        unsafe { zx_handle_duplicate(h, ZX_RIGHT_SAME_RIGHTS, &mut dup) },
+        zx_handle_duplicate(h, ZX_RIGHT_SAME_RIGHTS, &mut dup),
         name,
         b"dup",
     );
     if dup == 0 {
         fail(name, b"dup is 0");
     }
-    assert_ok(unsafe { zx_handle_check_valid(dup) }, name, b"dup valid");
+    assert_ok(zx_handle_check_valid(dup), name, b"dup valid");
 
-    unsafe { zx_handle_close(h) };
-    unsafe { zx_handle_close(dup) };
+    zx_handle_close(h);
+    zx_handle_close(dup);
     pass(name);
 }
 
@@ -103,7 +100,7 @@ fn create_thread(job_h: HandleValue) {
     let mut proc_h: HandleValue = 0;
     let mut vmar_h: HandleValue = 0;
     assert_ok(
-        unsafe { zx_process_create(job_h, pname.as_ptr(), 6, 0, &mut proc_h, &mut vmar_h) },
+        zx_process_create(job_h, &pname[..6], 0, &mut proc_h, &mut vmar_h),
         name,
         b"process create",
     );
@@ -111,7 +108,7 @@ fn create_thread(job_h: HandleValue) {
     let tname = b"thread\0";
     let mut thread_h: HandleValue = 0;
     assert_ok(
-        unsafe { zx_thread_create(proc_h, tname.as_ptr(), 6, 0, &mut thread_h) },
+        zx_thread_create(proc_h, &tname[..6], 0, &mut thread_h),
         name,
         b"thread create",
     );
@@ -119,9 +116,9 @@ fn create_thread(job_h: HandleValue) {
         fail(name, b"thread handle is 0");
     }
 
-    unsafe { zx_handle_close(thread_h) };
-    unsafe { zx_handle_close(proc_h) };
-    unsafe { zx_handle_close(vmar_h) };
+    zx_handle_close(thread_h);
+    zx_handle_close(proc_h);
+    zx_handle_close(vmar_h);
     pass(name);
 }
 
@@ -130,44 +127,16 @@ fn channel_communication() {
     let name = b"channel_communication";
     let mut h0: HandleValue = 0;
     let mut h1: HandleValue = 0;
-    assert_ok(
-        unsafe { zx_channel_create(0, &mut h0, &mut h1) },
-        name,
-        b"create",
-    );
+    assert_ok(zx_channel_create(0, &mut h0, &mut h1), name, b"create");
 
     let data = b"mini-msg";
-    assert_ok(
-        unsafe {
-            zx_channel_write(
-                h0,
-                0,
-                data.as_ptr(),
-                data.len() as u32,
-                core::ptr::null(),
-                0,
-            )
-        },
-        name,
-        b"write",
-    );
+    assert_ok(zx_channel_write(h0, 0, data, &[]), name, b"write");
 
     let mut buf = [0u8; 32];
     let mut ab: u32 = 0;
     let mut ah: u32 = 0;
     assert_ok(
-        unsafe {
-            zx_channel_read(
-                h1,
-                0,
-                buf.as_mut_ptr(),
-                core::ptr::null_mut(),
-                32,
-                0,
-                &mut ab,
-                &mut ah,
-            )
-        },
+        zx_channel_read(h1, 0, &mut buf, &mut [], Some(&mut ab), Some(&mut ah)),
         name,
         b"read",
     );
@@ -178,8 +147,8 @@ fn channel_communication() {
         fail(name, b"data mismatch");
     }
 
-    unsafe { zx_handle_close(h0) };
-    unsafe { zx_handle_close(h1) };
+    zx_handle_close(h0);
+    zx_handle_close(h1);
     pass(name);
 }
 
@@ -190,13 +159,13 @@ fn kill_process(job_h: HandleValue) {
     let mut proc_h: HandleValue = 0;
     let mut vmar_h: HandleValue = 0;
     assert_ok(
-        unsafe { zx_process_create(job_h, pname.as_ptr(), 4, 0, &mut proc_h, &mut vmar_h) },
+        zx_process_create(job_h, &pname[..4], 0, &mut proc_h, &mut vmar_h),
         name,
         b"create",
     );
-    assert_ok(unsafe { zx_task_kill(proc_h) }, name, b"kill");
-    unsafe { zx_handle_close(proc_h) };
-    unsafe { zx_handle_close(vmar_h) };
+    assert_ok(zx_task_kill(proc_h), name, b"kill");
+    zx_handle_close(proc_h);
+    zx_handle_close(vmar_h);
     pass(name);
 }
 
