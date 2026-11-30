@@ -276,7 +276,6 @@ impl ElfExt for ElfFile<'_> {
         false
     }
 
-    #[allow(unsafe_code)]
     fn relocate(&self, vmar: Arc<VmAddressRegion>) -> Result<(), &'static str> {
         // Try section-based lookup first (works for unstripped ELFs).
         // Fall back to PT_DYNAMIC-based lookup for stripped binaries.

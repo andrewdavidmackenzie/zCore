@@ -590,7 +590,6 @@ impl dyn KernelObject {
     /// fires immediately if signal already asserted, otherwise registers a
     /// callback that fires on the next matching signal change.
     /// If `timestamp` is true, the packet includes the current monotonic time.
-    #[allow(unsafe_code)]
     pub fn send_signal_to_port_async(
         self: &Arc<Self>,
         signal: Signal,
@@ -603,7 +602,6 @@ impl dyn KernelObject {
 
     /// Edge-triggered variant: only fires when signal transitions from
     /// deasserted to asserted (never fires immediately).
-    #[allow(unsafe_code)]
     pub fn send_signal_to_port_async_edge(
         self: &Arc<Self>,
         signal: Signal,
@@ -614,7 +612,6 @@ impl dyn KernelObject {
         self.send_signal_to_port_async_inner(signal, port, key, true, timestamp)
     }
 
-    #[allow(unsafe_code)]
     fn send_signal_to_port_async_inner(
         self: &Arc<Self>,
         signal: Signal,

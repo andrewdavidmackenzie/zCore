@@ -314,7 +314,6 @@ trait BufExt {
     ) -> ZxResult<usize>;
 }
 
-#[allow(unsafe_code)]
 impl BufExt for [u8] {
     // #536: zerocopy replaces the raw pointer casts. This also fixes
     // a latent soundness gap: the old reads validated SIZE but not

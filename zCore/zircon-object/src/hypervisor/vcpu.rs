@@ -116,9 +116,11 @@ impl From<rvm::MmioPacket> for PacketGuestMem {
 impl TryInto<PortPacket> for rvm::RvmExitPacket {
     type Error = ZxError;
 
-    #[allow(unsafe_code)]
     fn try_into(self) -> ZxResult<PortPacket> {
         use rvm::RvmExitPacketKind;
+        // SAFETY: `self.kind` is the discriminant of the rvm union
+        // `self.inner` — each arm converts exactly the field the kind
+        // names, so never an uninit read.
         let data = match self.kind {
             RvmExitPacketKind::GuestBell => {
                 PayloadRepr::GuestBell(unsafe { self.inner.bell.into() })

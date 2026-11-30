@@ -109,8 +109,7 @@ impl lock::lockgraph::LockFor<crate::vm::lock_order::VmObjectInnerLock> for VMOb
     }
 }
 
-/// Safety: all access to `inner` is protected by the shared `lock` Mutex.
-#[allow(unsafe_code)]
+/// SAFETY: all access to `inner` is protected by the shared `lock` Mutex.
 unsafe impl Sync for VMObjectPaged {}
 
 type WeakRef = Weak<VMObjectPaged>;
@@ -340,8 +339,7 @@ impl VMObjectPaged {
             lock: lock_ref.unwrap_or_else(|| Arc::new(YieldingMutex::new(()))),
             inner: core::cell::UnsafeCell::new(inner),
         });
-        // Safety: obj is not yet shared — we're the only holder of the Arc.
-        #[allow(unsafe_code)]
+        // SAFETY: obj is not yet shared — we're the only holder of the Arc.
         unsafe {
             (*obj.inner.get()).self_ref = Arc::downgrade(&obj);
         }
@@ -353,28 +351,27 @@ impl VMObjectPaged {
     /// Safety: the returned reference borrows `self`, so the MutexGuard
     /// (which is returned alongside) keeps the lock held for the
     /// reference's lifetime.
-    #[allow(unsafe_code)]
     fn get_inner(&self) -> (YieldingMutexGuard<'_, ()>, &VMObjectPagedInner) {
         let guard = self.lock.lock();
-        // Safety: lock is held, guaranteeing exclusive access.
+        // SAFETY: lock is held, guaranteeing exclusive access.
         let inner = unsafe { &*self.inner.get() };
         (guard, inner)
     }
 
     /// Get a mutable reference to inner, holding the clone-tree lock.
-    #[allow(unsafe_code, clippy::mut_from_ref)]
+    #[allow(clippy::mut_from_ref)]
     fn get_inner_mut(&self) -> (YieldingMutexGuard<'_, ()>, &mut VMObjectPagedInner) {
         let guard = self.lock.lock();
-        // Safety: lock is held, guaranteeing exclusive access.
+        // SAFETY: lock is held, guaranteeing exclusive access — the
+        // returned &mut borrows the guard's lifetime.
         let inner = unsafe { &mut *self.inner.get() };
         (guard, inner)
     }
 
     /// Borrow another node's inner immutably.
     ///
-    /// Safety: caller must hold the clone-tree lock (which is shared
+    /// SAFETY: caller must hold the clone-tree lock (which is shared
     /// across all nodes in the tree).
-    #[allow(unsafe_code)]
     #[inline(always)]
     fn borrow_inner(&self) -> &VMObjectPagedInner {
         unsafe { &*self.inner.get() }

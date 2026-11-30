@@ -228,8 +228,10 @@ impl PayloadRepr {
             PayloadRepr::PageRequest(page_request) => Payload { page_request },
         }
     }
-    #[allow(unsafe_code)]
     fn decode(type_: PacketType, data: &Payload) -> Self {
+        // SAFETY: `Payload` is a union whose active field is selected
+        // by the out-of-band `type_` discriminant — the match reads
+        // exactly the field `type_` names, so never an uninit read.
         unsafe {
             match type_ {
                 PacketType::User => PayloadRepr::User(data.user),
@@ -268,7 +270,6 @@ impl From<&PortPacket> for PortPacketRepr {
 }
 
 impl PartialEq for PacketGuestVcpu {
-    #[allow(unsafe_code)]
     fn eq(&self, other: &Self) -> bool {
         if !self.type_.eq(&other.type_)
             || !self._padding1.eq(&other._padding1)
@@ -276,6 +277,8 @@ impl PartialEq for PacketGuestVcpu {
         {
             return false;
         }
+        // SAFETY: the `type_` discriminant (compared equal above)
+        // selects the active `data` field in both packets.
         unsafe {
             match self.type_ {
                 PacketGuestVcpuType::VcpuInterrupt => self.data.interrupt.eq(&other.data.interrupt),
@@ -288,9 +291,10 @@ impl PartialEq for PacketGuestVcpu {
 impl Eq for PacketGuestVcpu {}
 
 impl Debug for PacketGuestVcpu {
-    #[allow(unsafe_code)]
     fn fmt(&self, f: &mut Formatter<'_>) -> core::fmt::Result {
         let mut out = f.debug_struct("PacketGuestVcpu");
+        // SAFETY: the `type_` discriminant selects the active `data`
+        // field.
         unsafe {
             match self.type_ {
                 PacketGuestVcpuType::VcpuInterrupt => out.field("data", &self.data.interrupt),
