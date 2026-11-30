@@ -7,6 +7,7 @@
 //! The callback is typically `console_input_push` from the HAL,
 //! which feeds the shared console input buffer.
 
+use crate::io::{Io, Pmio};
 use crate::scheme::Scheme;
 use alloc::boxed::Box;
 use lock::IrqLock;
@@ -40,13 +41,9 @@ impl Ps2Keyboard {
     /// Flushes any stale data from the i8042 output buffer.
     pub fn new(on_input: impl Fn(u8) + Send + Sync + 'static) -> Self {
         // Flush any stale bytes in the i8042 output buffer.
-        unsafe {
-            while x86_64::instructions::port::Port::<u8>::new(I8042_STATUS_PORT).read()
-                & STATUS_OUTPUT_FULL
-                != 0
-            {
-                let _ = x86_64::instructions::port::Port::<u8>::new(I8042_DATA_PORT).read();
-            }
+        // (Pmio is our safe port-I/O abstraction — no unsafe needed.)
+        while Pmio::<u8>::new(I8042_STATUS_PORT).read() & STATUS_OUTPUT_FULL != 0 {
+            let _ = Pmio::<u8>::new(I8042_DATA_PORT).read();
         }
 
         Self {
@@ -66,8 +63,8 @@ impl Scheme for Ps2Keyboard {
     }
 
     fn handle_irq(&self, _irq_num: usize) {
-        let scancode =
-            unsafe { x86_64::instructions::port::Port::<u8>::new(I8042_DATA_PORT).read() };
+        // (Pmio is our safe port-I/O abstraction — no unsafe needed.)
+        let scancode = Pmio::<u8>::new(I8042_DATA_PORT).read();
 
         let mut kbd = self.inner.lock();
         if let Ok(Some(event)) = kbd.add_byte(scancode) {

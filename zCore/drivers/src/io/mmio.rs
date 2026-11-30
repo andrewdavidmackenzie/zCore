@@ -136,6 +136,27 @@ impl RegBlock {
         addr
     }
 
+    /// Read a 16-bit register at `offset` (in bytes) from the block's base.
+    pub fn read16(&self, offset: usize) -> u16 {
+        let ptr = self.check(offset, 2, 2) as *const u16;
+        unsafe {
+            let val = core::ptr::read_volatile(ptr);
+            #[cfg(any(target_arch = "riscv32", target_arch = "riscv64"))]
+            core::arch::asm!("fence i,r", options(nostack, preserves_flags));
+            val
+        }
+    }
+
+    /// Write a 16-bit register at `offset` (in bytes) from the block's base.
+    pub fn write16(&self, offset: usize, value: u16) {
+        let ptr = self.check(offset, 2, 2) as *mut u16;
+        unsafe {
+            #[cfg(any(target_arch = "riscv32", target_arch = "riscv64"))]
+            core::arch::asm!("fence w,o", options(nostack, preserves_flags));
+            core::ptr::write_volatile(ptr, value);
+        }
+    }
+
     /// Read a 32-bit register at `offset` (in bytes) from the block's base.
     pub fn read32(&self, offset: usize) -> u32 {
         let ptr = self.check(offset, 4, 4) as *const u32;

@@ -1,9 +1,9 @@
 //! PL011 UART.
+use crate::io::RegBlock;
 use crate::scheme::{impl_event_scheme, Scheme, UartScheme};
 use crate::utils::EventListener;
 use crate::DeviceResult;
 use bitflags::*;
-use core::ptr;
 
 bitflags! {
     /// UARTFR
@@ -66,7 +66,11 @@ pub struct Pl011Uart {
 }
 
 impl Pl011Uart {
-    pub fn new(base: usize) -> Self {
+    /// # Safety
+    ///
+    /// `[base, base + 4 KiB)` must be mapped as this UART's MMIO
+    /// region (the board's `vm.rs` maps it with these bounds).
+    pub unsafe fn new(base: usize) -> Self {
         Self {
             inner: {
                 let inner = Pl011Inner::new(base);
@@ -82,7 +86,11 @@ impl Pl011Uart {
     ///
     /// The firmware is expected to have already configured the UART
     /// (baud rate, line control, FIFOs). Only enables the RX interrupt.
-    pub fn new_crlf(base: usize) -> Self {
+    ///
+    /// # Safety
+    ///
+    /// Same region contract as [`new`](Self::new).
+    pub unsafe fn new_crlf(base: usize) -> Self {
         Self {
             inner: {
                 let inner = Pl011Inner::new(base);
@@ -99,7 +107,11 @@ impl Pl011Uart {
     /// `uart_clock` is the input clock frequency in Hz (e.g. 48_000_000 for Pi 400).
     /// `baud_rate` is the desired baud rate (e.g. 9600).
     /// `crlf` controls whether `\r` is sent before `\n`.
-    pub fn new_with_baud(base: usize, uart_clock: u32, baud_rate: u32, crlf: bool) -> Self {
+    ///
+    /// # Safety
+    ///
+    /// Same region contract as [`new`](Self::new).
+    pub unsafe fn new_with_baud(base: usize, uart_clock: u32, baud_rate: u32, crlf: bool) -> Self {
         Self {
             inner: {
                 let inner = Pl011Inner::new(base);
@@ -121,7 +133,8 @@ impl Pl011Uart {
 }
 
 struct Pl011Inner {
-    base: usize,
+    /// The PL011 MMIO register block (4 KiB, per the board's mapping).
+    regs: RegBlock,
     // PL011 register offsets
     data_reg: u8,             // 0x00 UARTDR
     flag_reg: u8,             // 0x18 UARTFR
@@ -133,10 +146,18 @@ struct Pl011Inner {
     intr_clr_reg: u8,         // 0x44 UARTICR
 }
 
+/// PL011 register region size (one page — matches the board's
+/// `vm.rs` mapping of the UART).
+const PL011_REG_SIZE: usize = 0x1000;
+
 impl Pl011Inner {
-    pub fn new(base: usize) -> Pl011Inner {
+    /// # Safety
+    ///
+    /// `[base, base + 4 KiB)` must be mapped as this UART's MMIO
+    /// region (the board's `vm.rs` does, with these bounds).
+    pub unsafe fn new(base: usize) -> Pl011Inner {
         Pl011Inner {
-            base,
+            regs: RegBlock::new(base, PL011_REG_SIZE),
             data_reg: 0x00,
             flag_reg: 0x18,
             ibrd_reg: 0x24,
@@ -149,13 +170,11 @@ impl Pl011Inner {
     }
 
     fn read_reg(&self, register: u8) -> u16 {
-        unsafe { ptr::read_volatile((self.base + register as usize) as *mut u16) }
+        self.regs.read16(register as usize)
     }
 
     fn write_reg(&self, register: u8, data: u16) {
-        unsafe {
-            ptr::write_volatile((self.base + register as usize) as *mut u16, data);
-        }
+        self.regs.write16(register as usize, data)
     }
 
     /// Initialize the UART with a specific baud rate.
