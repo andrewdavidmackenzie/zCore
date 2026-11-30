@@ -106,17 +106,23 @@ pub(super) fn super_timer() {
     // because Apic::handle_irq already sent the timer's own EOI
     // before dispatching here and IRQ handlers never nest (they run
     // with IF=0).
-    ::drivers::irq::x86::Apic::with_local_apic(|lapic| {
+    let wedged = ::drivers::irq::x86::Apic::with_local_apic(|lapic| {
         let word = lapic.isr_word(X86_INT_IPI_WAKEUP / 32);
-        if word & (1 << (X86_INT_IPI_WAKEUP % 32)) != 0 {
-            error!(
-                "[ipi-wedge] CPU{}: wake IPI #{:#x} in-service without EOI — clearing",
-                super::cpu::cpu_id(),
-                X86_INT_IPI_WAKEUP
-            );
+        let wedged = word & (1 << (X86_INT_IPI_WAKEUP % 32)) != 0;
+        if wedged {
             lapic.eoi();
         }
+        wedged
     });
+    // Log after the guard drops — see interrupt.rs for the
+    // unbounded-console-poll rationale.
+    if wedged {
+        error!(
+            "[ipi-wedge] CPU{}: wake IPI #{:#x} in-service without EOI — cleared",
+            super::cpu::cpu_id(),
+            X86_INT_IPI_WAKEUP
+        );
+    }
 }
 
 /// Attempt recovery from a kernel-mode #GP by skipping the faulting

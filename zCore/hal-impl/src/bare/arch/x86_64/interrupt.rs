@@ -26,14 +26,19 @@ hal_fn_impl! {
                         stuck |= lapic.isr_word(reg);
                     }
                     if stuck != 0 {
-                        error!(
-                            "[isr-stuck] CPU{}: in-service {:#x} without a handler at hlt — EOIing",
-                            super::cpu::cpu_id(),
-                            stuck
-                        );
                         lapic.eoi();
                     }
                 });
+                // Log after the guard drops: the console logger polls
+                // the UART without a bound, and other CPUs needing
+                // EOI/timer/IPI must not spin behind it.
+                if stuck != 0 {
+                    error!(
+                        "[isr-stuck] CPU{}: in-service {:#x} without a handler at hlt — EOIed",
+                        super::cpu::cpu_id(),
+                        stuck
+                    );
+                }
             }
             let enable = interrupts::are_enabled();
             interrupts::enable_and_hlt();

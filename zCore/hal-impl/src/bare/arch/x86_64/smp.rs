@@ -76,14 +76,18 @@ pub fn init_executor_runtimes(bsp_id: u8, ap_ids: &[u32]) {
                 stuck |= lapic.isr_word(reg);
             }
             if stuck != 0 {
-                error!(
-                    "[isr-stuck] CPU{}: in-service {:#x} without a handler at hlt — EOIing",
-                    super::cpu::cpu_id(),
-                    stuck
-                );
                 lapic.eoi();
             }
         });
+        // Log after the guard drops — see interrupt.rs for the
+        // unbounded-console-poll rationale.
+        if stuck != 0 {
+            error!(
+                "[isr-stuck] CPU{}: in-service {:#x} without a handler at hlt — EOIed",
+                super::cpu::cpu_id(),
+                stuck
+            );
+        }
     });
 }
 
