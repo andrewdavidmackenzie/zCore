@@ -38,16 +38,16 @@ pub fn init() {
         // TSC Deadline mode: the APIC fires when RDTSC reaches the
         // value written to IA32_TSC_DEADLINE MSR. No divide or
         // initial count needed.
-        Apic::local_apic().set_timer_mode(TimerMode::TscDeadline);
-        Apic::local_apic().enable_timer();
+        Apic::with_local_apic(|lapic| lapic.set_timer_mode(TimerMode::TscDeadline));
+        Apic::with_local_apic(|lapic| lapic.enable_timer());
         // Arm with a 10ms backstop so we get periodic preemption.
         set_oneshot_timer(timer_now() + Duration::from_millis(10));
     } else {
         // Fallback: APIC one-shot mode with divide-by-1.
         // We'll reprogram the initial count on each set_oneshot_timer.
-        Apic::local_apic().set_timer_mode(TimerMode::OneShot);
-        Apic::local_apic().set_timer_divide(TimerDivide::Div1);
-        Apic::local_apic().enable_timer();
+        Apic::with_local_apic(|lapic| lapic.set_timer_mode(TimerMode::OneShot));
+        Apic::with_local_apic(|lapic| lapic.set_timer_divide(TimerDivide::Div1));
+        Apic::with_local_apic(|lapic| lapic.enable_timer());
         set_oneshot_timer(timer_now() + Duration::from_millis(10));
     }
 }
@@ -76,6 +76,6 @@ pub fn set_oneshot_timer(deadline: Duration) {
         };
         // Clamp to u32::MAX (APIC initial count is 32-bit).
         let count = remaining.min(u32::MAX as u64) as u32;
-        Apic::local_apic().set_timer_initial(count);
+        Apic::with_local_apic(|lapic| lapic.set_timer_initial(count));
     }
 }

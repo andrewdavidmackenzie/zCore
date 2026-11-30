@@ -109,10 +109,10 @@ pub(super) fn init() -> DeviceResult {
     // Put the APIC timer into a known state (periodic, stopped) so
     // UEFI's timer config doesn't cause stray interrupts. The actual
     // one-shot configuration happens later in timer::init().
-    Apic::local_apic().set_timer_mode(TimerMode::Periodic);
-    Apic::local_apic().set_timer_divide(TimerDivide::Div1);
-    Apic::local_apic().set_timer_initial(0); // count=0 stops the timer
-    Apic::local_apic().disable_timer();
+    Apic::with_local_apic(|lapic| lapic.set_timer_mode(TimerMode::Periodic));
+    Apic::with_local_apic(|lapic| lapic.set_timer_divide(TimerDivide::Div1));
+    Apic::with_local_apic(|lapic| lapic.set_timer_initial(0)); // count=0 stops the timer
+    Apic::with_local_apic(|lapic| lapic.disable_timer());
 
     crate::device_registry::add_device(Device::Irq(irq));
 

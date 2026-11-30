@@ -70,18 +70,23 @@ pub fn init_executor_runtimes(bsp_id: u8, ap_ids: &[u32]) {
     // in-service with no EOI, blocking all pending interrupts
     // (including wake IPIs) behind PPR and sleeping the CPU forever.
     executor::set_pre_hlt_hook(|| {
-        let lapic = ::drivers::irq::x86::Apic::local_apic();
         let mut stuck = 0u32;
-        for reg in 0..8 {
-            stuck |= lapic.isr_word(reg);
-        }
+        ::drivers::irq::x86::Apic::with_local_apic(|lapic| {
+            for reg in 0..8 {
+                stuck |= lapic.isr_word(reg);
+            }
+            if stuck != 0 {
+                lapic.eoi();
+            }
+        });
+        // Log after the guard drops — see interrupt.rs for the
+        // unbounded-console-poll rationale.
         if stuck != 0 {
             error!(
-                "[isr-stuck] CPU{}: in-service {:#x} without a handler at hlt — EOIing",
+                "[isr-stuck] CPU{}: in-service {:#x} without a handler at hlt — EOIed",
                 super::cpu::cpu_id(),
                 stuck
             );
-            lapic.eoi();
         }
     });
 }
@@ -408,7 +413,7 @@ extern "C" fn ap_entry() -> ! {
     // timer configs from firing before timer_init() runs. With
     // one-shot timers, a stale timer could fire during AP startup
     // (before the IDT is fully set up), causing a triple fault.
-    ::drivers::irq::x86::Apic::local_apic().disable_timer();
+    ::drivers::irq::x86::Apic::with_local_apic(|lapic| lapic.disable_timer());
 
     // Register this AP's APIC ID → logical core index mapping.
     let apic_id = raw_cpuid::CpuId::new()
@@ -539,7 +544,6 @@ pub fn boot_application_processors() {
         // Use broadcast IPIs (all-excluding-self) for simplicity.
         // This works when booting APs one at a time because we only
         // send SIPI after INIT, and only APs in SIPI-wait state respond.
-        let lapic = ::drivers::irq::x86::Apic::local_apic();
 
         let dbg_stack = data.stack_top;
         let dbg_entry = data.entry;
@@ -566,13 +570,16 @@ pub fn boot_application_processors() {
             .get_feature_info()
             .is_some_and(|f| f.has_x2apic());
         let dest = if is_x2apic { apic_id } else { apic_id << 24 };
-        lapic.send_init_ipi(dest);
+        // Each IPI re-acquires the APIC lock briefly — the delays
+        // between them never hold it (other CPUs' EOIs must not spin
+        // behind a sleeping holder).
+        ::drivers::irq::x86::Apic::with_local_apic(|lapic| lapic.send_init_ipi(dest));
         spin_delay_ms(10);
-        lapic.send_sipi(SIPI_VECTOR, dest);
+        ::drivers::irq::x86::Apic::with_local_apic(|lapic| lapic.send_sipi(SIPI_VECTOR, dest));
         spin_delay_us(200);
 
         if data.ap_ready.load(Ordering::SeqCst) == 0 {
-            lapic.send_sipi(SIPI_VECTOR, dest);
+            ::drivers::irq::x86::Apic::with_local_apic(|lapic| lapic.send_sipi(SIPI_VECTOR, dest));
             spin_delay_us(200);
         }
         let mut waited = 0u32;
