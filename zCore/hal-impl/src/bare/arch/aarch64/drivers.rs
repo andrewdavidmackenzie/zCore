@@ -94,9 +94,12 @@ pub fn init_early() {
     // hang if the PL011 BUSY flag stays set after disable (ARM TRM:
     // BUSY reflects transmitter state, undefined after CR disable).
     #[cfg(feature = "board-raspi400")]
-    let uart = Arc::new(Pl011Uart::new_crlf(phys_to_virt(PhysAddr::new(uart_base))));
+    // SAFETY: vm.rs maps [uart_vaddr, +UART_SIZE) as the UART's MMIO
+    // region before board init runs.
+    let uart = Arc::new(unsafe { Pl011Uart::new_crlf(phys_to_virt(PhysAddr::new(uart_base))) });
     #[cfg(not(feature = "board-raspi400"))]
-    let uart = Arc::new(Pl011Uart::new(phys_to_virt(PhysAddr::new(uart_base))));
+    // SAFETY: same UART region contract as above.
+    let uart = Arc::new(unsafe { Pl011Uart::new(phys_to_virt(PhysAddr::new(uart_base))) });
 
     log::info!("PL011 UART initialized");
 
