@@ -70,7 +70,10 @@ where
 /// (see e.g. `hal-impl`'s `vm.rs`). Every access through the block
 /// is then safe AND bounds-checked: a wrong register-offset constant
 /// panics instead of silently touching adjacent memory, and the
-/// offset's alignment is verified for the access width.
+/// EFFECTIVE address (`base + offset`) is verified to suit the access
+/// width — an unaligned base is fine for the widths it supports
+/// (e.g. 32-bit registers at `base = 0x1004`), but a misaligned
+/// access panics rather than causing undefined behavior.
 ///
 /// The block is a plain value describing a region (it does not own
 /// the mapping), so it is `Copy` and automatically `Send`/`Sync`.
@@ -100,8 +103,13 @@ impl RegBlock {
         RegBlock { base, len }
     }
 
-    /// Bounds- and alignment-check `offset` for an access of
-    /// `width` bytes, returning the register's address.
+    /// Bounds- and alignment-check an access of `width` bytes at
+    /// `offset`, returning the register's effective address. The
+    /// ALIGNMENT check is on the effective address (`base + offset`),
+    /// not just the offset: a caller may legitimately hold a
+    /// sub-region at an unaligned base (e.g. `base = 0x1004` for
+    /// 32-bit registers), and the volatile access is only sound when
+    /// the final address suits the access width.
     fn check(&self, offset: usize, width: usize, align: usize) -> usize {
         let end = offset.checked_add(width).unwrap_or_else(|| {
             panic!(
@@ -116,13 +124,16 @@ impl RegBlock {
             end,
             self.len
         );
+        let addr = self.base + offset;
         assert!(
-            offset.is_multiple_of(align),
-            "RegBlock: offset {:#x} is not {}-byte aligned",
+            addr.is_multiple_of(align),
+            "RegBlock: effective address {:#x} (base {:#x} + offset {:#x}) is not {}-byte aligned",
+            addr,
+            self.base,
             offset,
             align
         );
-        self.base + offset
+        addr
     }
 
     /// Read a 32-bit register at `offset` (in bytes) from the block's base.
