@@ -2004,9 +2004,10 @@ pub fn zx_job_create(parent: HandleValue, options: u32, out: &mut HandleValue) -
 /// division by the topic's record size), so the kernel can never
 /// read past `policy` (#536 review: the byte length was passed as
 /// the record count, making the kernel read `len` records —
-/// `len * record_size` bytes). V2 callers historically pass 16-byte
-/// slots (one 12-byte record plus 4 pad bytes); flooring keeps that
-/// layout working. An unknown topic is rejected here with
+/// `len * record_size` bytes). Records must be packed at the
+/// topic's record size; trailing bytes shorter than one record are
+/// ignored, so a single 16-byte V2 slot works, but multiple padded
+/// slots do not. An unknown topic is rejected here with
 /// `ZX_ERR_INVALID_ARGS`, matching the kernel.
 pub fn zx_job_set_policy(handle: HandleValue, options: u32, topic: u32, policy: &[u8]) -> ZxStatus {
     // Topic constants matching the kernel's `sys_job_set_policy`.

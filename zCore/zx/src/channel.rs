@@ -68,7 +68,11 @@ impl Channel {
             Some(&mut actual_bytes),
             Some(&mut actual_handles),
         ))?;
-        for (slot, raw) in handles.iter_mut().zip(raws) {
+        // Wrap only the handles the kernel actually received: slots
+        // past `actual_handles` keep the caller's existing contents
+        // (overwriting them would drop — and close — handles the
+        // caller still owns).
+        for (slot, raw) in handles.iter_mut().zip(raws).take(actual_handles as usize) {
             *slot = Handle::from_syscall(raw);
         }
         Ok((actual_bytes as usize, actual_handles as usize))
