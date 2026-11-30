@@ -2490,7 +2490,12 @@ impl VmMapping {
     /// writes to bypass dirty tracking (RemoveWrite case). Fixing
     /// this requires either changing the lock ordering or implementing
     /// a deferred retry mechanism. See #711.
-    pub(super) fn range_change(self: &Arc<Self>, offset: usize, len: usize, op: RangeChangeOp) {
+    pub(super) fn range_change(
+        self: &Arc<Self>,
+        offset: usize,
+        len: usize,
+        op: RangeChangeOp,
+    ) -> bool {
         // The mapping inner lock cannot always be acquired blocking:
         // RemoveWrite is called from commit_page_internal DURING
         // VmMapping::map's commit callback, which itself holds the
@@ -2525,10 +2530,28 @@ impl VmMapping {
             // waiting would self-deadlock. Skipping is CORRECT here:
             // the callback maps the page under the permissions it
             // just computed, so the invalidation it would perform is
-            // superseded. (A foreign mapping's callback cannot be the
-            // holder: range_change callers and the callback both run
-            // under the VMO lock, which serializes them.)
-            return;
+            // superseded. This MUST skip for BOTH operations: the
+            // callback's own post-insert Unmap (paged.rs
+            // commit_page_internal) targets the very PTE the callback
+            // is about to install — deferring it (CodeRabbit #924
+            // suggestion) unmaps the fresh mapping on drain and hangs
+            // the Rust zircon-tests memory_mapping suite (verified).
+            //
+            // Residual risk (documented, CodeRabbit #924 major): a
+            // decommit racing the interval between the paged
+            // implementation's VMO-guard release and map()'s
+            // callback_active clear can reach this skip and free a
+            // frame the callback is about to map. Closing it needs
+            // the callback's own invalidations distinguished from
+            // foreign ones inside commit_page_internal (thread
+            // callback context through the commit path) — tracked as
+            // follow-up; the observed #523 corruption goes through
+            // the deferred path, which this PR fixes.
+            //
+            // Returns false (not deferred): the decommit/resize paths
+            // may free the removed frame — this path cannot overlap
+            // them (both run under the VMO lock).
+            return false;
         } else {
             match self.inner.try_lock() {
                 Some(guard) => guard,
@@ -2551,7 +2574,14 @@ impl VmMapping {
                         spins += 1;
                         if spins >= DEFERRED_RANGE_CHANGE_SPINS {
                             defer_range_change(self, offset, len, op);
-                            return;
+                            // Deferred: the caller must NOT free any
+                            // physical frame whose stale PTE this
+                            // unmap would have invalidated — the PTE
+                            // stays installed until the drain applies
+                            // this entry (#523 sandbox-race root cause:
+                            // freed frames re-allocated zeroed under
+                            // stale PTEs → userspace reads-as-zeros).
+                            return true;
                         }
                         core::hint::spin_loop();
                     }
@@ -2591,6 +2621,10 @@ impl VmMapping {
                 }
             }
         }
+        // Applied (or nothing to apply): any frame the caller removes
+        // for this range is no longer referenced by PTEs — safe to
+        // free.
+        false
     }
 
     /// Handle page fault happened on this VmMapping.
@@ -3393,19 +3427,59 @@ const DEFERRED_RANGE_CHANGE_SPINS: u32 = 10_000;
 /// A deferred range-change invalidation: the mapping (weak, so a
 /// dropped mapping does not keep the queue alive), the byte range,
 /// and the operation to apply.
+/// A deferred range-change invalidation: the mapping (weak, so a
+/// dropped mapping does not keep the queue alive), the byte range,
+/// and the operation to apply. (Held inside
+/// `DeferredInvalidations::range_changes`.)
 type DeferredRangeChange = (alloc::sync::Weak<VmMapping>, usize, usize, RangeChangeOp);
 
-/// Deferred range-change invalidations that could not acquire the
-/// mapping lock (contended by our own eager-map commit callback).
-/// Drained before any task dispatch (executor loop drain hook) —
-/// see `drain_deferred_range_changes`.
-static DEFERRED_RANGE_CHANGES: lock::IrqLock<Vec<DeferredRangeChange>> =
-    lock::IrqLock::new(Vec::new());
+/// Deferred range-change invalidations plus the physical frames held
+/// until they apply — one structure under one lock so the drain's
+/// emptiness check and frame capture are atomic (CodeRabbit #924:
+/// separate queues let a frame be released while its unmap was still
+/// queued or in flight in another drain's local buffer).
+struct DeferredInvalidations {
+    /// The invalidations: mapping (weak, so a dropped mapping does
+    /// not keep the queue alive), the byte range, and the operation.
+    range_changes: alloc::vec::Vec<DeferredRangeChange>,
+    /// Physical frames whose release is held until every deferred
+    /// unmap has applied (#523 sandbox-race fix): a frame removed by
+    /// decommit/zero/resize while its mapping's unmap deferred still
+    /// has a stale PTE pointing at it — freeing it to the PMM lets
+    /// the next allocation reuse (and zero) it under that PTE, which
+    /// userspace observes as memory reads-as-zeros (the
+    /// component_manager sandbox_construction corruption family).
+    ///
+    /// Ordering invariant: producers enqueue the deferred unmap
+    /// BEFORE holding the frame (range_change's deferral pushes the
+    /// unmap, then the caller holds the frame). A drain that sees an
+    /// empty range_changes therefore knows every held frame's unmap
+    /// has applied — a frame being held right now always has its
+    /// unmap queued (keeping the queue non-empty) or already applied.
+    held_frames: alloc::vec::Vec<hal_impl::mem::PhysFrame>,
+}
+
+static DEFERRED_INVALIDATIONS: lock::IrqLock<DeferredInvalidations> =
+    lock::IrqLock::new(DeferredInvalidations {
+        range_changes: alloc::vec::Vec::new(),
+        held_frames: alloc::vec::Vec::new(),
+    });
 
 fn defer_range_change(mapping: &Arc<VmMapping>, offset: usize, len: usize, op: RangeChangeOp) {
-    DEFERRED_RANGE_CHANGES
+    DEFERRED_INVALIDATIONS
         .lock()
+        .range_changes
         .push((Arc::downgrade(mapping), offset, len, op));
+}
+
+/// Hold a frame until all deferred range-change invalidations have
+/// applied. Callers use this when a frame-removal path (decommit,
+/// zero, resize) saw any of its unmaps defer. Must be called AFTER
+/// the deferred unmap was enqueued (i.e. after `range_change`
+/// returned true) — see the ordering invariant on
+/// `DeferredInvalidations::held_frames`.
+pub fn hold_frame_for_deferred_unmaps(frame: hal_impl::mem::PhysFrame) {
+    DEFERRED_INVALIDATIONS.lock().held_frames.push(frame);
 }
 
 /// Drain deferred range-change invalidations. Called from the
@@ -3415,11 +3489,15 @@ fn defer_range_change(mapping: &Arc<VmMapping>, offset: usize, len: usize, op: R
 pub fn drain_deferred_range_changes() {
     // Re-entrancy guard: the drain itself calls range_change, whose
     // top-of-call drain would recurse forever on re-deferring entries.
+    // The flag is held through the frame-release capture below: an
+    // empty shared queue must not hide another drain's locally-held
+    // in-flight entries (CodeRabbit #924) — while DRAINING is set, no
+    // other drain can be between taking entries and applying them.
     static DRAINING: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
     if DRAINING.swap(true, core::sync::atomic::Ordering::SeqCst) {
         return;
     }
-    let pending: Vec<_> = core::mem::take(&mut *DEFERRED_RANGE_CHANGES.lock());
+    let pending: Vec<_> = core::mem::take(&mut DEFERRED_INVALIDATIONS.lock().range_changes);
 
     for (weak, offset, len, op) in pending {
         if let Some(mapping) = weak.upgrade() {
@@ -3427,6 +3505,34 @@ pub fn drain_deferred_range_changes() {
             // re-defers (a later drain picks it up).
             mapping.range_change(offset, len, op);
         }
+        // A dropped mapping: its page table died with it. Note
+        // (CodeRabbit #924, minor): there is a Drop-body-sized window
+        // where the last Arc has gone but Drop has not yet cleared
+        // the PTEs — releasing held frames here could race it.
+        // Deferring the release on a dying mapping was tried and
+        // REVERTED: under mapping churn a dying mapping appears on
+        // nearly every drain, the deferral becomes perpetual, held
+        // frames accumulate unboundedly and the PMM starves
+        // (core-tests hang at Threads.ReadingGeneralRegisterState,
+        // verified). Residual risk documented; the sound fix needs
+        // per-entry frame attribution so only the dying mapping's
+        // frames wait for its Drop.
     }
+    // Atomically decide and capture the release batch (single lock
+    // acquisition — the emptiness check and the frame take cannot be
+    // split by a producer). With DRAINING still set, no other drain
+    // holds taken entries, so an empty queue means every deferred
+    // unmap has applied; if entries re-deferred, the frames stay held
+    // for a later drain.
+    let release = {
+        let mut d = DEFERRED_INVALIDATIONS.lock();
+        if d.range_changes.is_empty() {
+            core::mem::take(&mut d.held_frames)
+        } else {
+            alloc::vec::Vec::new()
+        }
+    };
     DRAINING.store(false, core::sync::atomic::Ordering::SeqCst);
+    // Release held frames — every stale PTE over them is gone.
+    drop(release);
 }
