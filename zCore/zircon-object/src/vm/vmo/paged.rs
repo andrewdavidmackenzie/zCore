@@ -518,12 +518,24 @@ impl VMObjectTrait for VMObjectPaged {
                         inner.zero_markers.insert(block.block);
                     }
                     unwanted.push_back(block.block + inner.parent_offset / PAGE_SIZE);
-                    inner.frames.remove(&block.block);
+                    let removed = inner.frames.remove(&block.block);
+                    let mut deferred = false;
                     for map in inner.mappings.iter() {
                         if let Some(map) = map.upgrade() {
-                            map.range_change(block.block, 1, RangeChangeOp::Unmap);
+                            if map.range_change(block.block, 1, RangeChangeOp::Unmap) {
+                                deferred = true;
+                            }
                         }
                     }
+                    // #523: hold the removed frame if any unmap
+                    // deferred — the stale PTE must not outlive the
+                    // frame's ownership.
+                    if deferred {
+                        if let Some(state) = removed {
+                            crate::vm::hold_frame_for_deferred_unmaps(state.take());
+                        }
+                    }
+                    // else: `removed` drops here — PTEs invalidated.
                 }
             } else if inner.committed_pages_in_range(block.block, block.block + 1) != 0 {
                 // check whether this page is initialized, otherwise nothing should be done
@@ -667,19 +679,36 @@ impl VMObjectTrait for VMObjectPaged {
         }
         let start_page = offset / PAGE_SIZE;
         let page_count = len / PAGE_SIZE;
+        // Collect removed frames instead of dropping them inside
+        // `decommit` — their release must wait until the unmaps below
+        // actually apply (any deferred unmap leaves a stale PTE over
+        // the frame; freeing it lets the PMM reuse and zero it under
+        // that PTE — #523 sandbox-race reads-as-zeros).
+        let mut removed: alloc::vec::Vec<PageState> = alloc::vec::Vec::new();
         for i in 0..page_count {
-            inner.decommit(start_page + i);
+            if let Some(state) = inner.decommit(start_page + i) {
+                removed.push(state);
+            }
         }
         // Unmap decommitted pages from all mappings so stale PTEs
         // don't return the old physical page data. The next access
         // will page-fault and either re-commit or return zeros.
+        let mut deferred = false;
         for i in 0..page_count {
             for map in inner.mappings.iter() {
                 if let Some(map) = map.upgrade() {
-                    map.range_change(start_page + i, 1, RangeChangeOp::Unmap);
+                    if map.range_change(start_page + i, 1, RangeChangeOp::Unmap) {
+                        deferred = true;
+                    }
                 }
             }
         }
+        if deferred {
+            for state in removed {
+                crate::vm::hold_frame_for_deferred_unmaps(state.take());
+            }
+        }
+        // else: `removed` drops here — every PTE invalidated, safe.
         Ok(())
     }
 
@@ -980,21 +1009,33 @@ impl VMObjectTrait for VMObjectPaged {
 
     fn decommit_page(&self, page_idx: usize) {
         let (_guard, inner) = self.get_inner_mut();
-        if let Some(frame) = inner.frames.remove(&page_idx) {
+        if let Some(state) = inner.frames.remove(&page_idx) {
             // Don't decommit pinned pages.
-            if frame.pin_count > 0 {
-                inner.frames.insert(page_idx, frame);
+            if state.pin_count > 0 {
+                inner.frames.insert(page_idx, state);
                 return;
             }
             // Insert a zero marker so reads return zeros without
             // re-requesting from the pager.
             inner.zero_markers.insert(page_idx);
-            // Unmap from all mappings.
+            // Unmap from all mappings. If ANY unmap deferred (mapping
+            // lock contended), the frame must be HELD until the
+            // deferred drain applies it — freeing it now would leave
+            // a stale PTE over a PMM-reusable (re-zeroed) frame
+            // (#523 sandbox-race: userspace reads-as-zeros).
+            let mut deferred = false;
             for map in inner.mappings.iter() {
                 if let Some(map) = map.upgrade() {
-                    map.range_change(page_idx, 1, RangeChangeOp::Unmap);
+                    if map.range_change(page_idx, 1, RangeChangeOp::Unmap) {
+                        deferred = true;
+                    }
                 }
             }
+            if deferred {
+                crate::vm::hold_frame_for_deferred_unmaps(state.take());
+            }
+            // else: `state` drops here — every PTE over the frame is
+            // invalidated, safe to free.
         }
     }
 
@@ -1501,13 +1542,17 @@ impl VMObjectPagedInner {
         Ok(CommitResult::Ref(frame.frame.paddr()))
     }
 
-    fn decommit(&mut self, page_idx: usize) {
-        self.frames.remove(&page_idx);
-        // For pager-backed VMOs, insert a zero marker so reads
-        // return zeros instead of triggering SHOULD_WAIT.
+    /// Decommit a page: remove its frame (returned to the caller —
+    /// the caller is responsible for releasing it only after the
+    /// mappings' unmaps have applied) and insert a zero marker for
+    /// pager-backed VMOs so reads return zeros instead of triggering
+    /// SHOULD_WAIT.
+    fn decommit(&mut self, page_idx: usize) -> Option<PageState> {
+        let state = self.frames.remove(&page_idx)?;
         if self.pager_backed {
             self.zero_markers.insert(page_idx);
         }
+        Some(state)
     }
 
     fn range_change(&self, parent_offset: usize, parent_limit: usize, op: RangeChangeOp) {

@@ -2490,7 +2490,12 @@ impl VmMapping {
     /// writes to bypass dirty tracking (RemoveWrite case). Fixing
     /// this requires either changing the lock ordering or implementing
     /// a deferred retry mechanism. See #711.
-    pub(super) fn range_change(self: &Arc<Self>, offset: usize, len: usize, op: RangeChangeOp) {
+    pub(super) fn range_change(
+        self: &Arc<Self>,
+        offset: usize,
+        len: usize,
+        op: RangeChangeOp,
+    ) -> bool {
         // The mapping inner lock cannot always be acquired blocking:
         // RemoveWrite is called from commit_page_internal DURING
         // VmMapping::map's commit callback, which itself holds the
@@ -2528,7 +2533,11 @@ impl VmMapping {
             // superseded. (A foreign mapping's callback cannot be the
             // holder: range_change callers and the callback both run
             // under the VMO lock, which serializes them.)
-            return;
+            //
+            // Returns false (not deferred): the decommit/resize paths
+            // may free the removed frame — this path cannot overlap
+            // them (both run under the VMO lock).
+            return false;
         } else {
             match self.inner.try_lock() {
                 Some(guard) => guard,
@@ -2551,7 +2560,14 @@ impl VmMapping {
                         spins += 1;
                         if spins >= DEFERRED_RANGE_CHANGE_SPINS {
                             defer_range_change(self, offset, len, op);
-                            return;
+                            // Deferred: the caller must NOT free any
+                            // physical frame whose stale PTE this
+                            // unmap would have invalidated — the PTE
+                            // stays installed until the drain applies
+                            // this entry (#523 sandbox-race root cause:
+                            // freed frames re-allocated zeroed under
+                            // stale PTEs → userspace reads-as-zeros).
+                            return true;
                         }
                         core::hint::spin_loop();
                     }
@@ -2591,6 +2607,10 @@ impl VmMapping {
                 }
             }
         }
+        // Applied (or nothing to apply): any frame the caller removes
+        // for this range is no longer referenced by PTEs — safe to
+        // free.
+        false
     }
 
     /// Handle page fault happened on this VmMapping.
@@ -3408,6 +3428,23 @@ fn defer_range_change(mapping: &Arc<VmMapping>, offset: usize, len: usize, op: R
         .push((Arc::downgrade(mapping), offset, len, op));
 }
 
+/// Physical frames whose release is held until every deferred unmap
+/// has applied (#523 sandbox-race fix): a frame removed by
+/// decommit/zero/resize while its mapping's unmap deferred still has
+/// a stale PTE pointing at it — freeing it to the PMM lets the next
+/// allocation reuse (and zero) it under that PTE, which userspace
+/// observes as memory reads-as-zeros (the component_manager
+/// sandbox_construction corruption family).
+static DEFERRED_FRAME_RELEASES: lock::IrqLock<alloc::vec::Vec<hal_impl::mem::PhysFrame>> =
+    lock::IrqLock::new(alloc::vec::Vec::new());
+
+/// Hold a frame until all deferred range-change invalidations have
+/// applied. Callers use this when a frame-removal path (decommit,
+/// zero, resize) saw any of its unmaps defer.
+pub fn hold_frame_for_deferred_unmaps(frame: hal_impl::mem::PhysFrame) {
+    DEFERRED_FRAME_RELEASES.lock().push(frame);
+}
+
 /// Drain deferred range-change invalidations. Called from the
 /// executor loop's drain hook (before task dispatch) and at the top
 /// of range_change: guarantees a contended invalidation lands before
@@ -3429,4 +3466,11 @@ pub fn drain_deferred_range_changes() {
         }
     }
     DRAINING.store(false, core::sync::atomic::Ordering::SeqCst);
+    // Release held frames only when no deferred unmaps remain —
+    // every stale PTE over them is gone. If entries re-deferred, the
+    // frames stay held (the next drain retries).
+    if DEFERRED_RANGE_CHANGES.lock().is_empty() {
+        let held = core::mem::take(&mut *DEFERRED_FRAME_RELEASES.lock());
+        drop(held);
+    }
 }
