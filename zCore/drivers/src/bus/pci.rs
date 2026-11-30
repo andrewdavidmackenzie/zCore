@@ -1,8 +1,23 @@
-use super::{phys_to_virt, PAGE_SIZE};
+use super::phys_to_virt;
+#[cfg(all(
+    any(target_arch = "riscv64", target_arch = "aarch64"),
+    not(feature = "apic")
+))]
+use super::PAGE_SIZE;
 use crate::builder::IoMapper;
+#[cfg(all(
+    any(target_arch = "riscv64", target_arch = "aarch64"),
+    not(feature = "apic")
+))]
+use crate::io::RegBlock;
 use crate::{Device, DeviceError, DeviceResult};
 use alloc::{format, sync::Arc, vec::Vec};
 use hal::PhysAddr;
+#[cfg(all(
+    any(target_arch = "riscv64", target_arch = "aarch64"),
+    not(feature = "apic")
+))]
+use lock::IrqLock;
 use pci_types::capability::PciCapability;
 use pci_types::*;
 
@@ -21,6 +36,9 @@ impl ConfigRegionAccess for PciAccess {
             | ((address.device() as u32) << 11)
             | ((address.function() as u32) << 8)
             | ((offset as u32) & 0xFC);
+        // SAFETY: the 0xCF8/0xCFC port pair is the fixed x86 PCI
+        // config mechanism; the address word is fully constructed
+        // from validated PciAddress fields.
         unsafe {
             Port::new(0xCF8).write(addr);
             Port::new(0xCFC).read()
@@ -34,6 +52,8 @@ impl ConfigRegionAccess for PciAccess {
             | ((address.device() as u32) << 11)
             | ((address.function() as u32) << 8)
             | ((offset as u32) & 0xFC);
+        // SAFETY: the fixed x86 PCI config port pair; the address
+        // word is fully constructed from validated PciAddress fields.
         unsafe {
             Port::new(0xCF8).write(addr);
             Port::new(0xCFC).write(value);
@@ -41,8 +61,37 @@ impl ConfigRegionAccess for PciAccess {
     }
 }
 
-#[cfg(feature = "apic")]
-const PCI_BASE: usize = 0;
+/// ECAM (Enhanced Configuration Access Mechanism) region size:
+/// 256 buses × 32 devices × 8 functions × 4 KiB = 256 MiB.
+#[cfg(all(
+    any(target_arch = "riscv64", target_arch = "aarch64"),
+    not(feature = "apic")
+))]
+const ECAM_SIZE: usize = PAGE_SIZE * 256 * 32 * 8;
+
+/// The mapped ECAM region, published by [`init`] after the mapper
+/// validates it (#926). MMIO config access goes through this
+/// bounds-checked RegBlock: a wrong address computation fails the
+/// bounds check loudly instead of reading arbitrary memory, and an
+/// access before init fails instead of touching an unmapped address.
+#[cfg(all(
+    any(target_arch = "riscv64", target_arch = "aarch64"),
+    not(feature = "apic")
+))]
+static ECAM: IrqLock<RegBlock> = IrqLock::new(RegBlock::EMPTY);
+
+/// Offset of a config register within the ECAM region.
+#[cfg(all(
+    any(target_arch = "riscv64", target_arch = "aarch64"),
+    not(feature = "apic")
+))]
+#[inline]
+fn ecam_offset(address: PciAddress, offset: u16) -> usize {
+    ((address.bus() as usize) << 20)
+        | ((address.device() as usize) << 15)
+        | ((address.function() as usize) << 12)
+        | ((offset as usize) & 0xFFC)
+}
 
 /// MMIO-based PCI configuration space access (RISC-V, future aarch64).
 #[cfg(all(
@@ -80,21 +129,13 @@ impl ConfigRegionAccess for PciAccess {
 ))]
 impl ConfigRegionAccess for PciAccess {
     unsafe fn read(&self, address: PciAddress, offset: u16) -> u32 {
-        let addr = phys_to_virt(PhysAddr::new(PCI_BASE))
-            + (((address.bus() as usize) << 20)
-                | ((address.device() as usize) << 15)
-                | ((address.function() as usize) << 12)
-                | ((offset as usize) & 0xFFC));
-        unsafe { core::ptr::read_volatile(addr as *const u32) }
+        // Bounds- and alignment-checked through the RegBlock —
+        // see ECAM's comment (#926).
+        ECAM.lock().read32(ecam_offset(address, offset))
     }
 
     unsafe fn write(&self, address: PciAddress, offset: u16, value: u32) {
-        let addr = phys_to_virt(PhysAddr::new(PCI_BASE))
-            + (((address.bus() as usize) << 20)
-                | ((address.device() as usize) << 15)
-                | ((address.function() as usize) << 12)
-                | ((offset as usize) & 0xFFC));
-        unsafe { core::ptr::write_volatile(addr as *mut u32, value) }
+        ECAM.lock().write32(ecam_offset(address, offset), value)
     }
 }
 
@@ -160,10 +201,9 @@ fn scan_bus(access: &PciAccess) -> Vec<PciDeviceInfo> {
 /// Enable the PCI device and its MSI interrupt.
 /// Returns the assigned MSI interrupt number when applicable.
 ///
-/// # Safety
-///
-/// Caller must ensure PCI config space access is valid for `address`.
-unsafe fn enable_msi(address: PciAddress, access: &PciAccess) -> Option<usize> {
+/// `address` must come from the bus scan (a device that responded to
+/// config reads) — as all callers do.
+fn enable_msi(address: PciAddress, access: &PciAccess) -> Option<usize> {
     use core::sync::atomic::{AtomicU32, Ordering};
     use pci_types::capability::TriggerMode;
 
@@ -191,7 +231,9 @@ unsafe fn enable_msi(address: PciAddress, access: &PciAccess) -> Option<usize> {
     }
 
     if !msi_found {
-        // Enable MEM + bus mastering, set interrupt line
+        // SAFETY: config-space writes to a scanned (responding)
+        // device — the command register and interrupt line exist on
+        // every endpoint header.
         unsafe {
             access.write(address, 0x04, 0x6);
             access.write(address, 0x3c, 33);
@@ -225,7 +267,7 @@ fn init_driver(
             if let Some(endpoint) = EndpointHeader::from_header(header, access) {
                 if let Some(bar) = endpoint.bar(0, access) {
                     let (addr, _len) = bar.unwrap_mem();
-                    let irq = unsafe { enable_msi(dev.address, access) };
+                    let irq = enable_msi(dev.address, access);
                     let vaddr = phys_to_virt(PhysAddr::new(addr));
                     info!("Found ixgbe dev {:#x}, irq: {:?}", vaddr, irq);
                     return Err(DeviceError::NotSupported);
@@ -277,14 +319,30 @@ pub fn detach_driver(_address: &PciAddress) -> bool {
     false
 }
 
+/// Map the ECAM region through `mapper` (if mapped) and publish the
+/// bounds-checked [`RegBlock`] for MMIO config access (#926).
+/// Port-based x86 access needs no mapping — a no-op there.
+#[cfg(all(
+    any(target_arch = "riscv64", target_arch = "aarch64"),
+    not(feature = "apic")
+))]
+fn publish_ecam(mapper: &Arc<dyn IoMapper>) {
+    if let Some(vaddr) = mapper.query_or_map(PhysAddr::new(PCI_BASE), ECAM_SIZE) {
+        // SAFETY: the mapper just mapped/validated
+        // [vaddr, +ECAM_SIZE) as the ECAM region.
+        *ECAM.lock() = unsafe { RegBlock::new(vaddr, ECAM_SIZE) };
+    }
+}
+
+#[cfg(not(all(
+    any(target_arch = "riscv64", target_arch = "aarch64"),
+    not(feature = "apic")
+)))]
+fn publish_ecam(_mapper: &Arc<dyn IoMapper>) {}
+
 pub fn init(mapper: Option<Arc<dyn IoMapper>>) -> DeviceResult<Vec<Device>> {
     let access = PciAccess;
-    let mapper_driver = if let Some(m) = mapper {
-        m.query_or_map(PhysAddr::new(PCI_BASE), PAGE_SIZE * 256 * 32 * 8);
-        Some(m)
-    } else {
-        None
-    };
+    let mapper_driver = mapper.inspect(publish_ecam);
 
     let mut dev_list = Vec::new();
     let devices = scan_bus(&access);
