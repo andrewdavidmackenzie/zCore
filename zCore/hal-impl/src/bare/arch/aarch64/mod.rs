@@ -44,19 +44,20 @@ hal_fn_impl! {
                 #[cfg(not(feature = "board-raspi400"))]
                 const UART_VIRT: usize = 0xFFFF_0000_0900_0000;
 
-                let uart = UART_VIRT as *mut u32;
-                let fr = (UART_VIRT + 0x18) as *const u32;
+                // SAFETY: the early boot console's PL011 register
+                // page — the board's fixed UART base inside the
+                // direct map, available from reset; DR (0x00) and
+                // FR (0x18) are within the 4 KiB block.
+                let uart = unsafe { ::drivers::io::RegBlock::new(UART_VIRT, 0x1000) };
                 for c in s.bytes() {
-                    unsafe {
-                        #[cfg(feature = "board-raspi400")]
-                        if c == b'\n' {
-                            while core::ptr::read_volatile(fr) & (1 << 5) != 0 {}
-                            core::ptr::write_volatile(uart, b'\r' as u32);
-                        }
-                        // Wait for TX FIFO not full (UARTFR bit 5 = TXFF)
-                        while core::ptr::read_volatile(fr) & (1 << 5) != 0 {}
-                        core::ptr::write_volatile(uart, c as u32);
+                    #[cfg(feature = "board-raspi400")]
+                    if c == b'\n' {
+                        while uart.read32(0x18) & (1 << 5) != 0 {}
+                        uart.write32(0x00, b'\r' as u32);
                     }
+                    // Wait for TX FIFO not full (UARTFR bit 5 = TXFF)
+                    while uart.read32(0x18) & (1 << 5) != 0 {}
+                    uart.write32(0x00, c as u32);
                 }
             }
         }

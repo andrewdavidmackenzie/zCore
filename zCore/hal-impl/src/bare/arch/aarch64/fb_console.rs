@@ -52,6 +52,10 @@ pub fn init() {
 
     // Clear screen to solid black so it's obvious we reached rust_main.
     // This overwrites the debug bars, but that's OK — we know boot works.
+    // SAFETY: framebuffer RAM is device-visible (the display
+    // controller scans it); volatile keeps the stores from being
+    // elided or reordered ahead of the cache flush below. The range
+    // is the FB's own [base, +FB_WIDTH*FB_HEIGHT*4).
     unsafe {
         let total_pixels = (FB_WIDTH * FB_HEIGHT) as usize;
         let ptr = base as *mut u32;
@@ -157,6 +161,7 @@ fn scroll_up(console: &mut FbConsole) {
         for y in scroll_lines..FB_HEIGHT as usize {
             for x in 0..FB_WIDTH as usize {
                 let off = y * stride + x * FB_BPP as usize;
+                // SAFETY: pixel store into the device-visible FB.
                 core::ptr::write_volatile(console.base.add(off) as *mut u32, 0xFF000000);
             }
         }
@@ -195,6 +200,9 @@ fn draw_char(console: &FbConsole, ch: u8, col: u32, row: u32) {
             let is_fg = (glyph_row >> (7 - dx)) & 1 != 0;
             let pixel: u32 = if is_fg { 0xFFFF_FFFF } else { 0xFF00_0000 };
             let off = (y0 + dy) * stride + (x0 + dx) * FB_BPP as usize;
+            // SAFETY: one pixel store into the device-visible FB
+            // (offset within the mapped FB region), followed by its
+            // cache-line flush below.
             unsafe {
                 let addr = console.base.add(off);
                 core::ptr::write_volatile(addr as *mut u32, pixel);

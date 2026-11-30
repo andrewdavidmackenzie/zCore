@@ -142,6 +142,9 @@ hal_fn_impl! {
             //                   [3:0]   = SGI interrupt ID (0)
             let target_mask = 1u32 << cpuid;
             let sgir_val = target_mask << 16;
+            // SAFETY: one GICD_SGIR register write — the GICD page
+            // mapped by vm.rs (the gic_400 driver's own region);
+            // routing a software-generated interrupt to `cpuid`.
             unsafe {
                 core::ptr::write_volatile(gicd_sgir as *mut u32, sgir_val);
             }
