@@ -18,7 +18,6 @@ doc = false
 [features]
 # Print colorless logs
 colorless-log = []
-thead-maee = ["hal-impl/thead-maee"]
 # Bare-metal test kernel: runs the zircon-tests suite instead of a
 # user-space root process. Enables zircon-object's invariant asserts
 # (inv!, #888) so the suite checks them.
@@ -62,8 +61,6 @@ mock-uart = ["hal-impl/mock-uart"]
 virtio = ["hal-impl/virtio"]
 pci = ["hal-impl/pci"]
 uefi-boot = ["hal-impl/uefi-boot"]
-allwinner-drivers = ["hal-impl/allwinner-drivers"]
-fu740-drivers = ["hal-impl/fu740-drivers"]
 
 # --- Board presets (forwarded to hal-impl) ---
 # Same pass-through pattern as driver features. Target TOMLs specify

@@ -1,4 +1,6 @@
-# StarFive VisionFive RISC-V board (not actively tested)
+# StarFive VisionFive RISC-V board
+# Kept as the RISC-V hardware example (generic raw-boot path); not
+# built in CI — CI's RISC-V coverage is busybox.qemu-riscv64.
 arch = "riscv64"
 linker-script = "zCore/hal-impl/src/bare/arch/riscv/platform/linker.ld"
 drivers = ["riscv-intc", "riscv-plic"]

@@ -5,21 +5,13 @@ use crate::io::{Io, Mmio};
 use crate::prelude::IrqHandler;
 use crate::scheme::{IrqScheme, Scheme};
 use crate::{utils::IrqManager, DeviceError, DeviceResult};
-use cfg_if::cfg_if;
 use lock::IrqLock;
 
 const IRQ_RANGE: Range<usize> = 1..1024;
 
 const PLIC_PRIORITY_BASE: usize = 0x0;
-cfg_if! {
-    if #[cfg(feature = "fu740")] {
-        const PLIC_ENABLE_BASE: usize = 0x2000;
-        const PLIC_CONTEXT_BASE: usize = 0x20_0000;
-    } else {
-        const PLIC_ENABLE_BASE: usize = 0x2080;
-        const PLIC_CONTEXT_BASE: usize = 0x20_1000;
-    }
-}
+const PLIC_ENABLE_BASE: usize = 0x2080;
+const PLIC_CONTEXT_BASE: usize = 0x20_1000;
 const PLIC_CONTEXT_THRESHOLD: usize = 0x0;
 const PLIC_CONTEXT_CLAIM: usize = 0x4 / core::mem::size_of::<u32>();
 
@@ -43,9 +35,12 @@ impl PlicUnlocked {
     fn toggle(&mut self, irq_num: usize, enable: bool) {
         debug_assert!(IRQ_RANGE.contains(&irq_num));
         let hart_id = cpu_id() as usize;
-        let mmio = self
-            .enable_base
-            .add(PLIC_ENABLE_HART_OFFSET * hart_id + irq_num / 32);
+        // SAFETY: hart-scaled offset within the mapped PLIC enable
+        // region (hart_id < PLIC harts, irq_num < 1024).
+        let mmio = unsafe {
+            self.enable_base
+                .add(PLIC_ENABLE_HART_OFFSET * hart_id + irq_num / 32)
+        };
 
         let mask = 1 << (irq_num % 32);
         if enable {
@@ -58,10 +53,13 @@ impl PlicUnlocked {
     /// Ask the PLIC what type of interrupt is occurred on the current hart.
     fn pending_irq(&mut self) -> Option<usize> {
         let hart_id = cpu_id() as usize;
-        let irq_num = self
-            .context_base
-            .add(PLIC_CONTEXT_CLAIM_HART_OFFSET * hart_id + PLIC_CONTEXT_CLAIM)
-            .read() as usize;
+        // SAFETY: hart-scaled offset within the mapped PLIC context
+        // region.
+        let irq_num = unsafe {
+            self.context_base
+                .add(PLIC_CONTEXT_CLAIM_HART_OFFSET * hart_id + PLIC_CONTEXT_CLAIM)
+                .read()
+        } as usize;
         if irq_num == 0 {
             None
         } else {
@@ -73,23 +71,33 @@ impl PlicUnlocked {
     fn eoi(&mut self, irq_num: usize) {
         debug_assert!(IRQ_RANGE.contains(&irq_num));
         let hart_id = cpu_id() as usize;
-        self.context_base
-            .add(PLIC_CONTEXT_CLAIM + PLIC_CONTEXT_CLAIM_HART_OFFSET * hart_id)
-            .write(irq_num as _);
+        // SAFETY: hart-scaled offset within the mapped PLIC context
+        // region.
+        unsafe {
+            self.context_base
+                .add(PLIC_CONTEXT_CLAIM + PLIC_CONTEXT_CLAIM_HART_OFFSET * hart_id)
+                .write(irq_num as _);
+        }
     }
 
     /// Set the priority for the irq_num.
     fn set_priority(&mut self, irq_num: usize, priority: u8) {
         debug_assert!(IRQ_RANGE.contains(&irq_num));
-        self.priority_base.add(irq_num).write(priority as _);
+        // SAFETY: irq_num < 1024 stays within the mapped PLIC
+        // priority region.
+        unsafe { self.priority_base.add(irq_num).write(priority as _) };
     }
 
     /// Set current hart's priority threshold to 0.
     fn set_threshold(&mut self, threshold: u8) {
         let hart_id = cpu_id() as usize;
-        self.context_base
-            .add(PLIC_PRIORITY_HART_OFFSET * hart_id + PLIC_CONTEXT_THRESHOLD)
-            .write(threshold as _);
+        // SAFETY: hart-scaled offset within the mapped PLIC context
+        // region.
+        unsafe {
+            self.context_base
+                .add(PLIC_PRIORITY_HART_OFFSET * hart_id + PLIC_CONTEXT_THRESHOLD)
+                .write(threshold as _);
+        }
     }
 
     fn init_hart(&mut self) {

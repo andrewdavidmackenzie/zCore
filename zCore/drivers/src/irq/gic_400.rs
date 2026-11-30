@@ -1,3 +1,4 @@
+use crate::io::RegBlock;
 use crate::prelude::IrqHandler;
 use crate::scheme::{IrqScheme, Scheme};
 use crate::utils::IrqManager;
@@ -6,18 +7,26 @@ use lock::IrqLock;
 
 pub static GICC_SIZE: usize = 0x1000;
 pub static GICD_SIZE: usize = 0x1000;
-static GICD_CTLR: u32 = 0x000;
-static GICD_TYPER: u32 = 0x004;
-static GICD_IGROUPR: u32 = 0x080;
-static GICD_ISENABLER: u32 = 0x100;
-static GICD_ICENABLER: u32 = 0x180;
-static GICD_IPRIORITY: u32 = 0x400;
-static GICD_ITARGETSR: u32 = 0x800;
-static GICD_ICFGR: u32 = 0xc00;
-static GICC_IAR: u32 = 0x000c;
-static GICC_EOIR: u32 = 0x0010;
-static GICC_CTLR: u32 = 0x0000;
-static GICC_PMR: u32 = 0x0004;
+static GICD_CTLR: usize = 0x000;
+static GICD_TYPER: usize = 0x004;
+static GICD_IGROUPR: usize = 0x080;
+static GICD_ISENABLER: usize = 0x100;
+static GICD_ICENABLER: usize = 0x180;
+static GICD_IPRIORITY: usize = 0x400;
+static GICD_ITARGETSR: usize = 0x800;
+static GICD_ICFGR: usize = 0xc00;
+static GICC_IAR: usize = 0x000c;
+static GICC_EOIR: usize = 0x0010;
+static GICC_CTLR: usize = 0x0000;
+static GICC_PMR: usize = 0x0004;
+
+/// The CPU-interface register block, published at init for the IRQ
+/// trap path ([`get_irq_num`]) — the trap handler runs before any
+/// controller reference is reachable, but after board init has
+/// mapped the GICC region. `EMPTY` until then; every access to the
+/// empty block fails the bounds check loudly instead of touching an
+/// arbitrary address.
+static GICC_BLOCK: IrqLock<RegBlock> = IrqLock::new(RegBlock::EMPTY);
 
 pub struct IntController {
     gicc: GicCpuIf,
@@ -26,21 +35,21 @@ pub struct IntController {
 }
 
 struct GicDistIf {
-    pub address: usize,
-    pub ncpus: u32,
-    pub nirqs: u32,
+    regs: RegBlock,
+    ncpus: u32,
+    nirqs: u32,
 }
 
 struct GicCpuIf {
-    address: usize,
+    regs: RegBlock,
 }
 
 impl IntController {
-    pub fn new(gicc_base: usize, gicd_base: usize) -> Self {
+    pub fn new(gicc: RegBlock, gicd: RegBlock) -> Self {
         Self {
-            gicc: GicCpuIf { address: gicc_base },
+            gicc: GicCpuIf { regs: gicc },
             gicd: GicDistIf {
-                address: gicd_base,
+                regs: gicd,
                 ncpus: 0,
                 nirqs: 0,
             },
@@ -55,90 +64,84 @@ impl IntController {
     /// IRQs in Group 0 (secure), preventing delivery to non-secure EL1.
     /// Should be false on QEMU virt where the default Group 0 config works.
     fn init(&mut self, nonsecure_group1: bool) {
-        unsafe {
-            // Disable IRQ Distribution
-            self.gicd.write(GICD_CTLR, 0);
+        // Disable IRQ Distribution
+        self.gicd.regs.write32(GICD_CTLR, 0);
 
-            let typer = self.gicd.read(GICD_TYPER);
-            self.gicd.ncpus = ((typer & (0x7 << 5)) >> 5) + 1;
-            self.gicd.nirqs = ((typer & 0x1f) + 1) * 32;
+        let typer = self.gicd.regs.read32(GICD_TYPER);
+        self.gicd.ncpus = ((typer & (0x7 << 5)) >> 5) + 1;
+        self.gicd.nirqs = ((typer & 0x1f) + 1) * 32;
 
-            // Set all IRQs to Group 1 (non-secure) if requested
-            if nonsecure_group1 {
-                for irq in (0..self.gicd.nirqs).step_by(32) {
-                    self.gicd
-                        .write(GICD_IGROUPR + ((irq / 32) * 4), 0xffff_ffff);
-                }
-            }
-
-            // Set all SPIs to level triggered
-            for irq in (32..self.gicd.nirqs).step_by(16) {
-                self.gicd.write(GICD_ICFGR + ((irq / 16) * 4), 0);
-            }
-
-            // Disable all SPIs
-            for irq in (32..self.gicd.nirqs).step_by(32) {
+        // Set all IRQs to Group 1 (non-secure) if requested
+        if nonsecure_group1 {
+            for irq in (0..self.gicd.nirqs as usize).step_by(32) {
                 self.gicd
-                    .write(GICD_ICENABLER + ((irq / 32) * 4), 0xffff_ffff);
+                    .regs
+                    .write32(GICD_IGROUPR + ((irq / 32) * 4), 0xffff_ffff);
             }
+        }
 
-            // Affine all SPIs to CPU0 and set priorities for all IRQs
-            for irq in 0..self.gicd.nirqs {
-                if irq > 31 {
-                    let ext_offset = GICD_ITARGETSR + (4 * (irq / 4));
-                    let int_offset = irq % 4;
-                    let mut val = self.gicd.read(ext_offset);
-                    val |= 0b0000_0001 << (8 * int_offset);
-                    self.gicd.write(ext_offset, val);
-                }
+        // Set all SPIs to level triggered
+        for irq in (32..self.gicd.nirqs as usize).step_by(16) {
+            self.gicd.regs.write32(GICD_ICFGR + ((irq / 16) * 4), 0);
+        }
 
-                let ext_offset = GICD_IPRIORITY + (4 * (irq / 4));
+        // Disable all SPIs
+        for irq in (32..self.gicd.nirqs as usize).step_by(32) {
+            self.gicd
+                .regs
+                .write32(GICD_ICENABLER + ((irq / 32) * 4), 0xffff_ffff);
+        }
+
+        // Affine all SPIs to CPU0 and set priorities for all IRQs
+        for irq in 0..self.gicd.nirqs as usize {
+            if irq > 31 {
+                let ext_offset = GICD_ITARGETSR + (4 * (irq / 4));
                 let int_offset = irq % 4;
-                let mut val = self.gicd.read(ext_offset);
-                val |= 0b0000_0000 << (8 * int_offset);
-                self.gicd.write(ext_offset, val);
+                let mut val = self.gicd.regs.read32(ext_offset);
+                val |= 0b0000_0001 << (8 * int_offset);
+                self.gicd.regs.write32(ext_offset, val);
             }
 
-            // Enable CPU0's GIC interface
-            // Bit 0: EnableGrp1 (non-secure view of GICC_CTLR)
-            self.gicc.write(GICC_CTLR, 0x1);
+            let ext_offset = GICD_IPRIORITY + (4 * (irq / 4));
+            let int_offset = irq % 4;
+            let mut val = self.gicd.regs.read32(ext_offset);
+            val |= 0b0000_0000 << (8 * int_offset);
+            self.gicd.regs.write32(ext_offset, val);
+        }
 
-            // Set CPU0's Interrupt Priority Mask (allow all priorities)
-            self.gicc.write(GICC_PMR, 0xff);
+        // Enable CPU0's GIC interface
+        // Bit 0: EnableGrp1 (non-secure view of GICC_CTLR)
+        self.gicc.regs.write32(GICC_CTLR, 0x1);
 
-            // Enable IRQ distribution
-            if nonsecure_group1 {
-                // Enable Group 0 + Group 1
-                self.gicd.write(GICD_CTLR, 0x3);
-            } else {
-                // Enable Group 0 only (default for QEMU virt)
-                self.gicd.write(GICD_CTLR, 0x1);
-            }
+        // Set CPU0's Interrupt Priority Mask (allow all priorities)
+        self.gicc.regs.write32(GICC_PMR, 0xff);
+
+        // Enable IRQ distribution
+        if nonsecure_group1 {
+            // Enable Group 0 + Group 1
+            self.gicd.regs.write32(GICD_CTLR, 0x3);
+        } else {
+            // Enable Group 0 only (default for QEMU virt)
+            self.gicd.regs.write32(GICD_CTLR, 0x1);
         }
     }
 
     pub fn irq_enable(&self, irq: u32) {
-        unsafe {
-            let offset = GICD_ISENABLER + (4 * (irq / 32));
-            self.gicd.write(offset, 1 << (irq % 32));
-        }
+        let offset = GICD_ISENABLER + (4 * (irq as usize / 32));
+        self.gicd.regs.write32(offset, 1 << (irq % 32));
     }
 
     pub fn irq_disable(&self, irq: u32) {
-        unsafe {
-            let offset = GICD_ICENABLER + (4 * (irq / 32));
-            self.gicd.write(offset, 1 << (irq % 32));
-        }
+        let offset = GICD_ICENABLER + (4 * (irq as usize / 32));
+        self.gicd.regs.write32(offset, 1 << (irq % 32));
     }
 
     pub fn irq_eoi(&self, irq: u32) {
-        unsafe {
-            self.gicc.write(GICC_EOIR, irq);
-        }
+        self.gicc.regs.write32(GICC_EOIR, irq);
     }
 
     pub fn pending_irq(&self) -> usize {
-        let iar = unsafe { self.gicc.read(GICC_IAR) as usize };
+        let iar = self.gicc.regs.read32(GICC_IAR) as usize;
         if iar >= 0x3fe {
             usize::MAX
         } else {
@@ -192,42 +195,55 @@ impl IrqScheme for IntController {
     }
 }
 
-impl GicDistIf {
-    unsafe fn read(&self, reg: u32) -> u32 {
-        core::ptr::read_volatile((self.address + reg as usize) as *const u32)
-    }
-
-    unsafe fn write(&self, reg: u32, value: u32) {
-        core::ptr::write_volatile((self.address + reg as usize) as *mut u32, value);
-    }
-}
-
-impl GicCpuIf {
-    unsafe fn read(&self, reg: u32) -> u32 {
-        core::ptr::read_volatile((self.address + reg as usize) as *const u32)
-    }
-
-    unsafe fn write(&self, reg: u32, value: u32) {
-        core::ptr::write_volatile((self.address + reg as usize) as *mut u32, value);
-    }
-}
-
-pub fn init(gicc_base: usize, gicd_base: usize) -> IntController {
+/// Initialize with explicit Group 1 (non-secure) configuration.
+///
+/// # Safety
+///
+/// The caller must have mapped `[gicc_base, gicc_base + GICC_SIZE)`
+/// and `[gicd_base, gicd_base + GICD_SIZE)` as device memory — the
+/// board's `vm.rs` does this with these exact size constants before
+/// driver init runs.
+pub unsafe fn init(gicc_base: usize, gicd_base: usize) -> IntController {
     init_with_config(gicc_base, gicd_base, false)
 }
 
 /// Initialize with explicit Group 1 (non-secure) configuration.
 /// Set `nonsecure_group1` to true on hardware where firmware leaves IRQs in Group 0.
-pub fn init_nonsecure(gicc_base: usize, gicd_base: usize) -> IntController {
+///
+/// # Safety
+///
+/// Same contract as [`init`].
+pub unsafe fn init_nonsecure(gicc_base: usize, gicd_base: usize) -> IntController {
     init_with_config(gicc_base, gicd_base, true)
 }
 
-fn init_with_config(gicc_base: usize, gicd_base: usize, nonsecure_group1: bool) -> IntController {
-    let mut controller = IntController::new(gicc_base, gicd_base);
+unsafe fn init_with_config(
+    gicc_base: usize,
+    gicd_base: usize,
+    nonsecure_group1: bool,
+) -> IntController {
+    let gicc = RegBlock::new(gicc_base, GICC_SIZE);
+    let gicd = RegBlock::new(gicd_base, GICD_SIZE);
+    // Publish the CPU-interface block for the IRQ trap path
+    // (get_irq_num) — see GICC_BLOCK's comment.
+    *GICC_BLOCK.lock() = gicc;
+    let mut controller = IntController::new(gicc, gicd);
     controller.init(nonsecure_group1);
     controller
 }
 
-pub fn get_irq_num(gicc_base: usize, gicd_base: usize) -> usize {
-    IntController::new(gicc_base, gicd_base).pending_irq()
+/// Read the pending IRQ number from GICC_IAR.
+///
+/// Called from the IRQ trap handler on every interrupt. Reads
+/// through the [`RegBlock`] published at init time — safe and
+/// bounds-checked; before init (or on a spurious IRQ with no
+/// controller) the empty block's bounds check fails loudly rather
+/// than touching an arbitrary address.
+pub fn get_irq_num(_gicc_base: usize, _gicd_base: usize) -> usize {
+    let iar = GICC_BLOCK.lock().read32(GICC_IAR) as usize;
+    if iar >= 0x3fe {
+        usize::MAX
+    } else {
+        iar
+    }
 }

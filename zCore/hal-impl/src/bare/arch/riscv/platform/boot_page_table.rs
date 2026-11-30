@@ -1,5 +1,4 @@
 use super::consts::{kernel_mem_info, kernel_mem_probe};
-use cfg_if::cfg_if;
 use core::arch::{asm, naked_asm};
 use page_table::{MmuMeta, Pte, Sv39, VAddr, VmFlags, VmMeta, PPN};
 
@@ -13,15 +12,7 @@ impl BootPageTable {
 
     /// Initialize the boot page table based on the kernel's actual location.
     pub fn init(&mut self) {
-        cfg_if! {
-            if #[cfg(feature = "thead-maee")] {
-                const FLAGS: VmFlags<Sv39> = unsafe {
-                    VmFlags::from_raw(VmFlags::<Sv39>::build_from_str("DAG_XWRV").val() | (1 << 62))
-                };
-            } else {
-                const FLAGS: VmFlags<Sv39> = VmFlags::build_from_str("DAG_XWRV");
-            }
-        }
+        const FLAGS: VmFlags<Sv39> = VmFlags::build_from_str("DAG_XWRV");
 
         // Before boot page table initialization, pc must be in the physical address space,
         // so it is safe to locate the kernel address information.

@@ -4,8 +4,14 @@
 //! of MMIO (GICC). The distributor (GICD) and redistributor (GICR) are
 //! still MMIO.
 //!
+//! MMIO goes through [`RegBlock`] (#926): the register regions are
+//! validated once at construction (see [`init`]); every access below
+//! is safe and bounds-checked. The remaining `unsafe` blocks are
+//! irreducible system-register/`asm!` leaves.
+//!
 //! Reference: ARM GICv3 Architecture Specification (IHI0069)
 
+use crate::io::RegBlock;
 use crate::prelude::IrqHandler;
 use crate::scheme::{IrqScheme, Scheme};
 use crate::utils::IrqManager;
@@ -13,14 +19,14 @@ use crate::DeviceResult;
 use lock::IrqLock;
 
 // GICD register offsets (same as GICv2 for most)
-const GICD_CTLR: u32 = 0x000;
-const GICD_TYPER: u32 = 0x004;
-const GICD_IGROUPR: u32 = 0x080;
-const GICD_ISENABLER: u32 = 0x100;
-const GICD_ICENABLER: u32 = 0x180;
-const GICD_IPRIORITYR: u32 = 0x400;
-const GICD_ICFGR: u32 = 0xC00;
-const GICD_IROUTER: u32 = 0x6000; // GICD_IROUTER<n> at 0x6000 + 8*n (n = INTID)
+const GICD_CTLR: usize = 0x000;
+const GICD_TYPER: usize = 0x004;
+const GICD_IGROUPR: usize = 0x080;
+const GICD_ISENABLER: usize = 0x100;
+const GICD_ICENABLER: usize = 0x180;
+const GICD_IPRIORITYR: usize = 0x400;
+const GICD_ICFGR: usize = 0xC00;
+const GICD_IROUTER: usize = 0x6000; // GICD_IROUTER<n> at 0x6000 + 8*n (n = INTID)
 
 // GICD_CTLR bits (affinity routing enabled)
 const GICD_CTLR_ARE_NS: u32 = 1 << 4;
@@ -28,11 +34,11 @@ const GICD_CTLR_ENABLE_G1A: u32 = 1 << 1;
 const GICD_CTLR_ENABLE_G1NS: u32 = 1 << 0;
 
 // GICR register offsets (per-CPU redistributor)
-const GICR_WAKER: u32 = 0x014;
-const GICR_IGROUPR0: u32 = 0x10080; // SGI_base + 0x80
-const GICR_ISENABLER0: u32 = 0x10100; // SGI_base + 0x100
-const GICR_ICENABLER0: u32 = 0x10180; // SGI_base + 0x180
-const GICR_IPRIORITYR0: u32 = 0x10400; // SGI_base + 0x400
+const GICR_WAKER: usize = 0x014;
+const GICR_IGROUPR0: usize = 0x10080; // SGI_base + 0x80
+const GICR_ISENABLER0: usize = 0x10100; // SGI_base + 0x100
+const GICR_ICENABLER0: usize = 0x10180; // SGI_base + 0x180
+const GICR_IPRIORITYR0: usize = 0x10400; // SGI_base + 0x400
 
 // GICR_WAKER bits
 const GICR_WAKER_PROCESSOR_SLEEP: u32 = 1 << 1;
@@ -45,20 +51,17 @@ pub static GICD_SIZE: usize = 0x1_0000; // 64 KiB
 pub static GICR_SIZE: usize = 0x2_0000; // 128 KiB
 
 pub struct IntController {
-    gicd_base: usize,
-    gicr_base: usize,
+    gicd: RegBlock,
+    gicr: RegBlock,
     nirqs: u32,
     manager: IrqLock<IrqManager<1024>>,
 }
 
-unsafe impl Send for IntController {}
-unsafe impl Sync for IntController {}
-
 impl IntController {
-    pub fn new(gicd_base: usize, gicr_base: usize) -> Self {
+    pub fn new(gicd: RegBlock, gicr: RegBlock) -> Self {
         Self {
-            gicd_base,
-            gicr_base,
+            gicd,
+            gicr,
             nirqs: 0,
             manager: IrqLock::new(IrqManager::new(0..1024)),
         }
@@ -71,96 +74,95 @@ impl IntController {
 
     /// Phase 1: Enable system register interface at EL1.
     pub fn init_sre(&self) {
+        let sre = Self::read_icc_sre_el1();
+        Self::write_icc_sre_el1(sre | 0x1);
         unsafe {
-            let sre = Self::read_icc_sre_el1();
-            Self::write_icc_sre_el1(sre | 0x1);
             core::arch::asm!("isb", options(nostack, preserves_flags));
         }
     }
 
     /// Phase 2: Initialize the distributor (GICD).
     pub fn init_gicd(&mut self) {
-        unsafe {
-            // Disable distributor
-            self.gicd_write(GICD_CTLR, 0);
+        // Disable distributor
+        self.gicd.write32(GICD_CTLR, 0);
 
-            // Read number of interrupt lines
-            let typer = self.gicd_read(GICD_TYPER);
-            self.nirqs = ((typer & 0x1f) + 1) * 32;
+        // Read number of interrupt lines
+        let typer = self.gicd.read32(GICD_TYPER);
+        self.nirqs = ((typer & 0x1f) + 1) * 32;
 
-            // Set all SPIs to Group 1 (non-secure)
-            for irq in (32..self.nirqs).step_by(32) {
-                self.gicd_write(GICD_IGROUPR + (irq / 32) * 4, 0xFFFF_FFFF);
-            }
-
-            // Set all SPIs to level-triggered
-            for irq in (32..self.nirqs).step_by(16) {
-                self.gicd_write(GICD_ICFGR + (irq / 16) * 4, 0);
-            }
-
-            // Disable all SPIs
-            for irq in (32..self.nirqs).step_by(32) {
-                self.gicd_write(GICD_ICENABLER + (irq / 32) * 4, 0xFFFF_FFFF);
-            }
-
-            // Set all SPI priorities to default (0xA0)
-            for irq in (32..self.nirqs).step_by(4) {
-                self.gicd_write(GICD_IPRIORITYR + irq, 0xA0A0_A0A0);
-            }
-
-            // Route all SPIs to this CPU (affinity from MPIDR)
-            let mpidr: u64;
-            core::arch::asm!("mrs {}, mpidr_el1", out(reg) mpidr, options(nostack));
-            let affinity = (mpidr & 0xFF)
-                | ((mpidr >> 8) & 0xFF) << 8
-                | ((mpidr >> 16) & 0xFF) << 16
-                | ((mpidr >> 32) & 0xFF) << 32;
-            for irq in 32..self.nirqs {
-                let offset = GICD_IROUTER + irq * 8;
-                let addr = (self.gicd_base + offset as usize) as *mut u64;
-                core::ptr::write_volatile(addr, affinity);
-            }
-
-            // Enable distributor with ARE, Group 1A, Group 1NS
-            self.gicd_write(
-                GICD_CTLR,
-                GICD_CTLR_ARE_NS | GICD_CTLR_ENABLE_G1A | GICD_CTLR_ENABLE_G1NS,
-            );
+        // Set all SPIs to Group 1 (non-secure)
+        for irq in (32..self.nirqs as usize).step_by(32) {
+            self.gicd
+                .write32(GICD_IGROUPR + (irq / 32) * 4, 0xFFFF_FFFF);
         }
+
+        // Set all SPIs to level-triggered
+        for irq in (32..self.nirqs as usize).step_by(16) {
+            self.gicd.write32(GICD_ICFGR + (irq / 16) * 4, 0);
+        }
+
+        // Disable all SPIs
+        for irq in (32..self.nirqs as usize).step_by(32) {
+            self.gicd
+                .write32(GICD_ICENABLER + (irq / 32) * 4, 0xFFFF_FFFF);
+        }
+
+        // Set all SPI priorities to default (0xA0)
+        for irq in (32..self.nirqs as usize).step_by(4) {
+            self.gicd.write32(GICD_IPRIORITYR + irq, 0xA0A0_A0A0);
+        }
+
+        // Route all SPIs to this CPU (affinity from MPIDR)
+        let mpidr: u64;
+        unsafe {
+            core::arch::asm!("mrs {}, mpidr_el1", out(reg) mpidr, options(nostack));
+        }
+        let affinity = (mpidr & 0xFF)
+            | ((mpidr >> 8) & 0xFF) << 8
+            | ((mpidr >> 16) & 0xFF) << 16
+            | ((mpidr >> 32) & 0xFF) << 32;
+        for irq in 32..self.nirqs as usize {
+            self.gicd.write64(GICD_IROUTER + irq * 8, affinity);
+        }
+
+        // Enable distributor with ARE, Group 1A, Group 1NS
+        self.gicd.write32(
+            GICD_CTLR,
+            GICD_CTLR_ARE_NS | GICD_CTLR_ENABLE_G1A | GICD_CTLR_ENABLE_G1NS,
+        );
     }
 
     /// Phase 3: Initialize the redistributor (GICR).
     pub fn init_gicr(&self) {
-        unsafe {
-            // Wake up the redistributor
-            let waker = self.gicr_read(GICR_WAKER);
-            self.gicr_write(GICR_WAKER, waker & !GICR_WAKER_PROCESSOR_SLEEP);
-            // Wait for ChildrenAsleep to clear
-            for _ in 0..1_000_000 {
-                if self.gicr_read(GICR_WAKER) & GICR_WAKER_CHILDREN_ASLEEP == 0 {
-                    break;
-                }
+        // Wake up the redistributor
+        let waker = self.gicr.read32(GICR_WAKER);
+        self.gicr
+            .write32(GICR_WAKER, waker & !GICR_WAKER_PROCESSOR_SLEEP);
+        // Wait for ChildrenAsleep to clear
+        for _ in 0..1_000_000 {
+            if self.gicr.read32(GICR_WAKER) & GICR_WAKER_CHILDREN_ASLEEP == 0 {
+                break;
             }
+        }
 
-            // Set SGIs/PPIs (0-31) to Group 1
-            self.gicr_write(GICR_IGROUPR0, 0xFFFF_FFFF);
+        // Set SGIs/PPIs (0-31) to Group 1
+        self.gicr.write32(GICR_IGROUPR0, 0xFFFF_FFFF);
 
-            // Enable all SGIs/PPIs
-            self.gicr_write(GICR_ISENABLER0, 0xFFFF_FFFF);
+        // Enable all SGIs/PPIs
+        self.gicr.write32(GICR_ISENABLER0, 0xFFFF_FFFF);
 
-            // Set SGI/PPI priorities to default
-            for i in (0..32).step_by(4) {
-                self.gicr_write(GICR_IPRIORITYR0 + i * 4 / 4, 0xA0A0_A0A0);
-            }
+        // Set SGI/PPI priorities to default
+        for i in (0..32).step_by(4) {
+            self.gicr.write32(GICR_IPRIORITYR0 + i, 0xA0A0_A0A0);
         }
     }
 
     /// Phase 4: Initialize the CPU interface (system registers).
     pub fn init_cpu_interface(&self) {
+        Self::write_icc_pmr_el1(0xFF);
+        Self::write_icc_igrpen1_el1(1);
+        Self::write_icc_bpr1_el1(0);
         unsafe {
-            Self::write_icc_pmr_el1(0xFF);
-            Self::write_icc_igrpen1_el1(1);
-            Self::write_icc_bpr1_el1(0);
             core::arch::asm!("isb", options(nostack, preserves_flags));
         }
     }
@@ -174,26 +176,22 @@ impl IntController {
     }
 
     pub fn irq_enable(&self, irq: u32) {
-        unsafe {
-            if irq < 32 {
-                // SGI/PPI: use redistributor
-                self.gicr_write(GICR_ISENABLER0, 1 << irq);
-            } else {
-                // SPI: use distributor
-                let offset = GICD_ISENABLER + (irq / 32) * 4;
-                self.gicd_write(offset, 1 << (irq % 32));
-            }
+        if irq < 32 {
+            // SGI/PPI: use redistributor
+            self.gicr.write32(GICR_ISENABLER0, 1 << irq);
+        } else {
+            // SPI: use distributor
+            let offset = GICD_ISENABLER + (irq as usize / 32) * 4;
+            self.gicd.write32(offset, 1 << (irq % 32));
         }
     }
 
     pub fn irq_disable(&self, irq: u32) {
-        unsafe {
-            if irq < 32 {
-                self.gicr_write(GICR_ICENABLER0, 1 << irq);
-            } else {
-                let offset = GICD_ICENABLER + (irq / 32) * 4;
-                self.gicd_write(offset, 1 << (irq % 32));
-            }
+        if irq < 32 {
+            self.gicr.write32(GICR_ICENABLER0, 1 << irq);
+        } else {
+            let offset = GICD_ICENABLER + (irq as usize / 32) * 4;
+            self.gicd.write32(offset, 1 << (irq % 32));
         }
     }
 
@@ -213,24 +211,6 @@ impl IntController {
         unsafe {
             core::arch::asm!("isb", options(nostack, preserves_flags));
         }
-    }
-
-    // --- GICD MMIO helpers ---
-    unsafe fn gicd_read(&self, offset: u32) -> u32 {
-        core::ptr::read_volatile((self.gicd_base + offset as usize) as *const u32)
-    }
-
-    unsafe fn gicd_write(&self, offset: u32, value: u32) {
-        core::ptr::write_volatile((self.gicd_base + offset as usize) as *mut u32, value);
-    }
-
-    // --- GICR MMIO helpers ---
-    unsafe fn gicr_read(&self, offset: u32) -> u32 {
-        core::ptr::read_volatile((self.gicr_base + offset as usize) as *const u32)
-    }
-
-    unsafe fn gicr_write(&self, offset: u32, value: u32) {
-        core::ptr::write_volatile((self.gicr_base + offset as usize) as *mut u32, value);
     }
 
     // --- ICC system register accessors ---
@@ -354,8 +334,17 @@ impl IrqScheme for IntController {
 }
 
 /// Initialize GICv3 and return the controller.
-pub fn init(gicd_base: usize, gicr_base: usize) -> IntController {
-    let mut controller = IntController::new(gicd_base, gicr_base);
+///
+/// # Safety
+///
+/// The caller must have mapped `[gicd_base, gicd_base + GICD_SIZE)`
+/// and `[gicr_base, gicr_base + GICR_SIZE)` as device memory — the
+/// board's `vm.rs` does this with these exact size constants before
+/// driver init runs.
+pub unsafe fn init(gicd_base: usize, gicr_base: usize) -> IntController {
+    let gicd = RegBlock::new(gicd_base, GICD_SIZE);
+    let gicr = RegBlock::new(gicr_base, GICR_SIZE);
+    let mut controller = IntController::new(gicd, gicr);
     controller.init();
     controller
 }
