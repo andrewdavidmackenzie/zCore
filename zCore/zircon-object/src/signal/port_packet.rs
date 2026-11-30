@@ -103,9 +103,11 @@ pub struct PacketGuestMem {
 pub struct PacketGuestMem {
     pub addr: u64,
     pub access_size: u8,
-    pub sign_extend: bool,
+    /// `u8` rather than `bool` — see `PacketGuestIo::input`.
+    pub sign_extend: u8,
     pub xt: u8,
-    pub read: bool,
+    /// `u8` rather than `bool` — see `PacketGuestIo::input`.
+    pub read: u8,
     pub _padding1: [u8; 4],
     pub data: u64,
     pub _reserved: u64,
@@ -127,7 +129,12 @@ pub struct PacketGuestMem {
 pub struct PacketGuestIo {
     pub port: u16,
     pub access_size: u8,
-    pub input: bool,
+    /// Direction flag. A `u8`, not `bool`: the C ABI's `uint8_t`,
+    /// and — critically — any bit pattern is a valid `u8`, so a
+    /// mismatched `type_`/`data` pair in [`PortPacket`] can only
+    /// produce a garbage VALUE here, never undefined behavior (#933
+    /// review). Compare with `!= 0`.
+    pub input: u8,
     pub data: [u8; 4],
     pub _reserved0: u64,
     pub _reserved1: u64,
@@ -229,9 +236,13 @@ impl PayloadRepr {
         }
     }
     fn decode(type_: PacketType, data: &Payload) -> Self {
-        // SAFETY: `Payload` is a union whose active field is selected
-        // by the out-of-band `type_` discriminant — the match reads
-        // exactly the field `type_` names, so never an uninit read.
+        // SAFETY: union reads are sound for ANY `type_`/`data`
+        // pairing, not just matched ones: every payload field is an
+        // integer or array type with no bit-pattern validity
+        // constraints (no `bool`/`char`/enums — see the `u8` fields
+        // above), so a mismatched pair yields garbage values, never
+        // undefined behavior. Userspace cannot inject mismatches at
+        // all: `Port::push_user` forces `type_ = User`.
         unsafe {
             match type_ {
                 PacketType::User => PayloadRepr::User(data.user),
@@ -399,7 +410,7 @@ mod tests {
     fn guest_io() {
         let guest_io = PacketGuestIo::default();
         assert_eq!(guest_io.port, 0);
-        assert!(!guest_io.input);
+        assert_eq!(guest_io.input, 0);
         test_encdec(PayloadRepr::GuestIo(guest_io));
     }
 

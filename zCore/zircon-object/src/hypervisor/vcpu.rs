@@ -93,7 +93,7 @@ impl From<rvm::IoPacket> for PacketGuestIo {
         Self {
             port: io.port,
             access_size: io.access_size,
-            input: io.input,
+            input: io.input as u8,
             data: io.data,
             ..Default::default()
         }

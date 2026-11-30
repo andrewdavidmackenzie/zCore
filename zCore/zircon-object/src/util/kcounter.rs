@@ -152,31 +152,6 @@ impl AllCounters {
 
         Self { desc, counters }
     }
-
-    /// Data of the kcounter descriptor VMO, consists of the [`DescriptorVmoHeader`]
-    /// and an table of [`Descriptor`].
-    pub fn raw_desc_vmo_data() -> &'static [u8] {
-        // SAFETY: same section invariant as `get`'s descriptor table,
-        // extended to the VMO header preceding it.
-        unsafe {
-            section_slice(
-                kcounters_desc_vmo_start as *const (),
-                kcounters_desc_end as *const (),
-            )
-        }
-    }
-
-    /// Data of the kcounter arena VMO, consists of the [`DescriptorVmoHeader`]
-    /// and an table of [`Descriptor`].
-    pub fn raw_arena_vmo_data() -> &'static [u8] {
-        // SAFETY: same section invariant as `get`'s arena table.
-        unsafe {
-            section_slice(
-                kcounters_arena_start as *const (),
-                kcounters_arena_end as *const (),
-            )
-        }
-    }
 }
 
 /// Build a `&'static [T]` from a pair of linker symbols delimiting a
@@ -184,10 +159,16 @@ impl AllCounters {
 ///
 /// # Safety
 ///
-/// `start` and `end` must be the addresses of linker symbols that
-/// delimit a contiguous, correctly-aligned table of initialized `T`s
-/// that lives for the whole program (`end >= start`, and
-/// `end - start` a multiple of `size_of::<T>()`).
+/// - `start` and `end` must be the addresses of linker symbols that
+///   delimit a contiguous, correctly-aligned table of initialized
+///   `T`s that lives for the whole program (`end >= start`, and
+///   `end - start` a multiple of `size_of::<T>()`).
+/// - The referenced memory must not be mutated for the slice's
+///   lifetime except through `UnsafeCell`s inside `T` — the typed
+///   views satisfy this (`Counter`'s `AtomicUsize`). Byte views of
+///   atomically-mutated tables would NOT (#933 review), which is why
+///   the former `raw_*_vmo_data` accessors were removed: they had no
+///   callers and exposed the arena as `&[u8]`.
 unsafe fn section_slice<T>(start: *const (), end: *const ()) -> &'static [T] {
     let start = start as usize as *const T;
     let end = end as usize as *const T;
@@ -208,7 +189,6 @@ impl Debug for AllCounters {
 }
 
 extern "C" {
-    fn kcounters_desc_vmo_start();
     fn kcounters_desc_start();
     fn kcounters_desc_end();
     fn kcounters_arena_start();

@@ -353,7 +353,9 @@ impl VMObjectPaged {
     /// reference's lifetime.
     fn get_inner(&self) -> (YieldingMutexGuard<'_, ()>, &VMObjectPagedInner) {
         let guard = self.lock.lock();
-        // SAFETY: lock is held, guaranteeing exclusive access.
+        // SAFETY: lock is held, guaranteeing exclusive access. The
+        // returned reference borrows `self`, not the guard — the
+        // caller must keep the guard alive for every use of it.
         let inner = unsafe { &*self.inner.get() };
         (guard, inner)
     }
@@ -362,8 +364,10 @@ impl VMObjectPaged {
     #[allow(clippy::mut_from_ref)]
     fn get_inner_mut(&self) -> (YieldingMutexGuard<'_, ()>, &mut VMObjectPagedInner) {
         let guard = self.lock.lock();
-        // SAFETY: lock is held, guaranteeing exclusive access — the
-        // returned &mut borrows the guard's lifetime.
+        // SAFETY: lock is held, guaranteeing exclusive access. The
+        // returned `&mut` borrows `self`, not the guard — the caller
+        // must keep the guard alive for as long as the reference is
+        // used, or the access escapes the lock.
         let inner = unsafe { &mut *self.inner.get() };
         (guard, inner)
     }
