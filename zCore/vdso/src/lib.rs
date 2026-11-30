@@ -12,9 +12,20 @@
 //! The kernel maps the VdsoConstants data page at a known
 //! offset in the vDSO VMO. Functions like `zx_system_get_num_cpus`
 //! and `zx_ticks_per_second` read directly from this page.
+//!
+//! # Unsafe surface
+//!
+//! The `pub unsafe extern "C" fn`s below are the vDSO's C ABI — they
+//! are invoked via the PLT by arbitrary user code with raw pointers,
+//! so their pointer/count contracts live at the signature (exactly
+//! like Fuchsia's `libzircon.so`). The `unsafe {}` blocks inside them
+//! are the FFI calls that discharge those contracts, and each carries
+//! a SAFETY comment naming which part of the signature it relies on.
 
 #![no_std]
 #![deny(warnings)]
+
+use core::sync::atomic::{AtomicPtr, Ordering};
 
 #[panic_handler]
 fn panic(_: &core::panic::PanicInfo) -> ! {
@@ -61,7 +72,12 @@ pub struct VdsoConstants {
 //
 // TODO: Replace with a linker-resolved symbol once the vDSO is built
 // as a proper ELF shared library.
-static mut VDSO_DATA_PTR: *const VdsoConstants = core::ptr::null();
+//
+// An AtomicPtr rather than `static mut` (#926): the setter runs once
+// during process setup and the accessors run from arbitrary user
+// code — the atomic makes the read/write race-free by construction
+// instead of by convention.
+static VDSO_DATA_PTR: AtomicPtr<VdsoConstants> = AtomicPtr::new(core::ptr::null_mut());
 
 /// Set the VdsoConstants data page pointer.
 ///
@@ -70,17 +86,18 @@ static mut VDSO_DATA_PTR: *const VdsoConstants = core::ptr::null();
 /// The pointer must be valid for the lifetime of the process.
 #[no_mangle]
 pub unsafe extern "C" fn _vdso_set_data_ptr(ptr: *const VdsoConstants) {
-    unsafe {
-        VDSO_DATA_PTR = ptr;
-    }
+    VDSO_DATA_PTR.store(ptr as *mut VdsoConstants, Ordering::Release);
 }
 
 /// Read VdsoConstants safely, returning None if the pointer hasn't been set.
 fn data() -> Option<&'static VdsoConstants> {
-    let ptr = unsafe { VDSO_DATA_PTR };
+    let ptr = VDSO_DATA_PTR.load(Ordering::Acquire);
     if ptr.is_null() {
         None
     } else {
+        // SAFETY: the setter's contract — the pointer is valid for
+        // the lifetime of the process — is established before any
+        // accessor runs.
         Some(unsafe { &*ptr })
     }
 }
@@ -162,6 +179,8 @@ pub extern "C" fn zx_system_get_features(kind: u32, features: *mut u32) -> i32 {
     }
     match data() {
         Some(d) => {
+            // SAFETY: `features` is the caller's out-param — non-null
+            // was checked above; one u32 write.
             unsafe { *features = d.features_cpu };
             0 // ZX_OK
         }
@@ -182,6 +201,9 @@ pub unsafe extern "C" fn zx_cprng_draw(buffer: *mut u8, length: usize) {
     let mut offset = 0;
     while offset < length {
         let chunk = core::cmp::min(MAX_CHUNK, length - offset);
+        // SAFETY: FFI into the kernel syscall — the buffer/length
+        // contract is this shim's own signature; chunk stays within
+        // [buffer, buffer + length).
         let status = unsafe { zx_cprng_draw_once(buffer.add(offset), chunk) };
         if status != 0 {
             // Fatal: CPRNG failure is unrecoverable per Fuchsia spec
