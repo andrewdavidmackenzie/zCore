@@ -1546,13 +1546,16 @@ impl VMObjectPagedInner {
     /// the caller is responsible for releasing it only after the
     /// mappings' unmaps have applied) and insert a zero marker for
     /// pager-backed VMOs so reads return zeros instead of triggering
-    /// SHOULD_WAIT.
+    /// SHOULD_WAIT. The marker is inserted even when no frame exists
+    /// (the page may already have been removed by a detach's
+    /// clean-page decommit) — matching the pre-refactor semantics
+    /// (Rust Pager.DecommitOnDetachTestVmo).
     fn decommit(&mut self, page_idx: usize) -> Option<PageState> {
-        let state = self.frames.remove(&page_idx)?;
+        let state = self.frames.remove(&page_idx);
         if self.pager_backed {
             self.zero_markers.insert(page_idx);
         }
-        Some(state)
+        state
     }
 
     fn range_change(&self, parent_offset: usize, parent_limit: usize, op: RangeChangeOp) {
