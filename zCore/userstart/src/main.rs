@@ -191,7 +191,11 @@ pub extern "C" fn _start(bootstrap_handle: HandleValue, _arg2: usize) -> ! {
         )
     });
 
-    let zbi_data = unsafe { core::slice::from_raw_parts(zbi_addr as *const u8, zbi_size) };
+    let zbi_data =
+        // SAFETY: [zbi_addr, zbi_addr + zbi_size) is the mapping of
+        // `zbi_vmo` just installed above — the length is the VMO's
+        // own size, so the slice cannot exceed the mapping.
+        unsafe { core::slice::from_raw_parts(zbi_addr as *const u8, zbi_size) };
 
     // Step 3: Find the init program in the bootfs
     let (name, program_data) = match zbi::find_first_bootfs_entry(zbi_data) {
