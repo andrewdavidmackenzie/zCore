@@ -49,15 +49,18 @@ impl Apic {
     }
 
     pub fn init_local_apic_bsp(phys_to_virt: Phys2VirtFn) {
-        unsafe { LocalApic::init_bsp(phys_to_virt) }
+        LocalApic::init_bsp(phys_to_virt)
     }
 
     pub fn init_local_apic_ap() {
-        unsafe { LocalApic::init_ap() }
+        LocalApic::init_ap()
     }
 
-    pub fn local_apic<'a>() -> &'a mut LocalApic {
-        unsafe { LocalApic::get() }
+    /// Run `f` with the exclusive local-APIC reference (cross-CPU
+    /// exclusive, interrupts masked on this CPU). See
+    /// [`LocalApic::with`] for the short-critical-section contract.
+    pub fn with_local_apic<R>(f: impl FnOnce(&mut LocalApic) -> R) -> R {
+        LocalApic::with(f)
     }
 
     pub fn register_local_apic_handler(&self, vector: usize, handler: IrqHandler) -> DeviceResult {
@@ -100,8 +103,7 @@ impl Apic {
     ///
     /// This is x86-specific and not part of the generic [`IrqScheme`] trait.
     pub fn apic_timer_enable(&self) {
-        // SAFETY: this will called only once for every core
-        Apic::local_apic().enable_timer();
+        Apic::with_local_apic(|lapic| lapic.enable_timer());
     }
 }
 
@@ -111,7 +113,7 @@ impl Scheme for Apic {
     }
 
     fn handle_irq(&self, vector: usize) {
-        Self::local_apic().eoi();
+        Apic::with_local_apic(|lapic| lapic.eoi());
         let res = if vector >= X86_INT_LOCAL_APIC_BASE {
             let handler = self.manager_lapic.lock();
             handler.handle(vector - X86_INT_LOCAL_APIC_BASE)

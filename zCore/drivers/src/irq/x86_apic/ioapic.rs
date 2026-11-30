@@ -28,7 +28,10 @@ impl AcpiHandler for AcpiMapHandler {
         let aligned_end = (physical_address + size + PAGE_SIZE - 1) & !(PAGE_SIZE - 1);
         PhysicalMapping::new(
             physical_address,
-            NonNull::new_unchecked((self.phys_to_virt)(PhysAddr::new(physical_address)) as *mut T),
+            // Checked construction: a null from phys_to_virt is a
+            // bug we want to see, not UB to trip over.
+            NonNull::new((self.phys_to_virt)(PhysAddr::new(physical_address)) as *mut T)
+                .expect("phys_to_virt returned null"),
             size,
             aligned_end - aligned_start,
             self.clone(),
@@ -64,6 +67,12 @@ impl IoApic {
     /// Create a new [`IoApic`] from fields parsed from the ACPI table, and
     /// initialize it by disabling all interrupts.
     pub fn new(id: u8, base_vaddr: usize, gsi_start: u32) -> Self {
+        // SAFETY: [base_vaddr, +4 KiB) is this IOAPIC's register
+        // block — the address and id come from the ACPI MADT (parsed
+        // in IoApicList::new) and are mapped through the board's
+        // phys_to_virt direct map. All subsequent register accesses
+        // go through the x2apic crate with `idx` bounded by
+        // max_table_entry (hardware-reported).
         let mut inner = unsafe { IoApicInner::new(base_vaddr as u64) };
         let max_entry = unsafe { inner.max_table_entry() };
         unsafe { assert_eq!(id, inner.id()) };
@@ -96,6 +105,9 @@ impl IoApic {
     /// Set apic entry IRQ state by `gsi`.
     pub fn toggle(&self, gsi: u32, enabled: bool) {
         let idx = (gsi - self.gsi_start) as u8;
+        // SAFETY: register access on this IOAPIC's validated region
+        // (see `new`), idx bounded by max_entry, serialized by the
+        // IrqLock.
         unsafe {
             if enabled {
                 self.inner.lock().enable_irq(idx);
@@ -108,6 +120,8 @@ impl IoApic {
     /// Get the IDT vector of the `gsi` from redirection table.
     pub fn get_vector(&self, gsi: u32) -> u8 {
         let idx = (gsi - self.gsi_start) as u8;
+        // SAFETY: register read on the validated region, idx bounded
+        // by max_entry, serialized by the IrqLock.
         unsafe { self.inner.lock().table_entry(idx).vector() }
     }
 
@@ -115,6 +129,8 @@ impl IoApic {
     pub fn map_vector(&self, gsi: u32, vector: u8) {
         let idx = (gsi - self.gsi_start) as u8;
         let mut inner = self.inner.lock();
+        // SAFETY: register access on the validated region, idx
+        // bounded by max_entry, serialized by the IrqLock.
         unsafe {
             let mut entry = inner.table_entry(idx);
             entry.set_vector(vector);
@@ -127,6 +143,8 @@ impl IoApic {
     pub fn configure(&self, gsi: u32, tm: IrqTriggerMode, pol: IrqPolarity, dest: u8, vector: u8) {
         let idx = (gsi - self.gsi_start) as u8;
         let mut inner = self.inner.lock();
+        // SAFETY: register access on the validated region, idx
+        // bounded by max_entry, serialized by the IrqLock.
         let mut entry = unsafe { inner.table_entry(idx) };
         entry.set_vector(vector);
         entry.set_mode(IrqMode::Fixed);
@@ -141,6 +159,7 @@ impl IoApic {
         }
         entry.set_flags(flags);
 
+        // SAFETY: same as the read above.
         unsafe { inner.set_table_entry(idx, entry) };
     }
 }
@@ -188,11 +207,15 @@ impl fmt::Debug for IoApic {
                 let mut inner = self.0.inner.lock();
                 let count = self.0.max_entry + 1;
                 f.debug_list()
+                    // SAFETY: register reads on the validated region,
+                    // i bounded by max_entry, serialized by the IrqLock.
                     .entries((0..count).map(|i| unsafe { inner.table_entry(i) }))
                     .finish()
             }
         }
 
+        // SAFETY: register read on the validated region, serialized
+        // by the IrqLock.
         let version = unsafe { self.inner.lock().version() };
         f.debug_struct("IoApic")
             .field("id", &self.id)

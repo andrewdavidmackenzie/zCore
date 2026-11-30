@@ -20,19 +20,20 @@ hal_fn_impl! {
             // run_executor loop); the executor's idle path has the
             // same check.
             {
-                let lapic = ::drivers::irq::x86::Apic::local_apic();
                 let mut stuck = 0u32;
-                for reg in 0..8 {
-                    stuck |= lapic.isr_word(reg);
-                }
-                if stuck != 0 {
-                    error!(
-                        "[isr-stuck] CPU{}: in-service {:#x} without a handler at hlt — EOIing",
-                        super::cpu::cpu_id(),
-                        stuck
-                    );
-                    lapic.eoi();
-                }
+                ::drivers::irq::x86::Apic::with_local_apic(|lapic| {
+                    for reg in 0..8 {
+                        stuck |= lapic.isr_word(reg);
+                    }
+                    if stuck != 0 {
+                        error!(
+                            "[isr-stuck] CPU{}: in-service {:#x} without a handler at hlt — EOIing",
+                            super::cpu::cpu_id(),
+                            stuck
+                        );
+                        lapic.eoi();
+                    }
+                });
             }
             let enable = interrupts::are_enabled();
             interrupts::enable_and_hlt();
@@ -96,7 +97,7 @@ hal_fn_impl! {
                 // or the local APIC blocks later interrupts at that
                 // priority. (The registered-controller path sends its
                 // EOI inside Apic::handle_irq.)
-                ::drivers::irq::x86::Apic::local_apic().eoi();
+                ::drivers::irq::x86::Apic::with_local_apic(|lapic| lapic.eoi());
                 error!("no IRQ controller registered — dropping vector {}", vector);
             }
         }
@@ -144,7 +145,6 @@ hal_fn_impl! {
             } else {
                 (cpuid as u32) << 24
             };
-            let lapic = ::drivers::irq::x86::Apic::local_apic();
             // #862: in xAPIC mode, writing the ICR while the previous
             // IPI is still in flight (Delivery Status = Send Pending)
             // silently drops the new IPI. The wake's notified bit is
@@ -152,9 +152,14 @@ hal_fn_impl! {
             // wake. Poll Delivery Status until Idle before sending.
             // (x2APIC MSR writes are serialized and never dropped, so
             // this only matters in xAPIC MMIO mode.)
+            //
+            // Each poll acquires the APIC lock briefly — never hold it
+            // across the bounded spin.
             if !is_x2apic {
                 let mut guard = 0u32;
-                while lapic.ipi_delivery_status() {
+                while ::drivers::irq::x86::Apic::with_local_apic(|lapic| {
+                    lapic.ipi_delivery_status()
+                }) {
                     core::hint::spin_loop();
                     guard += 1;
                     if guard > 100_000_000 {
@@ -166,7 +171,9 @@ hal_fn_impl! {
             }
             // #523/#862: X86_INT_IPI_WAKEUP is deliberately below the
             // timer's priority class — see its declaration in trap.rs.
-            lapic.send_ipi(super::trap::X86_INT_IPI_WAKEUP as u8, dest);
+            ::drivers::irq::x86::Apic::with_local_apic(|lapic| {
+                lapic.send_ipi(super::trap::X86_INT_IPI_WAKEUP as u8, dest)
+            });
             Ok(())
         }
 
