@@ -128,37 +128,51 @@ pub struct AllCounters {
     counters: &'static [Counter],
 }
 
-#[allow(unsafe_code)]
 impl AllCounters {
     /// Get kcounter descriptor table from symbols.
     pub fn get() -> Self {
-        let desc_start = kcounters_desc_start as *const () as usize as *const Descriptor;
-        let desc_end = kcounters_desc_end as *const () as usize as *const Descriptor;
-        let desc = unsafe { from_raw_parts(desc_start, desc_end.offset_from(desc_start) as _) };
-
-        let arena_start = kcounters_arena_start as *const () as usize as *const Counter;
-        let arena_end = kcounters_arena_end as *const () as usize as *const Counter;
-        let counters =
-            unsafe { from_raw_parts(arena_start, arena_end.offset_from(arena_start) as _) };
+        // SAFETY: the `.kcounter.desc.*` sections are emitted by the
+        // kcounter! macro below as (Descriptor, Counter) pairs — the
+        // desc symbols delimit a table of aligned, initialized
+        // Descriptors that lives for the whole program.
+        let desc = unsafe {
+            section_slice(
+                kcounters_desc_start as *const (),
+                kcounters_desc_end as *const (),
+            )
+        };
+        // SAFETY: the `.bss.kcounter.*` arena symbols delimit the
+        // Counters paired 1:1 with the descriptor table above.
+        let counters = unsafe {
+            section_slice(
+                kcounters_arena_start as *const (),
+                kcounters_arena_end as *const (),
+            )
+        };
 
         Self { desc, counters }
     }
+}
 
-    /// Data of the kcounter descriptor VMO, consists of the [`DescriptorVmoHeader`]
-    /// and an table of [`Descriptor`].
-    pub fn raw_desc_vmo_data() -> &'static [u8] {
-        let desc_vmo_start = kcounters_desc_vmo_start as *const () as usize;
-        let desc_vmo_end = kcounters_desc_end as *const () as usize;
-        unsafe { from_raw_parts(desc_vmo_start as *const _, desc_vmo_end - desc_vmo_start) }
-    }
-
-    /// Data of the kcounter arena VMO, consists of the [`DescriptorVmoHeader`]
-    /// and an table of [`Descriptor`].
-    pub fn raw_arena_vmo_data() -> &'static [u8] {
-        let arena_vmo_start = kcounters_arena_start as *const () as usize;
-        let arena_vmo_end = kcounters_arena_end as *const () as usize;
-        unsafe { from_raw_parts(arena_vmo_start as *const _, arena_vmo_end - arena_vmo_start) }
-    }
+/// Build a `&'static [T]` from a pair of linker symbols delimiting a
+/// section.
+///
+/// # Safety
+///
+/// - `start` and `end` must be the addresses of linker symbols that
+///   delimit a contiguous, correctly-aligned table of initialized
+///   `T`s that lives for the whole program (`end >= start`, and
+///   `end - start` a multiple of `size_of::<T>()`).
+/// - The referenced memory must not be mutated for the slice's
+///   lifetime except through `UnsafeCell`s inside `T` — the typed
+///   views satisfy this (`Counter`'s `AtomicUsize`). Byte views of
+///   atomically-mutated tables would NOT (#933 review), which is why
+///   the former `raw_*_vmo_data` accessors were removed: they had no
+///   callers and exposed the arena as `&[u8]`.
+unsafe fn section_slice<T>(start: *const (), end: *const ()) -> &'static [T] {
+    let start = start as usize as *const T;
+    let end = end as usize as *const T;
+    unsafe { from_raw_parts(start, end.offset_from(start) as _) }
 }
 
 impl Debug for AllCounters {
@@ -175,7 +189,6 @@ impl Debug for AllCounters {
 }
 
 extern "C" {
-    fn kcounters_desc_vmo_start();
     fn kcounters_desc_start();
     fn kcounters_desc_end();
     fn kcounters_arena_start();

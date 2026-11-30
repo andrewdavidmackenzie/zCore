@@ -49,7 +49,6 @@ impl Futex {
     ///
     /// Uses `stac`/`clac` on x86_64 to temporarily allow kernel
     /// access to user pages when SMAP is enabled.
-    #[allow(unsafe_code)]
     fn load_user_value(&self) -> i32 {
         let ptr = self.user_addr as *const AtomicI32;
         unsafe {

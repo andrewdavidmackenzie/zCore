@@ -394,7 +394,6 @@ impl Port {
     /// key and page range. Called by `complete_pager_requests` to
     /// drain resolved requests from the port so they don't confuse
     /// the pager's `WaitForPageRead`.
-    #[allow(unsafe_code)]
     pub fn remove_page_read_packets(&self, key: u64, start_page: usize, end_page: usize) {
         use crate::vm::PAGE_SIZE;
         let mut inner = self.inner.lock();
@@ -402,7 +401,9 @@ impl Port {
             if qp.packet.type_ as u32 != PacketType::PageRequest as u32 || qp.packet.key != key {
                 return true;
             }
-            // Safe: we checked type_ == PageRequest above.
+            // SAFETY: `type_ == PacketType::PageRequest` (checked
+            // above) selects `page_request` as the union's active
+            // field.
             let req = unsafe { &qp.packet.data.page_request };
             if req.command != ZX_PAGER_VMO_READ {
                 return true;

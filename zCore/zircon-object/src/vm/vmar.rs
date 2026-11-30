@@ -1825,6 +1825,9 @@ impl VmAddressRegion {
                 }
             }
             for (i, &byte) in buf[..actual_size].iter().enumerate() {
+                // SAFETY: the mapping was made writable above (and
+                // its original protection is restored below); the
+                // range is this VMAR's own mapped user region.
                 unsafe {
                     core::ptr::write_volatile((vaddr + i) as *mut u8, byte);
                 }
@@ -3082,7 +3085,6 @@ mod tests {
     const MAGIC: usize = 0xdead_beaf;
 
     #[test]
-    #[allow(unsafe_code)]
     fn map() {
         let vmar = VmAddressRegion::new_root();
         let vmo = VmObject::new_paged(4);
@@ -3119,6 +3121,8 @@ mod tests {
         // uses anonymous mappings that don't support aliasing, so
         // this is only tested on Linux hosts.
         #[cfg(not(target_os = "macos"))]
+        // SAFETY: test probe through this test's own mapping (the
+        // aliasing it exercises is unsupported on macOS hosts).
         unsafe {
             ((vmar.addr() + 2 * PAGE_SIZE) as *mut usize).write(MAGIC);
             assert_eq!(
@@ -3249,7 +3253,6 @@ mod tests {
     }
 
     #[test]
-    #[allow(unsafe_code)]
     fn copy_on_write_update_mapping() {
         let vmar = VmAddressRegion::new_root();
         let vmo = VmObject::new_paged(1);
