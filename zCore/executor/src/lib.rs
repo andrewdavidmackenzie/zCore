@@ -224,6 +224,9 @@ pub fn set_pre_hlt_hook(f: fn()) {
 pub(crate) fn run_pre_hlt_hook() {
     let hook = PRE_HLT_FN.load(Ordering::Acquire);
     if hook != 0 {
+        // SAFETY: the pointer was registered from a valid `fn()`
+        // (set_pre_hlt_hook stores a function item) that lives for
+        // the kernel's lifetime.
         let f: fn() = unsafe { core::mem::transmute(hook) };
         f();
     }

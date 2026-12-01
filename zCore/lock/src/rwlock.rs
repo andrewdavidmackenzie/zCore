@@ -231,6 +231,9 @@ impl<T: ?Sized> RwLock<T> {
         } else {
             Some(RwLockReadGuard {
                 lock: &self.lock,
+                // SAFETY: the fetch_add above succeeded with no
+                // WRITER/UPGRADED bits set — only readers hold the
+                // cell, and shared reads are allowed.
                 data: unsafe { &*self.data.get() },
                 irq_was_enabled,
             })
@@ -304,6 +307,8 @@ impl<T: ?Sized> RwLock<T> {
             Some(RwLockWriteGuard {
                 // phantom: PhantomData,
                 inner: self,
+                // SAFETY: the compare_exchange above exclusively
+                // acquired WRITER — no reader or writer remains.
                 data: unsafe { &mut *self.data.get() },
                 irq_was_enabled,
             })
@@ -345,6 +350,8 @@ impl<T: ?Sized> RwLock<T> {
             Some(RwLockUpgradableGuard {
                 // phantom: PhantomData,
                 inner: self,
+                // SAFETY: the fetch_or above found no WRITER or
+                // other UPGRADED holder — shared-read access.
                 data: unsafe { &*self.data.get() },
                 irq_was_enabled,
             })
@@ -371,6 +378,8 @@ impl<T: ?Sized> RwLock<T> {
     pub fn get_mut(&mut self) -> &mut T {
         // We know statically that there are no other references to `self`, so
         // there's no need to lock the inner lock.
+        // SAFETY: `&mut self` proves exclusive access — no guards
+        // can exist.
         unsafe { &mut *self.data.get() }
     }
 }
@@ -477,6 +486,8 @@ impl<'rwlock, T: ?Sized> RwLockUpgradableGuard<'rwlock, T> {
             Ok(RwLockWriteGuard {
                 // phantom: PhantomData,
                 inner,
+                // SAFETY: the WRITER compare_exchange succeeded on
+                // top of the held UPGRADED slot — exclusive access.
                 data: unsafe { &mut *inner.data.get() },
                 irq_was_enabled,
             })
@@ -529,6 +540,8 @@ impl<'rwlock, T: ?Sized> RwLockUpgradableGuard<'rwlock, T> {
 
         RwLockReadGuard {
             lock: &inner.lock,
+            // SAFETY: the UPGRADED→reader downgrade released
+            // exclusivity — shared access is the invariant.
             data: unsafe { &*inner.data.get() },
             irq_was_enabled,
         }
@@ -596,6 +609,7 @@ impl<'rwlock, T: ?Sized> RwLockWriteGuard<'rwlock, T> {
 
         RwLockReadGuard {
             lock: &inner.lock,
+            // SAFETY: WRITER was released above — shared read access.
             data: unsafe { &*inner.data.get() },
             irq_was_enabled,
         }
@@ -632,6 +646,8 @@ impl<'rwlock, T: ?Sized> RwLockWriteGuard<'rwlock, T> {
         RwLockUpgradableGuard {
             // phantom: PhantomData,
             inner,
+            // SAFETY: WRITER released, UPGRADED re-acquired —
+            // shared-read access.
             data: unsafe { &*inner.data.get() },
             irq_was_enabled,
         }
@@ -655,6 +671,8 @@ impl<'rwlock, T: ?Sized> RwLockWriteGuard<'rwlock, T> {
         let data = this.data as *mut _; // Keep it in pointer form temporarily to avoid double-aliasing
         core::mem::forget(this);
         pop_off(irq_was_enabled);
+        // SAFETY: the guard was forgotten — its WRITER exclusivity
+        // is permanently held by the returned reference.
         unsafe { &mut *data }
     }
 }

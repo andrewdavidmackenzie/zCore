@@ -43,9 +43,13 @@ cfg_if::cfg_if! {
     if #[cfg(all(target_os = "none", any(target_arch = "riscv32", target_arch = "riscv64")))] {
         mod interrupts {
             pub(crate) fn intr_on() {
+                // SAFETY: writes this CPU's sstatus.SIE bit — the
+                // supervisor interrupt enable. No memory effect.
                 unsafe { riscv::register::sstatus::set_sie() };
             }
             pub(crate) fn intr_off() {
+                // SAFETY: clears this CPU's sstatus.SIE bit. No
+                // memory effect.
                 unsafe { riscv::register::sstatus::clear_sie() };
             }
             pub(crate) fn intr_get() -> bool {
@@ -123,6 +127,9 @@ cfg_if::cfg_if! {
                             .fetch_sub(1, core::sync::atomic::Ordering::Relaxed);
                     }
                 } else if delta >= 0 {
+                    // SAFETY: atomically increments this CPU's
+                    // per-CPU IRQ-lock depth slot at gs:0x14 — set
+                    // up by set_gs_depth_ready before the flip.
                     unsafe {
                         core::arch::asm!(
                             "lock inc qword ptr gs:[0x14]",
@@ -130,6 +137,8 @@ cfg_if::cfg_if! {
                         );
                     }
                 } else {
+                    // SAFETY: atomically decrements this CPU's
+                    // per-CPU depth slot at gs:0x14.
                     unsafe {
                         core::arch::asm!(
                             "lock dec qword ptr gs:[0x14]",
@@ -153,6 +162,11 @@ cfg_if::cfg_if! {
             #[inline]
             pub(crate) fn depth_debug_record(caller: usize) {
                 if GS_DEPTH_READY.load(core::sync::atomic::Ordering::Relaxed) {
+                    // SAFETY: reads this CPU's depth slot at gs:0x14
+                    // and stack-top marker at gs:0x24 (both
+                    // established by set_gs_depth_ready), then writes
+                    // the debug slot at gs:0x18 — all per-CPU
+                    // diagnostics slots, never cross-CPU memory.
                     unsafe {
                         let d: u64;
                         core::arch::asm!(
@@ -184,6 +198,8 @@ cfg_if::cfg_if! {
             pub fn irq_lock_held_on_this_cpu() -> bool {
                 let gs_depth = if GS_DEPTH_READY.load(core::sync::atomic::Ordering::Relaxed) {
                     let depth: u64;
+                    // SAFETY: reads this CPU's depth slot at gs:0x14
+                    // (established by set_gs_depth_ready).
                     unsafe {
                         core::arch::asm!(
                             "mov {depth}, qword ptr gs:[0x14]",
@@ -202,11 +218,15 @@ cfg_if::cfg_if! {
     } else if #[cfg(all(target_os = "none", target_arch = "aarch64"))] {
         mod interrupts {
             pub(crate) fn intr_on() {
+                // SAFETY: clears this CPU's DAIF.I bit (interrupt
+                // enable). No memory effect.
                 unsafe {
                     core::arch::asm!("msr daifclr, #2");
                 }
             }
             pub(crate) fn intr_off() {
+                // SAFETY: sets this CPU's DAIF.I bit (interrupt
+                // mask). No memory effect.
                 unsafe {
                     core::arch::asm!("msr daifset, #2");
                 }

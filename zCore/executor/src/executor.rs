@@ -87,8 +87,11 @@ impl Executor {
         // padding word first, then the real value — keeping SP aligned.
         #[cfg(target_arch = "aarch64")]
         {
+            // SAFETY: stack_top is usize-aligned and the stack was
+            // sized for the full initial frame (see new_executor).
             stack_top = unsafe { push_stack(stack_top, 0usize) }; // padding
         }
+        // SAFETY: same initial-frame sizing; one usize below top.
         stack_top = unsafe { push_stack(stack_top, self_addr) };
         #[cfg(any(target_arch = "riscv64", target_arch = "aarch64"))]
         {
@@ -107,6 +110,8 @@ impl Executor {
                 stack_top,
                 crate::arch::pg_base_register(),
             );
+            // SAFETY: stack_top is ContextData-aligned (16) and the
+            // stack was sized for the frame plus ContextData.
             stack_top = unsafe { push_stack(stack_top, context_data) };
             self.context.set_context(stack_top);
         }
@@ -294,6 +299,9 @@ impl Executor {
 
 impl Drop for Executor {
     fn drop(&mut self) {
+        // SAFETY: `stack_base` was allocated with exactly
+        // `STACK_LAYOUT` from `Global` in `new_executor`, and is
+        // non-null by the allocator contract.
         unsafe {
             let stack = NonNull::<u8>::new_unchecked(self.stack_base as *mut u8);
             Global.deallocate(stack, STACK_LAYOUT);
@@ -304,6 +312,11 @@ impl Drop for Executor {
 unsafe impl Send for Executor {}
 unsafe impl Sync for Executor {}
 
+/// # Safety
+///
+/// `stack_top` must be `align_of::<T>()`-aligned and at least
+/// `size_of::<T>()` above the stack's low bound — the caller (the
+/// executor constructor) sizes the stack for the full initial frame.
 pub unsafe fn push_stack<T>(stack_top: usize, val: T) -> usize {
     let stack_top = (stack_top as *mut T).sub(1);
     *stack_top = val;
