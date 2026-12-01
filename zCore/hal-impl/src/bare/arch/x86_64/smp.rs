@@ -372,17 +372,35 @@ extern "C" fn ap_entry() -> ! {
             // this CPU actually accepted CR4.OSXSAVE — xsetbv
             // requires it and its #GP is a fatal kernel trap.
             if !Cr4::read().contains(Cr4Flags::OSXSAVE) {
-                warn!("AP: CR4.OSXSAVE did not stick — skipping XCR0 setup");
-            } else {
-                // XCR0 = x87 | SSE | AVX (per-CPU; the BSP sets its own).
-                const XCR0_X87_SSE_AVX: u64 = 0b111;
-                core::arch::asm!(
-                    "xsetbv",
-                    in("ecx") 0u32,
-                    in("eax") XCR0_X87_SSE_AVX as u32,
-                    in("edx") (XCR0_X87_SSE_AVX >> 32) as u32,
-                );
+                // Terminal for this AP only. The global context-switch
+                // flag (`set_xsave_supported`) is already armed by the
+                // BSP and shared by every CPU, so any user thread
+                // scheduled here would execute xrstor64 without
+                // OSXSAVE (#UD). Parking the AP is the only safe
+                // continuation; the global flag stays untouched (the
+                // BSP and other APs already switch through XSAVE).
+                // Interrupts stay on so the parked CPU still services
+                // IPIs; the BSP's bring-up loop does not wait for
+                // register_ap, and the lock crate's gs fast path stays
+                // on the shared fallback when an AP never comes online
+                // (CodeRabbit review, #942).
+                error!("AP: CR4.OSXSAVE did not stick — parking this CPU");
+                crate::interrupt::intr_on();
+                loop {
+                    // The terminal idle loop (same idiom as
+                    // kernel_trap_fatal in trap.rs); covered by the
+                    // enclosing AP bring-up unsafe block.
+                    core::arch::asm!("hlt");
+                }
             }
+            // XCR0 = x87 | SSE | AVX (per-CPU; the BSP sets its own).
+            const XCR0_X87_SSE_AVX: u64 = 0b111;
+            core::arch::asm!(
+                "xsetbv",
+                in("ecx") 0u32,
+                in("eax") XCR0_X87_SSE_AVX as u32,
+                in("edx") (XCR0_X87_SSE_AVX >> 32) as u32,
+            );
         }
         // Enable SMAP on APs if the BSP detected support.
         crate::user::init_smap();
