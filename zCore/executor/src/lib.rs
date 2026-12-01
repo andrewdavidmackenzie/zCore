@@ -155,7 +155,7 @@ pub fn take_preempt_pending() -> bool {
 
 pub use runtime::{
     abandon_current_poll, change_task_priority, force_wake_task, handle_timeout, init_runtimes,
-    mark_cpu_offline, request_shutdown, run_until_idle, sched_yield, set_deferred_drain_fn,
+    mark_cpu_online, request_shutdown, run_until_idle, sched_yield, set_deferred_drain_fn,
     shutdown_requested, spawn, spawn_with_priority,
 };
 

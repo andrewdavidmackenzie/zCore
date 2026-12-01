@@ -51,6 +51,13 @@ pub fn init_executor_runtimes(bsp_id: u8, ap_ids: &[u32]) {
         cpu_ids.push(id as u8);
     }
     executor::init_runtimes(&cpu_ids);
+    // The BSP has completed its bring-up by construction (it is
+    // executing this code) and is about to run tasks: mark its runtime
+    // eligible for placement immediately, before any spawn can happen
+    // (every spawn path requires the runtimes to exist, and this runs
+    // in the same init sequence). APs mark themselves online at the
+    // end of ap_entry, past every failure path.
+    executor::mark_cpu_online(bsp_id);
     // Register the executor's context switch as the KernelMutex yield
     // function so contending tasks yield to the lock holder instead of
     // spinning (see #829). Must run after the runtimes exist.
@@ -380,21 +387,18 @@ extern "C" fn ap_entry() -> ! {
                 // continuation; the global flag stays untouched (the
                 // BSP and other APs already switch through XSAVE).
                 error!("AP: CR4.OSXSAVE did not stick — parking this CPU");
-                // Exclude this CPU from task placement before halting:
-                // init_executor_runtimes created a runtime for every
-                // ACPI-enumerated AP (including this one), and the
-                // least-loaded placement would keep selecting a runtime
-                // whose executor loop never runs. mark_cpu_offline also
-                // verifies the bring-up invariant that the runtime is
-                // still empty (runtimes only receive tasks from
-                // placement, which distributes off the spawning CPU
-                // only once its executor loop is running — never during
-                // AP bring-up) and fails loudly if it is ever violated.
-                let apic_id = raw_cpuid::CpuId::new()
-                    .get_feature_info()
-                    .map(|f| f.initial_local_apic_id())
-                    .unwrap_or(0);
-                executor::mark_cpu_offline(apic_id);
+                // No executor-side action needed before halting:
+                // runtimes are INELIGIBLE for task placement until
+                // their CPU marks itself online (executor::
+                // mark_cpu_online, called at the end of ap_entry —
+                // after register_ap and past this failure path). This
+                // CPU never marks itself, so its runtime — created by
+                // init_executor_runtimes for every ACPI-enumerated AP
+                // — can never be selected by spawn_task's
+                // least-loaded placement, and being provably empty,
+                // cannot strand anything. The eligibility transition
+                // is one-directional (offline→online), so an
+                // in-flight placement cannot race a CPU going away.
                 // Account for this CPU in the gs-readiness protocol
                 // BEFORE halting: it never reaches init_ap_gdt_idt, so
                 // without this increment GS_READY_CPUS stalls below
@@ -507,6 +511,13 @@ extern "C" fn ap_entry() -> ! {
         .map(|f| f.initial_local_apic_id())
         .unwrap_or(0) as u32;
     register_ap(apic_id);
+
+    // This AP has completed bring-up — past every failure path (the
+    // OSXSAVE park, APIC init, registration) — and is about to enter
+    // its executor loop via AP_FN: mark its runtime eligible for task
+    // placement. Until this point the runtime is invisible to
+    // spawn_task's least-loaded selection (see ONLINE_CPUS).
+    executor::mark_cpu_online(apic_id as u8);
 
     // Call the kernel's secondary_main (stored in arch-specific static)
     if let Some(f) = *super::config::AP_FN {

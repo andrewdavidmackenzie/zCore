@@ -150,50 +150,38 @@ pub static FORCE_WAKE_COUNT: core::sync::atomic::AtomicU64 = core::sync::atomic:
 static CPU_TASK_COLLECTIONS: spin::Once<hashbrown::HashMap<u8, Arc<TaskCollection>>> =
     spin::Once::new();
 
-/// CPUs marked offline at runtime, as a bitmap over the same u8
-/// CPU-ID keys as [`CPU_RUNTIMES`]. Set when an AP parks itself during
-/// bring-up (the CR4.OSXSAVE verification failure path in hal-impl's
-/// smp.rs, #942): the parked CPU never runs its executor loop, so its
-/// runtime would otherwise always report zero tasks and keep winning
-/// `spawn_task`'s least-loaded placement — stranding every task placed
-/// there. Lock-free bitmap: read on every auto-placed spawn, written
-/// once per parked AP.
-static OFFLINE_CPUS: [core::sync::atomic::AtomicU64; 4] =
+/// CPUs whose executor runtimes are eligible for task placement, as a
+/// bitmap over the same u8 CPU-ID keys as [`CPU_RUNTIMES`].
+///
+/// Runtimes are INELIGIBLE until their CPU completes bring-up and
+/// marks itself online: the BSP right after `init_runtimes`, an AP at
+/// the end of `ap_entry` — after `register_ap` and past every failure
+/// path (an AP that parks itself on the CR4.OSXSAVE verification
+/// failure, #942, never marks itself). This makes placement races
+/// structurally impossible: there is no online→offline transition
+/// that an in-flight `spawn_task` selection could lose against, and a
+/// CPU that never finishes bring-up — for any reason — is never a
+/// placement target, so its provably-empty runtime cannot strand
+/// tasks. Lock-free bitmap: read on every auto-placed spawn, written
+/// once per online CPU.
+static ONLINE_CPUS: [core::sync::atomic::AtomicU64; 4] =
     [const { core::sync::atomic::AtomicU64::new(0) }; 4];
 
-/// Mark `cpu_id` offline: its runtime is excluded from task placement
-/// from this point on. Called by the AP-park path before the CPU
-/// halts.
-///
-/// Runtimes only receive tasks via `spawn_task` placement, which
-/// distributes beyond the spawning CPU only once that CPU's executor
-/// loop is running tasks — never during AP bring-up, where the park
-/// happens. Verify that invariant here and fail loudly rather than
-/// silently stranding anything.
-pub fn mark_cpu_offline(cpu_id: u8) {
-    OFFLINE_CPUS[(cpu_id >> 6) as usize]
+/// Mark `cpu_id`'s runtime eligible for task placement. Call only
+/// once, from a CPU that has completed bring-up and is about to run
+/// its executor loop — after every failure path that could park or
+/// abort the CPU, and after `register_ap` so wake IPIs for newly
+/// placed tasks resolve.
+pub fn mark_cpu_online(cpu_id: u8) {
+    ONLINE_CPUS[(cpu_id >> 6) as usize]
         .fetch_or(1u64 << (cpu_id & 63), core::sync::atomic::Ordering::SeqCst);
-    let stranded = CPU_RUNTIMES
-        .get()
-        .and_then(|map| map.get(&cpu_id))
-        .map(|rt| rt.lock().task_num())
-        .unwrap_or(0);
-    if stranded > 0 {
-        // spin::Mutex above: safe to acquire with interrupts disabled
-        // on the parking CPU (bounded spin, no yield).
-        error!(
-            "cpu {} marked offline with {} queued task(s) — they will not run \
-             (AP bring-up invariant violated: runtimes should be empty)",
-            cpu_id, stranded
-        );
-    }
 }
 
-/// Whether `cpu_id` still accepts task placement.
+/// Whether `cpu_id`'s runtime accepts task placement.
 fn cpu_online(cpu_id: u8) -> bool {
-    OFFLINE_CPUS[(cpu_id >> 6) as usize].load(core::sync::atomic::Ordering::SeqCst)
+    ONLINE_CPUS[(cpu_id >> 6) as usize].load(core::sync::atomic::Ordering::SeqCst)
         & (1u64 << (cpu_id & 63))
-        == 0
+        != 0
 }
 
 /// Global shutdown request, set by the kernel's shutdown path (the
@@ -501,10 +489,12 @@ pub fn spawn_task(
         if current_tasks == 0 {
             (current_rt.expect("current CPU not in runtime map"), current)
         } else {
-            // Skip offline CPUs (parked APs, #942): they always report
-            // zero tasks, so without the filter they would win every
-            // selection and strand the task on a CPU whose executor
-            // loop never runs.
+            // Only place on CPUs that completed bring-up and marked
+            // themselves online (see ONLINE_CPUS): a runtime whose
+            // executor loop never runs — an AP that parked on the
+            // OSXSAVE failure path (#942) or never finished bring-up
+            // for any reason — always reports zero tasks and would
+            // otherwise win every selection, stranding the task.
             let (best_cpu, best_rt) = map
                 .iter()
                 .filter(|(&cpu, _)| cpu_online(cpu))
