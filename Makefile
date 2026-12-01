@@ -416,14 +416,16 @@ zircon-rootfs-test:
 # between Linux init_spawn and the Zircon rootfs boot path.
 #
 # Usage:
-#   make core-tests                    # full run (15 min timeout)
+#   make core-tests                    # full run (1h timeout)
 #   make core-tests TIMEOUT=300        # custom timeout in seconds
 #   make core-tests FILTER='PortTest.*' # run specific test suite
 #
 # Results are written to /tmp/qemu-core-tests.log.
-# No default timeout — rely on CI job timeout-minutes.
+# Default timeout: 1 hour (a full local run takes ~6 min, but a wedged
+# guest never exits on its own under TCG — without a timeout the
+# invoking shell hangs forever). CI overrides this with 7200.
 # Override with: make core-tests CORE_TESTS_TIMEOUT=900
-CORE_TESTS_TIMEOUT ?= 0
+CORE_TESTS_TIMEOUT ?= 3600
 CORE_TESTS_LOG ?= /tmp/qemu-core-tests.log
 # Optional gtest filter (e.g. CORE_TESTS_FILTER='PortTest.*' to run
 # one suite). No default: the full suite runs as-is.
@@ -513,14 +515,18 @@ endif
 	@cargo xtask zircon-rootfs --arch x86_64 --manifest core-tests > /dev/null 2>&1
 	@$(BOOTIMAGE_BIN) $(KERNEL_ELF) $(BOOT_IMG) --ramdisk $(ROOTFS_IMG) > /dev/null 2>&1
 	@echo "==> Filter: $(T)  Timeout: $${CORE_TEST_TIMEOUT:-60}s"
+	# Brace-group the launch so $$! is QEMU's PID, not the
+	# find-ovmf subshell's: `A && qemu ... &` backgrounds the whole
+	# AND-list, and killing the subshell orphans QEMU (which then
+	# holds the boot-image write lock forever).
 	@. tools/scripts/find-ovmf.sh && OVMF=$$(find_ovmf) && \
-	qemu-system-x86_64 -m 4G -display none -no-reboot -nographic \
+	{ qemu-system-x86_64 -m 4G -display none -no-reboot -nographic \
 		-machine q35 -smp $(X86_CORES) \
 		-cpu qemu64,+rdrand,+rdtscp,+sse3,+ssse3,+sse4.1,+sse4.2,+popcnt,+cx16 \
 		-serial mon:stdio \
 		-drive if=pflash,format=raw,readonly=on,file="$$OVMF" \
 		-drive "format=raw,file=$(BOOT_IMG)" \
-		> $(CORE_TESTS_LOG) 2>&1 & \
+		> $(CORE_TESTS_LOG) 2>&1 & } ; \
 	PID=$$!; \
 	TIMEOUT=$${CORE_TEST_TIMEOUT:-60}; \
 	ELAPSED=0; LAST_P=0; \
@@ -536,7 +542,11 @@ endif
 		fi; \
 	done; \
 	printf '\n'; \
-	kill $$PID 2>/dev/null; wait $$PID 2>/dev/null; \
+	kill $$PID 2>/dev/null; \
+	KILL_WAIT=0; while kill -0 $$PID 2>/dev/null && [ $$KILL_WAIT -lt 10 ]; do \
+		sleep 1; KILL_WAIT=$$((KILL_WAIT + 1)); \
+	done; \
+	kill -9 $$PID 2>/dev/null; wait $$PID 2>/dev/null; \
 	CLEAN=$(CORE_TESTS_LOG).clean; \
 	tr -d '\000' < $(CORE_TESTS_LOG) | sed 's/\x1b\[[0-9;]*m//g' > $$CLEAN; \
 	P=$$(grep -c '\[       OK \]' $$CLEAN || true); \
@@ -570,14 +580,16 @@ endif
 core-tests: core-tests-build
 	@pkill -f 'qemu-system-x86_64.*boot\.img' 2>/dev/null; sleep 1 || true
 	@echo "==> Running QEMU (timeout=$(CORE_TESTS_TIMEOUT)s, log=$(CORE_TESTS_LOG))..."
+	# Brace-group the launch so $$! is QEMU's PID, not the
+	# find-ovmf subshell's (see core-test-run).
 	@. tools/scripts/find-ovmf.sh && OVMF=$$(find_ovmf) && \
-	qemu-system-x86_64 -m 4G -display none -no-reboot -nographic \
+	{ qemu-system-x86_64 -m 4G -display none -no-reboot -nographic \
 		-machine q35 -smp $(X86_CORES) \
 		-cpu qemu64,+rdrand,+rdtscp,+sse3,+ssse3,+sse4.1,+sse4.2,+popcnt,+cx16 \
 		-serial mon:stdio \
 		-drive if=pflash,format=raw,readonly=on,file="$$OVMF" \
 		-drive "format=raw,file=target/core-tests.qemu-x86_64/release/boot.img" \
-		> $(CORE_TESTS_LOG) 2>&1 & \
+		> $(CORE_TESTS_LOG) 2>&1 & } ; \
 	PID=$$!; \
 	ELAPSED=0; \
 	TIMEOUT=$(CORE_TESTS_TIMEOUT); \
@@ -593,7 +605,11 @@ core-tests: core-tests-build
 		fi; \
 	done; \
 	printf '\n'; \
-	kill $$PID 2>/dev/null; wait $$PID 2>/dev/null; \
+	kill $$PID 2>/dev/null; \
+	KILL_WAIT=0; while kill -0 $$PID 2>/dev/null && [ $$KILL_WAIT -lt 10 ]; do \
+		sleep 1; KILL_WAIT=$$((KILL_WAIT + 1)); \
+	done; \
+	kill -9 $$PID 2>/dev/null; wait $$PID 2>/dev/null; \
 	CLEAN=$(CORE_TESTS_LOG).clean; \
 	tr -d '\000' < $(CORE_TESTS_LOG) | sed 's/\x1b\[[0-9;]*m//g' > $$CLEAN; \
 	echo "=== Core-tests results ($$ELAPSED s) ==="; \
