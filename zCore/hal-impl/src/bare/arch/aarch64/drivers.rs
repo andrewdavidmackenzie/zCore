@@ -214,11 +214,13 @@ pub fn init_secondary_gic() {
 pub fn init_secondary_gic() {
     let gic_base = super::gic_base();
     let gicc_base = phys_to_virt(PhysAddr::new(gic_base + GIC_GICC_OFFSET));
-    unsafe {
-        // Enable Group 1 interrupts
-        core::ptr::write_volatile(gicc_base as *mut u32, 0x1);
-        // Set priority mask to accept all priorities
-        core::ptr::write_volatile((gicc_base + 0x4) as *mut u32, 0xff);
-    }
+    // SAFETY: [gicc_base, +4 KiB) is this core's GIC CPU-interface
+    // register page — the same region vm.rs maps (GICC_SIZE) and the
+    // gic_400 driver owns; CTLR (0x00) and PMR (0x04) are within it.
+    let gicc = unsafe { ::drivers::io::RegBlock::new(gicc_base, 0x1000) };
+    // Enable Group 1 interrupts
+    gicc.write32(0x00, 0x1);
+    // Set priority mask to accept all priorities
+    gicc.write32(0x04, 0xff);
     log::info!("secondary GIC CPU interface initialized");
 }

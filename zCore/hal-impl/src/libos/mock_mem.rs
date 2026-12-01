@@ -730,11 +730,13 @@ mod tests {
         // pages (each entry must have survived the sibling mapping).
         crate::hal_fn::mem::pmem_write(pa, &[0xAA]);
         crate::hal_fn::mem::pmem_write(pb, &[0xBB]);
+        // SAFETY: host test probe of the mmap'd mock-PMEM user page.
         assert_eq!(
             unsafe { core::ptr::read_volatile(base as *const u8) },
             0xAA,
             "first sibling page must sync from its paddr"
         );
+        // SAFETY: host test probe of the mmap'd mock-PMEM user page.
         assert_eq!(
             unsafe { core::ptr::read_volatile((base + PAGE_SIZE) as *const u8) },
             0xBB,
@@ -743,6 +745,7 @@ mod tests {
 
         // User → PMEM: a write through each user page must be visible
         // via pmem_read of its paddr.
+        // SAFETY: host test probe write of the mmap'd mock-PMEM page.
         unsafe { core::ptr::write_volatile((base + PAGE_SIZE) as *mut u8, 0xCC) };
         let mut buf = [0u8; 1];
         crate::hal_fn::mem::pmem_read(pb, &mut buf);

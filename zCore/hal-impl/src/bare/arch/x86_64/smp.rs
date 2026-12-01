@@ -264,18 +264,21 @@ pub fn park_aps_init() {
     let apic_base = unsafe { x86::msr::rdmsr(0x1B) & 0xFFFF_F000 };
     let apic_virt = phys_to_virt(PhysAddr::new(apic_base as usize));
 
+    // SAFETY: [apic_virt, +4 KiB) is the xAPIC MMIO register page —
+    // the 4 KiB-aligned IA32_APIC_BASE value mapped through the
+    // direct map (the same region LocalApic::init_bsp validates).
+    let apic = unsafe { ::drivers::io::RegBlock::new(apic_virt, 0x1000) };
+
     // Software-enable the BSP's APIC first (required to send IPIs).
     // Set bit 8 (APIC Software Enable) in the Spurious Interrupt Vector
     // Register (offset 0xF0), preserving the existing spurious vector.
-    unsafe {
-        let svr = core::ptr::read_volatile((apic_virt + 0xF0) as *const u32);
-        core::ptr::write_volatile((apic_virt + 0xF0) as *mut u32, svr | (1 << 8));
+    let svr = apic.read32(0xF0);
+    apic.write32(0xF0, svr | (1 << 8));
 
-        // Write ICR high (destination = 0, not used for broadcast)
-        core::ptr::write_volatile((apic_virt + 0x310) as *mut u32, 0);
-        // Write ICR low (triggers the IPI)
-        core::ptr::write_volatile((apic_virt + 0x300) as *mut u32, ICR_INIT_ALL_EXCL_SELF);
-    }
+    // Write ICR high (destination = 0, not used for broadcast)
+    apic.write32(0x310, 0);
+    // Write ICR low (triggers the IPI)
+    apic.write32(0x300, ICR_INIT_ALL_EXCL_SELF);
     // Wait for INIT to take effect.
     spin_delay_ms(10);
 }
@@ -550,6 +553,8 @@ pub fn boot_application_processors() {
         let dbg_cr3 = data.cr3;
         let dbg_gdt = { data.gdt_ptr.base };
         // Verify via identity-mapped read
+        // SAFETY: debug probe of the trampoline data page — the same
+        // page this function wrote via the BSP's identity/direct map.
         let verify_entry = unsafe {
             core::ptr::read_volatile(
                 (phys_to_virt(PhysAddr::new(TRAMPOLINE_PHYS + TRAMPOLINE_DATA_OFFSET + 8)))
@@ -593,6 +598,8 @@ pub fn boot_application_processors() {
             info!("AP {} started (APIC ID {})", apic_id, ready_val);
         } else {
             // Check if the AP wrote anything by reading raw memory
+            // SAFETY: debug probe of the trampoline data page (direct
+            // map of memory this code owns).
             let raw_ptr = phys_to_virt(PhysAddr::new(TRAMPOLINE_PHYS + TRAMPOLINE_DATA_OFFSET + 36))
                 as *const u32;
             let raw_val = unsafe { core::ptr::read_volatile(raw_ptr) };

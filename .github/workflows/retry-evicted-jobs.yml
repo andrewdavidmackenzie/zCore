@@ -1,0 +1,52 @@
+name: Retry evicted jobs
+
+# macOS runner evictions (GitHub infra) cancel jobs that never
+# started executing — observed in batches on Nov 30, 2026: 11
+# occurrences across PR runs, every cancelled job with ZERO steps
+# recorded, each recovering on a single rerun, every ubuntu twin
+# passing. This workflow makes them invisible: when a Build/Test CI
+# run "fails" purely from cancelled jobs on its FIRST attempt, rerun
+# those jobs once.
+#
+# Guardrails:
+# - run_attempt == 1: at most ONE automatic retry per run — an
+#   evicted rerun stays visible instead of looping.
+# - Pure-eviction check: only reruns when EVERY non-success job is
+#   `cancelled` and none actually `failed`. Real test failures (and
+#   #862-class flakes) are never auto-retried — they stay visible
+#   for a human decision.
+
+on:
+  workflow_run:
+    workflows: ["Build CI", "Test CI"]
+    types: [completed]
+
+permissions:
+  actions: write
+
+jobs:
+  retry:
+    if: >
+      github.event.workflow_run.conclusion == 'failure' &&
+      github.event.workflow_run.run_attempt == 1
+    runs-on: ubuntu-latest
+    steps:
+      - name: Rerun cancelled (evicted) jobs
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          RUN_ID: ${{ github.event.workflow_run.id }}
+        run: |
+          set -eu
+          non_success=$(gh api "repos/$REPO/actions/runs/$RUN_ID/jobs" --paginate \
+            --jq '[.jobs[] | select(.conclusion != "success" and .conclusion != null)]')
+          cancelled=$(echo "$non_success" | jq '[.[] | select(.conclusion == "cancelled")] | length')
+          failed=$(echo "$non_success" | jq '[.[] | select(.conclusion == "failure")] | length')
+          total=$(echo "$non_success" | jq 'length')
+          echo "run $RUN_ID: $total non-success job(s) — cancelled: $cancelled, failed: $failed"
+          if [ "$total" -gt 0 ] && [ "$cancelled" -eq "$total" ] && [ "$failed" -eq 0 ]; then
+            echo "Pure runner eviction — rerunning the cancelled jobs once."
+            gh run rerun "$RUN_ID" --failed
+          else
+            echo "Real failures present (or nothing to do) — leaving the run for human review."
+          fi

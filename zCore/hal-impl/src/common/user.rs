@@ -266,6 +266,9 @@ unsafe fn guarded_user_copy(dst: *mut u8, src: *const u8, len: usize) -> Result<
     // the asm block below.
     let mut i = 0usize;
     while i < len {
+        // SAFETY: volatile byte-by-byte copy inside the fault-recovery
+        // window — the trap handler redirects to the label below on a
+        // fault, so the accesses must not be merged or reordered.
         dst.add(i).write_volatile(src.add(i).read_volatile());
         i += 1;
     }
