@@ -393,7 +393,7 @@ extern "C" fn ap_entry() -> ! {
                 let apic_id = raw_cpuid::CpuId::new()
                     .get_feature_info()
                     .map(|f| f.initial_local_apic_id())
-                    .unwrap_or(0) as u8;
+                    .unwrap_or(0);
                 executor::mark_cpu_offline(apic_id);
                 // Account for this CPU in the gs-readiness protocol
                 // BEFORE halting: it never reaches init_ap_gdt_idt, so
