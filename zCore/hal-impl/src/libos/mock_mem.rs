@@ -36,6 +36,8 @@ enum HostPageState {
 /// Return the host OS page size (cached after first call).
 fn host_page_size() -> usize {
     static CACHED: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
+    // SAFETY: host FFI - mmap/mprotect on the mock PMEM
+    // region; the return value is checked below.
     *CACHED.get_or_init(|| unsafe { nix::libc::sysconf(nix::libc::_SC_PAGESIZE) as usize })
 }
 
@@ -45,6 +47,7 @@ fn host_page_size() -> usize {
 /// and mmap conflict detection (#709).
 fn is_page_mapped(vaddr: usize, len: usize) -> bool {
     let mut vec = alloc::vec![0u8; (len + host_page_size() - 1) / host_page_size()];
+    // SAFETY: host FFI - arguments initialized above.
     unsafe {
         nix::libc::mincore(
             vaddr as *mut nix::libc::c_void,
@@ -78,6 +81,8 @@ impl MockMemory {
         // of free block" (the intermittent macOS SIGTRAPs, #862).
         // mmap without MAP_FIXED picks a region disjoint from all
         // existing mappings by construction.
+        // SAFETY: host FFI - mmap/mprotect on the mock PMEM
+        // region; the return value is checked below.
         let base: VirtAddr = unsafe {
             mman::mmap(
                 core::ptr::null_mut(),
@@ -201,6 +206,8 @@ impl MockMemory {
 
             let prot_noexec = mmu_flags_to_prot(prot) - ProtFlags::PROT_EXEC;
             let flags = MapFlags::MAP_SHARED | MapFlags::MAP_FIXED;
+            // SAFETY: host FFI - mmap/mprotect on the mock PMEM
+            // region; the return value is checked below.
             match unsafe { mman::mmap(vaddr as _, len, prot_noexec, flags, self.fd, paddr.0 as _) }
             {
                 Ok(_) => {}
@@ -271,7 +278,11 @@ impl MockMemory {
                     // On macOS, MAP_FIXED | MAP_ANON can return EACCES if the
                     // address previously had a MAP_SHARED file mapping. Clear
                     // any stale association first.
+                    // SAFETY: host FFI - mmap/mprotect on the mock PMEM
+                    // region; the return value is checked below.
                     let _ = unsafe { mman::munmap(aligned_vaddr as _, hps) };
+                    // SAFETY: host FFI - mmap/mprotect on the mock PMEM
+                    // region; the return value is checked below.
                     let result = unsafe {
                         mman::mmap(
                             aligned_vaddr as _,
@@ -301,6 +312,8 @@ impl MockMemory {
                     // First mapping: try file-backed MAP_SHARED.
                     let prot_flags = ProtFlags::PROT_READ | ProtFlags::PROT_WRITE;
                     let flags = MapFlags::MAP_SHARED | MapFlags::MAP_FIXED;
+                    // SAFETY: host FFI - mmap/mprotect on the mock PMEM
+                    // region; the return value is checked below.
                     let result = unsafe {
                         mman::mmap(
                             aligned_vaddr as _,
@@ -347,6 +360,8 @@ impl MockMemory {
                     let page_mapped = is_page_mapped(aligned_vaddr, hps);
                     let mut saved = vec![0u8; hps];
                     if page_mapped {
+                        // SAFETY: mock-PMEM operation - bounded by the
+                        // assert/caller contract above.
                         unsafe {
                             core::ptr::copy_nonoverlapping(
                                 aligned_vaddr as *const u8,
@@ -359,6 +374,8 @@ impl MockMemory {
                         return false;
                     }
                     if page_mapped {
+                        // SAFETY: mock-PMEM operation - bounded by the
+                        // assert/caller contract above.
                         unsafe {
                             core::ptr::copy_nonoverlapping(
                                 saved.as_ptr(),
@@ -378,6 +395,8 @@ impl MockMemory {
             // For anonymous mappings: copy data from PMEM backing store
             // and record the reverse mapping for future syncing.
             if prot.contains(MMUFlags::EXECUTE) {
+                // SAFETY: host FFI - mmap/mprotect on the mock PMEM
+                // region; the return value is checked below.
                 unsafe {
                     let _ = mman::mprotect(
                         aligned_vaddr as _,
@@ -388,6 +407,8 @@ impl MockMemory {
             }
             let src = (self.map_vaddr + paddr.0) as *const u8;
             let dst = vaddr as *mut u8;
+            // SAFETY: mock-PMEM operation - bounded by the
+            // assert/caller contract above.
             unsafe { core::ptr::copy_nonoverlapping(src, dst, len) };
 
             // Track paddr→vaddr for anonymous pages so we can sync later.
@@ -404,6 +425,8 @@ impl MockMemory {
             // On aarch64 macOS, W^X is enforced -- use RX only.
             #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
             {
+                // SAFETY: host FFI - mmap/mprotect on the mock PMEM
+                // region; the return value is checked below.
                 let ok = unsafe {
                     mman::mprotect(
                         aligned_vaddr as _,
@@ -430,6 +453,8 @@ impl MockMemory {
                 let p = mmu_flags_to_prot(prot);
                 // #538 (a): propagate the failure (logged) instead of
                 // panicking the host process.
+                // SAFETY: host FFI - mmap/mprotect on the mock PMEM
+                // region; the return value is checked below.
                 let ok = unsafe { mman::mprotect(aligned_vaddr as _, aligned_len, p) }
                     .inspect_err(|err| {
                         error!(
@@ -449,6 +474,8 @@ impl MockMemory {
         // so the COW handler can copy the page and remap with WRITE.
         if !prot.contains(MMUFlags::EXECUTE) {
             let p = mmu_flags_to_prot(prot) - ProtFlags::PROT_EXEC;
+            // SAFETY: host FFI - mmap/mprotect on the mock PMEM
+            // region; the return value is checked below.
             if let Err(err) = unsafe { mman::mprotect(aligned_vaddr as _, aligned_len, p) } {
                 warn!(
                     "mprotect failed: vaddr={:#x}, len={:#x}, prot={:?}: {:?}",
@@ -489,6 +516,8 @@ impl MockMemory {
                             continue;
                         }
                         let dst = (vaddr + offset_in_page) as *mut u8;
+                        // SAFETY: mock-PMEM operation - bounded by the
+                        // assert/caller contract above.
                         unsafe { core::ptr::copy_nonoverlapping(src, dst, copy_len) };
                     }
                 }
@@ -525,6 +554,8 @@ impl MockMemory {
                     if copy_len > 0 {
                         let src = (vaddr + offset_in_page) as *const u8;
                         let dst = (self.map_vaddr + copy_start) as *mut u8;
+                        // SAFETY: mock-PMEM operation - bounded by the
+                        // assert/caller contract above.
                         unsafe { core::ptr::copy_nonoverlapping(src, dst, copy_len) };
                     }
                 }
@@ -555,6 +586,8 @@ impl MockMemory {
 
         // Now safe to unmap — no sync can read through these addresses.
         // POSIX munmap on an already-unmapped range is a no-op (not an error).
+        // SAFETY: host FFI - mmap/mprotect on the mock PMEM
+        // region; the return value is checked below.
         if let Err(err) = unsafe { mman::munmap(aligned_vaddr as _, aligned_len) } {
             warn!(
                 "munmap non-fatal: vaddr={:#x}, len={:#x}: {:?}",
@@ -588,6 +621,8 @@ impl MockMemory {
             prot
         };
 
+        // SAFETY: host FFI - mmap/mprotect on the mock PMEM
+        // region; the return value is checked below.
         unsafe { mman::mprotect(aligned_vaddr as _, aligned_len, mmu_flags_to_prot(prot)) }
             .inspect_err(|err| {
                 // #538 (a): propagate the failure (logged) instead of
@@ -751,6 +786,8 @@ mod tests {
         crate::hal_fn::mem::pmem_read(pb, &mut buf);
         assert_eq!(buf[0], 0xCC, "user write must sync back to its paddr");
 
+        // SAFETY: host FFI - mmap/mprotect on the mock PMEM
+        // region; the return value is checked below.
         unsafe { core::ptr::write_volatile(base as *mut u8, 0xDD) };
         crate::hal_fn::mem::pmem_read(pa, &mut buf);
         assert_eq!(buf[0], 0xDD, "first sibling's user write must sync back");

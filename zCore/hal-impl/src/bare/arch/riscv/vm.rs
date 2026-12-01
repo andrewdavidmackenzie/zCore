@@ -55,6 +55,8 @@ fn init_kernel_page_table() -> PagingResult<PageTable> {
     // extern fn symbols (rust-lld adds .1/.2 suffixes when the symbol
     // name matches a section name like .sbss).
     let (bss_start, bss_end): (usize, usize);
+    // SAFETY: reads the linker-provided __bss_start/__bss_end symbol
+    // addresses — pure address materialization, no memory access.
     unsafe {
         core::arch::asm!("la {}, __bss_start", out(reg) bss_start);
         core::arch::asm!("la {}, __bss_end", out(reg) bss_end);
@@ -101,6 +103,8 @@ pub(super) fn kernel_page_table() -> &'static IrqLock<PageTable> {
 }
 
 pub(super) fn init() {
+    // SAFETY: boot init — activating the kernel page table exactly
+    // once, before any task runs on it.
     unsafe { KERNEL_PT.lock().activate() };
 }
 
@@ -111,6 +115,9 @@ hal_fn_impl! {
             if old_token != vmtoken {
                 #[cfg(target_arch = "riscv64")]
                 let mode = satp::Mode::Sv39;
+                // SAFETY: writes this CPU's satp (page-table base +
+                // mode) and fences — the new table's kernel half is
+                // already populated.
                 unsafe {
                     satp::set(mode, 0, vmtoken.0 >> 12);
                     asm::sfence_vma_all();
@@ -124,6 +131,8 @@ hal_fn_impl! {
         }
 
         fn flush_tlb(vaddr: Option<VirtAddr>) {
+            // SAFETY: sfence.vma — TLB maintenance for the given
+            // address (or all); no memory operands.
             unsafe {
                 if let Some(vaddr) = vaddr {
                     asm::sfence_vma(0, vaddr)
@@ -135,6 +144,9 @@ hal_fn_impl! {
 
         fn pt_clone_kernel_space(dst_pt_root: PhysAddr, src_pt_root: PhysAddr) {
             let entry_range = 0x100..0x200; // 0xFFFF_FFC0_0000_0000 .. 0xFFFF_FFFF_FFFF_FFFF
+            // SAFETY: a page-table root is exactly 512 PTEs; the
+            // roots are frame-allocator pages mapped via the direct
+            // map — the slices stay within those frames.
             let dst_table = unsafe { slice::from_raw_parts_mut(phys_to_virt(dst_pt_root) as *mut Rv64PTE, 512) };
             let src_table = unsafe { slice::from_raw_parts(phys_to_virt(src_pt_root) as *const Rv64PTE, 512) };
             for i in entry_range {

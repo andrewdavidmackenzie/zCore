@@ -60,6 +60,9 @@ mod buddy {
     }
 
     pub fn init() {
+        // SAFETY: single-threaded boot init — the static MEMORY
+        // arena is transferred to the heap exactly once, before any
+        // allocation can race it.
         unsafe {
             log::info!("MEMORY = {:#?}", MEMORY.0.as_ptr_range());
             let mut heap = HEAP.0.lock();
@@ -77,6 +80,9 @@ mod buddy {
             .iter()
             .filter(|region| !region.is_empty())
             .for_each(|region| unsafe {
+                // SAFETY: boot-time region transfer — the physical
+                // region is free memory per the memory map, mapped
+                // via the direct map, and non-empty (filtered above).
                 heap.transfer(
                     NonNull::new_unchecked(phys_to_virt(region.start) as *mut u8),
                     region.end.0 - region.start.0,
@@ -90,6 +96,9 @@ mod buddy {
             .0
             .lock()
             .allocate::<u8>(align_log2 << PAGE_BITS, unsafe {
+                // SAFETY: frame_count comes from the kernel's own
+                // frame allocator calls — zero is rejected by the
+                // callers (and a zero would only fail the alloc).
                 NonZeroUsize::new_unchecked(frame_count << PAGE_BITS)
             })
             .ok()?;
@@ -100,6 +109,8 @@ mod buddy {
     pub fn frame_dealloc(target: PhysAddr) {
         use crate::hal_fn::mem::phys_to_virt;
         HEAP.0.lock().deallocate(
+            // SAFETY: phys_to_virt of a valid physical frame is
+            // never null under the direct map.
             unsafe { NonNull::new_unchecked(phys_to_virt(target) as *mut u8) },
             1 << PAGE_BITS,
         );
@@ -138,6 +149,9 @@ mod bitmap {
         const MACHINE_ALIGN: usize = core::mem::size_of::<usize>();
         const HEAP_BLOCK: usize = KERNEL_HEAP_SIZE / MACHINE_ALIGN;
         static mut HEAP: [usize; HEAP_BLOCK] = [0; HEAP_BLOCK];
+        // SAFETY: single-threaded boot init — the static heap arena
+        // is handed to the global allocator exactly once, before
+        // any allocation exists to race it.
         let heap_start = unsafe { HEAP.as_ptr() as usize };
         unsafe {
             HEAP_ALLOCATOR

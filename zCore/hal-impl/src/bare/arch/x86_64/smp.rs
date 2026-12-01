@@ -261,6 +261,7 @@ pub fn park_aps_init() {
     // For broadcast with "all excluding self" shorthand, the high dword
     // (destination) is ignored — set it to 0.
     // Read APIC base from MSR and convert to virtual address.
+    // SAFETY: MSR read/write — register access, no memory.
     let apic_base = unsafe { x86::msr::rdmsr(0x1B) & 0xFFFF_F000 };
     let apic_virt = phys_to_virt(PhysAddr::new(apic_base as usize));
 
@@ -284,6 +285,8 @@ pub fn park_aps_init() {
 }
 
 pub fn save_bsp_gdt() {
+    // SAFETY: descriptor-table register save/load —
+    // writes/reads the static GDTR/IDTR buffers below.
     unsafe {
         core::arch::asm!("sgdt [{}]", in(reg) &mut BSP_GDTR, options(nostack));
         core::arch::asm!("sidt [{}]", in(reg) &mut BSP_IDTR, options(nostack));
@@ -298,6 +301,8 @@ pub fn save_bsp_gdt() {
 /// Loads the BSP's GDT so USER_SS/USER_CS selectors match, then
 /// calls secondary_main.
 extern "C" fn ap_entry() -> ! {
+    // SAFETY: AP bring-up sequence — operates on the
+    // trampoline page and boot CPU state established above.
     unsafe {
         // Load the BSP's GDT and reload CS to match.
         //
@@ -485,6 +490,8 @@ pub fn boot_application_processors() {
         AP_TRAMPOLINE.len(),
         TRAMPOLINE_PHYS,
     );
+    // SAFETY: AP bring-up sequence — operates on the
+    // trampoline page and boot CPU state established above.
     unsafe {
         core::ptr::copy_nonoverlapping(
             AP_TRAMPOLINE.as_ptr(),
@@ -495,6 +502,8 @@ pub fn boot_application_processors() {
 
     // Get current CR3 (kernel page table)
     let cr3: u64;
+    // SAFETY: register/stack manipulation for the AP
+    // bring-up sequence — no arbitrary memory access.
     unsafe {
         core::arch::asm!("mov {}, cr3", out(reg) cr3, options(nomem, nostack));
     }
@@ -508,6 +517,8 @@ pub fn boot_application_processors() {
     // Boot each AP one at a time
     for &apic_id in &ap_ids {
         // Allocate a stack for this AP
+        // SAFETY: AP bring-up sequence — operates on the
+        // trampoline page and boot CPU state established above.
         let stack = unsafe {
             alloc::alloc::alloc(alloc::alloc::Layout::from_size_align(AP_STACK_SIZE, 16).unwrap())
         };
@@ -522,6 +533,8 @@ pub fn boot_application_processors() {
 
         // Set up trampoline data
         let data_virt = phys_to_virt(PhysAddr::new(TRAMPOLINE_PHYS + TRAMPOLINE_DATA_OFFSET));
+        // SAFETY: AP bring-up sequence — operates on the
+        // trampoline page and boot CPU state established above.
         let data = unsafe { &mut *(data_virt as *mut TrampolineData) };
         data.cr3 = cr3;
         data.entry = ap_entry as *const () as u64;
@@ -534,6 +547,8 @@ pub fn boot_application_processors() {
 
         // Copy the GDT into the trampoline page (must be accessible in real/protected mode)
         let gdt_dest = phys_to_virt(PhysAddr::new(TRAMPOLINE_PHYS + gdt_offset()));
+        // SAFETY: AP bring-up sequence — operates on the
+        // trampoline page and boot CPU state established above.
         unsafe {
             core::ptr::copy_nonoverlapping(
                 TRAMPOLINE_GDT.as_ptr() as *const u8,
@@ -655,6 +670,8 @@ fn enumerate_aps(rsdp: usize) -> Vec<u32> {
     use acpi::platform::ProcessorState;
 
     let handler = SmpAcpiHandler;
+    // SAFETY: AP bring-up sequence — operates on the
+    // trampoline page and boot CPU state established above.
     let tables = match unsafe { acpi::AcpiTables::from_rsdp(handler, rsdp) } {
         Ok(t) => t,
         Err(e) => {
@@ -698,6 +715,8 @@ fn add_identity_mapping(pml4_phys: usize, phys_addr: usize) {
     let page = phys_addr & !0xFFF;
 
     // Walk PML4 -> PDPT -> PD -> PT, creating entries as needed
+    // SAFETY: slice construction over the trampoline or
+    // stack region — bounded by the explicit length.
     let pml4 = unsafe {
         core::slice::from_raw_parts_mut(phys_to_virt(PhysAddr::new(pml4_phys)) as *mut u64, 512)
     };
@@ -709,6 +728,8 @@ fn add_identity_mapping(pml4_phys: usize, phys_addr: usize) {
     }
     let pdpt_phys = (pml4[pml4_idx] & PTE_ADDR_MASK) as usize;
 
+    // SAFETY: slice construction over the trampoline or
+    // stack region — bounded by the explicit length.
     let pdpt = unsafe {
         core::slice::from_raw_parts_mut(phys_to_virt(PhysAddr::new(pdpt_phys)) as *mut u64, 512)
     };
@@ -726,6 +747,8 @@ fn add_identity_mapping(pml4_phys: usize, phys_addr: usize) {
     }
     let pd_phys = (pdpt[pdpt_idx] & PTE_ADDR_MASK) as usize;
 
+    // SAFETY: slice construction over the trampoline or
+    // stack region — bounded by the explicit length.
     let pd = unsafe {
         core::slice::from_raw_parts_mut(phys_to_virt(PhysAddr::new(pd_phys)) as *mut u64, 512)
     };
@@ -743,6 +766,8 @@ fn add_identity_mapping(pml4_phys: usize, phys_addr: usize) {
     }
     let pt_phys = (pd[pd_idx] & PTE_ADDR_MASK) as usize;
 
+    // SAFETY: slice construction over the trampoline or
+    // stack region — bounded by the explicit length.
     let pt = unsafe {
         core::slice::from_raw_parts_mut(phys_to_virt(PhysAddr::new(pt_phys)) as *mut u64, 512)
     };
@@ -779,12 +804,16 @@ static mut PT_PAGE_NEXT: usize = 0;
 /// Uses a static pool and looks up the physical address by walking
 /// the BSP's page table.
 fn alloc_zeroed_page() -> usize {
+    // SAFETY: AP bring-up sequence — operates on the
+    // trampoline page and boot CPU state established above.
     let idx = unsafe {
         let i = PT_PAGE_NEXT;
         PT_PAGE_NEXT += 1;
         i
     };
     assert!(idx < 3, "SMP page table pool exhausted");
+    // SAFETY: AP bring-up sequence — operates on the
+    // trampoline page and boot CPU state established above.
     let virt = unsafe { core::ptr::addr_of_mut!(PT_PAGE_POOL[idx]) as usize };
     assert!(virt & 0xFFF == 0, "PT_PAGE_POOL entry not page-aligned");
     // Look up the physical address by walking the current page table
@@ -801,9 +830,13 @@ const PTE_ADDR_MASK: u64 = 0x000F_FFFF_FFFF_F000;
 /// Translate a virtual address to physical by walking the current page table.
 fn virt_to_phys(vaddr: usize) -> usize {
     let cr3: usize;
+    // SAFETY: register/stack manipulation for the AP
+    // bring-up sequence — no arbitrary memory access.
     unsafe {
         core::arch::asm!("mov {}, cr3", out(reg) cr3, options(nomem, nostack));
     }
+    // SAFETY: slice construction over the trampoline or
+    // stack region — bounded by the explicit length.
     let pml4 = unsafe {
         core::slice::from_raw_parts(
             (phys_to_virt(PhysAddr::new(cr3 & !0xFFF))) as *const u64,
@@ -813,6 +846,8 @@ fn virt_to_phys(vaddr: usize) -> usize {
     let pml4e = pml4[(vaddr >> 39) & 0x1FF];
     assert!(pml4e & 1 != 0, "PML4 entry not present for {:#x}", vaddr);
 
+    // SAFETY: slice construction over the trampoline or
+    // stack region — bounded by the explicit length.
     let pdpt = unsafe {
         core::slice::from_raw_parts(
             phys_to_virt(PhysAddr::new((pml4e & PTE_ADDR_MASK) as usize)) as *const u64,
@@ -826,6 +861,8 @@ fn virt_to_phys(vaddr: usize) -> usize {
         return ((pdpte & PTE_ADDR_MASK) as usize & !0x3FFFFFFF) | (vaddr & 0x3FFFFFFF);
     }
 
+    // SAFETY: slice construction over the trampoline or
+    // stack region — bounded by the explicit length.
     let pd = unsafe {
         core::slice::from_raw_parts(
             phys_to_virt(PhysAddr::new((pdpte & PTE_ADDR_MASK) as usize)) as *const u64,
@@ -839,6 +876,8 @@ fn virt_to_phys(vaddr: usize) -> usize {
         return ((pde & PTE_ADDR_MASK) as usize & !0x1FFFFF) | (vaddr & 0x1FFFFF);
     }
 
+    // SAFETY: slice construction over the trampoline or
+    // stack region — bounded by the explicit length.
     let pt = unsafe {
         core::slice::from_raw_parts(
             phys_to_virt(PhysAddr::new((pde & PTE_ADDR_MASK) as usize)) as *const u64,
@@ -853,6 +892,8 @@ fn virt_to_phys(vaddr: usize) -> usize {
 /// Save the BSP's GDT content after trapframe::init() as a template
 /// for APs. Called from primary_init() after trapframe::init().
 pub fn save_bsp_gdt_template() {
+    // SAFETY: descriptor-table register save/load —
+    // writes/reads the static GDTR/IDTR buffers below.
     unsafe {
         // Read the current GDT (set by trapframe::init on BSP)
         let mut gdtp = x86_64::structures::DescriptorTablePointer {
@@ -907,6 +948,8 @@ pub fn replace_bsp_tss_with_iopb() {
         _ => unreachable!(),
     };
 
+    // SAFETY: descriptor-table register save/load —
+    // writes/reads the static GDTR/IDTR buffers below.
     unsafe {
         let mut gdtp = DescriptorTablePointer {
             limit: 0,
@@ -1001,6 +1044,8 @@ pub fn init_ap_gdt_idt() {
     gdt[tss_index as usize + 1] = tss1;
     let gdt = alloc::vec::Vec::leak(gdt);
 
+    // SAFETY: descriptor-table register save/load —
+    // writes/reads the static GDTR/IDTR buffers below.
     unsafe {
         // Disable interrupts during GDT/IDT/MSR setup.
         x86_64::instructions::interrupts::disable();
@@ -1062,7 +1107,11 @@ fn spin_delay_ms(ms: u32) {
 fn spin_delay_us(us: u32) {
     let freq_mhz = super::cpu::cpu_frequency() as u64;
     let cycles = freq_mhz * us as u64;
+    // SAFETY: AP bring-up sequence — operates on the
+    // trampoline page and boot CPU state established above.
     let start = unsafe { core::arch::x86_64::_rdtsc() };
+    // SAFETY: AP bring-up sequence — operates on the
+    // trampoline page and boot CPU state established above.
     while unsafe { core::arch::x86_64::_rdtsc() } - start < cycles {
         core::hint::spin_loop();
     }

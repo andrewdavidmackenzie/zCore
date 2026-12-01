@@ -7,6 +7,9 @@ use riscv::{asm, register::sstatus};
 hal_fn_impl! {
     impl mod crate::hal_fn::interrupt {
         fn wait_for_interrupt() {
+            // SAFETY: the three operations touch only this CPU's
+            // sstatus.SIE bit and execute wfi; the save/restore keeps
+            // the caller's interrupt state.
             let enable = sstatus::read().sie();
             if !enable {
                 unsafe { sstatus::set_sie() };
@@ -26,10 +29,12 @@ hal_fn_impl! {
         }
 
         fn intr_on() {
+            // SAFETY: writes this CPU's sstatus.SIE bit.
             unsafe { sstatus::set_sie() };
         }
 
         fn intr_off() {
+            // SAFETY: clears this CPU's sstatus.SIE bit.
             unsafe { sstatus::clear_sie() };
         }
 

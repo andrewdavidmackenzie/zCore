@@ -46,6 +46,8 @@ extern "C" fn primary_rust_main(hartid: usize, device_tree_paddr: usize) -> ! {
     // Use inline asm to reference linker symbols directly, avoiding
     // Rust extern statics which LTO can rename (causing .1/.2 suffix
     // linker errors with rust-lld).
+    // SAFETY: zeroes the linker-provided [__bss_start, __bss_end)
+    // range — the boot-time BSS, before any Rust static is live.
     unsafe {
         core::arch::asm!(
             "la   {start}, __bss_start",
@@ -60,12 +62,16 @@ extern "C" fn primary_rust_main(hartid: usize, device_tree_paddr: usize) -> ! {
         );
     }
     // Enable the boot page table
+    // SAFETY: single-shot boot activation of the statically-built
+    // boot page table.
     let sstatus = unsafe {
         BOOT_PAGE_TABLE.init();
         BOOT_PAGE_TABLE.launch()
     };
     let mem_info = kernel_mem_info();
     // Verify the device tree
+    // SAFETY: constructs the DTB walker over the firmware-passed
+    // device tree blob — valid for the kernel's lifetime.
     let dtb = unsafe {
         Dtb::from_raw_parts_filtered((device_tree_paddr + mem_info.offset()) as _, |e| {
             matches!(e, Misaligned(4) | LastCompVersion(_))
@@ -93,6 +99,8 @@ device tree:       {device_tree_paddr:016x}..{:016x}
         secondary_hart_start as *const () as usize - mem_info.offset(),
     );
     // Transfer control to the kernel's primary_core_init
+    // SAFETY: the final boot handoff — never returns; all boot
+    // state (page table, DTB, memory info) is initialized above.
     unsafe {
         kernel_entry::primary_core_init(KernelConfig {
             cmdline: option_env!("ZCORE_CMDLINE").unwrap_or("LOG=warn"),

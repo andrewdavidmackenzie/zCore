@@ -33,6 +33,7 @@ extern "C" {
 /// Must be called once during initialization.
 pub fn install_sigsys_handler() {
     // Ensure signals are not blocked on this thread.
+    // SAFETY: host FFI — sigset fully initialized before use.
     unsafe {
         let mut unblock: nix::libc::sigset_t = core::mem::zeroed();
         nix::libc::sigemptyset(&mut unblock);
@@ -41,6 +42,8 @@ pub fn install_sigsys_handler() {
         nix::libc::sigaddset(&mut unblock, nix::libc::SIGBUS);
         nix::libc::pthread_sigmask(nix::libc::SIG_UNBLOCK, &unblock, core::ptr::null_mut());
     }
+    // SAFETY: host FFI — both sigaction structs fully initialized
+    // before the calls; handler entry points are `extern "C"`.
     unsafe {
         // Install SIGTRAP handler for brk #1 (patched from svc #0).
         // Using brk instead of svc avoids XNU's syscall return path
@@ -84,6 +87,9 @@ std::thread_local! {
     /// We copy the context here because the compiler may free the caller's
     /// stack frame before a noreturn callee reads a pointer argument.
     /// Thread-local storage is not affected by stack frame deallocation.
+    // The zeroed() in the const initializer is sound: UserContext is
+    // a register-state struct of plain integers — all-zero is a valid
+    // (if meaningless) value, and every use rewrites it first.
     static JUMP_CTX: std::cell::UnsafeCell<UserContext> =
         const { std::cell::UnsafeCell::new(unsafe { core::mem::zeroed() }) };
 }
@@ -131,6 +137,8 @@ fn ensure_sigaltstack() {
             return; // Already set up
         }
         let stack_mem = vec![0u8; SIGALTSTACK_SIZE];
+        // SAFETY: host FFI — the alt-stack descriptor covers
+        // `stack_mem`, which the slot below keeps alive.
         unsafe {
             let ss = nix::libc::stack_t {
                 ss_sp: stack_mem.as_ptr() as *mut _,
@@ -149,6 +157,7 @@ fn ensure_sigaltstack() {
 impl UserContextFnCall for UserContext {
     fn run_fncall_macos(&mut self) {
         // Ensure SIGTRAP is unblocked on this worker thread.
+        // SAFETY: host FFI — sigset fully initialized before use.
         unsafe {
             let mut unblock: nix::libc::sigset_t = core::mem::zeroed();
             nix::libc::sigemptyset(&mut unblock);
@@ -162,6 +171,8 @@ impl UserContextFnCall for UserContext {
         ensure_sigaltstack();
         CURRENT_CTX.with(|c| c.set(self as *mut _));
         KERNEL_JMP_BUF.with(|buf| {
+            // SAFETY: the jump buffer is this thread's TLS cell —
+            // setjmp/longjmp pair below on the same thread.
             let buf_ptr = unsafe { (*buf.get()).as_mut_ptr() };
             let ret = unsafe { _aarch64_setjmp(buf_ptr) };
             if ret == 0 {
@@ -178,10 +189,14 @@ impl UserContextFnCall for UserContext {
                 // as a thread slot index. Swap on every transition.
                 MACOS_TPIDR.with(|c| {
                     let macos_val: u64;
+                    // SAFETY: reads this thread's tpidr_el0 TLS
+                    // register — no memory effect.
                     unsafe { core::arch::asm!("mrs {}, tpidr_el0", out(reg) macos_val) };
                     c.set(macos_val);
                 });
                 let user_tpidr = self.tpidr as u64;
+                // SAFETY: writes this thread's tpidr_el0 with the
+                // user's TLS value — restored on every kernel return.
                 unsafe { core::arch::asm!("msr tpidr_el0, {}", in(reg) user_tpidr) };
 
                 // Copy context to TLS buffer so the pointer survives
@@ -195,6 +210,9 @@ impl UserContextFnCall for UserContext {
                 //   x29=[272], x30=[288], x0=[296]
                 let ctx_ptr: *const UserContext = JUMP_CTX.with(|c| {
                     let ptr = c.get();
+                    // SAFETY: TLS-cell copy of the context — written
+                    // once here, read by the register-restore asm
+                    // below, both on this thread.
                     unsafe { core::ptr::write(ptr, *self) };
                     ptr as *const UserContext
                 });
@@ -215,6 +233,9 @@ impl UserContextFnCall for UserContext {
                 //
                 // We save user SP and elr to the kernel stack before
                 // loading user regs, then pop at the end.
+                // SAFETY: the register-restore sequence — reads the
+                // TLS JUMP_CTX copy (offsets documented above) and
+                // the kernel stack scratch slots it just pushed.
                 unsafe {
                     core::arch::asm!(
                         // Save user sp and elr on kernel stack

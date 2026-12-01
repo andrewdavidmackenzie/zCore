@@ -132,6 +132,8 @@ fn init_kernel_page_table() -> PagingResult<PageTable> {
 pub fn init() {
     let mut pt = KERNEL_PT.lock();
     info!("initialized kernel page table @ {:#x}", pt.table_phys());
+    // SAFETY: single-threaded boot init — activates the kernel page
+    // table exactly once, before any task runs on it.
     unsafe {
         pt.activate();
         // Switch fb_console to the high virtual mapping BEFORE zeroing
@@ -146,6 +148,8 @@ pub fn init() {
 }
 
 pub fn flush_tlb_all() {
+    // SAFETY: TLB maintenance sequence (DSB + TLBI VMALLE1IS +
+    // DSB + ISB) — no memory operands.
     unsafe {
         core::arch::asm!(
             "dsb ishst
@@ -180,6 +184,8 @@ hal_fn_impl! {
             // Translations used at EL1 for the specified address, for all ASID values,
             // in the Inner Shareable shareability domain.
             if let Some(vaddr) = vaddr {
+                // SAFETY: address-specific TLB invalidation — no
+                // memory operands.
                 unsafe {
                     core::arch::asm!(
                         "dsb ishst
@@ -196,6 +202,8 @@ hal_fn_impl! {
 
         fn pt_clone_kernel_space(dst_pt_root: PhysAddr, src_pt_root: PhysAddr) {
             let entry_range = 0x100..0x200;  // 0xffff_0000_8000_0000..0xffff_0000_c000_0000
+            // SAFETY: a page-table root is exactly 512 PTEs; both
+            // roots are frame-allocator pages via the direct map.
             let dst_table = unsafe { core::slice::from_raw_parts_mut(phys_to_virt(dst_pt_root) as *mut AARCH64PTE, 512) };
             let src_table = unsafe { core::slice::from_raw_parts(phys_to_virt(src_pt_root) as *const AARCH64PTE, 512) };
             for i in entry_range {

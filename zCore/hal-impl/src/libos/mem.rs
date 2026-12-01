@@ -94,6 +94,8 @@ hal_fn_impl! {
             // Sync any anonymous user VA writes back to PMEM before reading.
             MOCK_PHYS_MEM.sync_user_to_pmem(paddr, buf.len());
             let src = (*MOCK_PHYS_MEM).as_ptr::<u8>(paddr);
+            // SAFETY: the assert above bounds the copy within the
+            // mock PMEM; the sync made both views current.
             unsafe { buf.as_mut_ptr().copy_from_nonoverlapping(src, buf.len()) };
         }
 
@@ -101,6 +103,8 @@ hal_fn_impl! {
             trace!("pmem write: paddr={:#x}, len={:#x}", paddr, buf.len());
             assert!(paddr.0 + buf.len() <= PMEM_SIZE);
             let dst = (*MOCK_PHYS_MEM).as_mut_ptr::<u8>(paddr);
+            // SAFETY: the assert above bounds the copy within the
+            // mock PMEM.
             unsafe { dst.copy_from_nonoverlapping(buf.as_ptr(), buf.len()) };
             // Sync the written data to any anonymous user VA pages.
             MOCK_PHYS_MEM.sync_pmem_to_user(paddr, buf.len());
@@ -109,6 +113,8 @@ hal_fn_impl! {
         fn pmem_zero(paddr: PhysAddr, len: usize) {
             trace!("pmem_zero: addr={:#x}, len={:#x}", paddr, len);
             assert!(paddr.0 + len <= PMEM_SIZE);
+            // SAFETY: the assert above bounds the zeroing within
+            // the mock PMEM.
             unsafe { core::ptr::write_bytes((*MOCK_PHYS_MEM).as_mut_ptr::<u8>(paddr), 0, len) };
             // Sync zeroed data to any anonymous user VA pages.
             MOCK_PHYS_MEM.sync_pmem_to_user(paddr, len);

@@ -9,6 +9,10 @@ pub struct LazyInit<T> {
     data: UnsafeCell<MaybeUninit<T>>,
 }
 
+// SAFETY: LazyInit is a once-initialized cell — after init_by the
+// data is immutable behind &self, so Sync is sound for T: Send +
+// Sync; moving the uninitialized cell across threads is Send for
+// T: Send.
 unsafe impl<T: Send + Sync> Sync for LazyInit<T> {}
 unsafe impl<T: Send> Send for LazyInit<T> {}
 
@@ -23,6 +27,9 @@ impl<T> LazyInit<T> {
 
     pub fn init_by(&self, data: T) {
         assert!(!self.is_init());
+        // SAFETY: the assert above proves the cell is not yet
+        // initialized (and init_by's caller contract is
+        // single-initialization) — this write performs the one init.
         unsafe { (*self.data.get()).as_mut_ptr().write(data) };
         self.inited.store(true, Ordering::Release);
     }
@@ -39,6 +46,7 @@ impl<T> LazyInit<T> {
 
     fn try_get(&self) -> Option<&T> {
         if self.is_init() {
+            // SAFETY: is_init() proves the cell holds an initialized T.
             unsafe { Some(&*(*self.data.get()).as_ptr()) }
         } else {
             None
@@ -47,16 +55,22 @@ impl<T> LazyInit<T> {
 
     fn get(&self) -> &T {
         assert!(self.is_init());
+        // SAFETY: the assert proves the cell holds an initialized T.
         unsafe { &*(*self.data.get()).as_ptr() }
     }
 
     fn get_mut(&mut self) -> &mut T {
         assert!(self.is_init());
+        // SAFETY: the assert proves initialization; &mut self proves
+        // exclusivity.
         unsafe { &mut *(*self.data.get()).as_mut_ptr() }
     }
 
     #[allow(clippy::mut_from_ref)]
     fn get_mut_unchecked(&self) -> &mut T {
+        // SAFETY: the caller contract (see the doc) is that this
+        // runs during single-threaded init, before any &T escapes —
+        // exclusivity holds by construction.
         unsafe { &mut *(*self.data.get()).as_mut_ptr() }
     }
 }
@@ -94,6 +108,8 @@ impl<T> DerefMut for LazyInit<T> {
 impl<T> Drop for LazyInit<T> {
     fn drop(&mut self) {
         if self.is_init() {
+            // SAFETY: is_init() proves the cell holds an initialized
+            // T; &mut self proves this drop runs exactly once.
             unsafe { core::ptr::drop_in_place((*self.data.get()).as_mut_ptr()) };
         }
     }
