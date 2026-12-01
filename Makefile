@@ -416,14 +416,16 @@ zircon-rootfs-test:
 # between Linux init_spawn and the Zircon rootfs boot path.
 #
 # Usage:
-#   make core-tests                    # full run (15 min timeout)
+#   make core-tests                    # full run (1h timeout)
 #   make core-tests TIMEOUT=300        # custom timeout in seconds
 #   make core-tests FILTER='PortTest.*' # run specific test suite
 #
 # Results are written to /tmp/qemu-core-tests.log.
-# No default timeout — rely on CI job timeout-minutes.
+# Default timeout: 1 hour (a full local run takes ~6 min, but a wedged
+# guest never exits on its own under TCG — without a timeout the
+# invoking shell hangs forever). CI overrides this with 7200.
 # Override with: make core-tests CORE_TESTS_TIMEOUT=900
-CORE_TESTS_TIMEOUT ?= 0
+CORE_TESTS_TIMEOUT ?= 3600
 CORE_TESTS_LOG ?= /tmp/qemu-core-tests.log
 # Optional gtest filter (e.g. CORE_TESTS_FILTER='PortTest.*' to run
 # one suite). No default: the full suite runs as-is.
@@ -536,7 +538,11 @@ endif
 		fi; \
 	done; \
 	printf '\n'; \
-	kill $$PID 2>/dev/null; wait $$PID 2>/dev/null; \
+	kill $$PID 2>/dev/null; \
+	KILL_WAIT=0; while kill -0 $$PID 2>/dev/null && [ $$KILL_WAIT -lt 10 ]; do \
+		sleep 1; KILL_WAIT=$$((KILL_WAIT + 1)); \
+	done; \
+	kill -9 $$PID 2>/dev/null; wait $$PID 2>/dev/null; \
 	CLEAN=$(CORE_TESTS_LOG).clean; \
 	tr -d '\000' < $(CORE_TESTS_LOG) | sed 's/\x1b\[[0-9;]*m//g' > $$CLEAN; \
 	P=$$(grep -c '\[       OK \]' $$CLEAN || true); \
@@ -593,7 +599,11 @@ core-tests: core-tests-build
 		fi; \
 	done; \
 	printf '\n'; \
-	kill $$PID 2>/dev/null; wait $$PID 2>/dev/null; \
+	kill $$PID 2>/dev/null; \
+	KILL_WAIT=0; while kill -0 $$PID 2>/dev/null && [ $$KILL_WAIT -lt 10 ]; do \
+		sleep 1; KILL_WAIT=$$((KILL_WAIT + 1)); \
+	done; \
+	kill -9 $$PID 2>/dev/null; wait $$PID 2>/dev/null; \
 	CLEAN=$(CORE_TESTS_LOG).clean; \
 	tr -d '\000' < $(CORE_TESTS_LOG) | sed 's/\x1b\[[0-9;]*m//g' > $$CLEAN; \
 	echo "=== Core-tests results ($$ELAPSED s) ==="; \
