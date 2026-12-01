@@ -19,7 +19,43 @@ default-product = "busybox"
 
 [qemu]
 machine = "q35"
-cpu = "qemu64,+rdrand,+rdtscp,+sse3,+ssse3,+sse4.1,+sse4.2,+popcnt,+cx16"
+# CPU model: Fuchsia's own TCG recipe for x64 (`zircon/scripts/
+# run-zircon`, mirrored in docs/fuchsia.md) — used verbatim so zCore
+# runs the imported Fuchsia userspace on the same CPU model Fuchsia's
+# CI does. Two properties make it required rather than cosmetic:
+#
+# 1. The Fuchsia userspace baseline needs leaf-7 features beyond
+#    AVX: virtual-console (carnelian) executes VEX-encoded BMI2
+#    (`rorx`, #523 C5 — observed #UD at rip=0x2c877b on a CPU without
+#    BMI2) as well as AVX/AVX2. The `qemu64` model has none of these
+#    by default and enumerating them piecemeal is whack-a-mole.
+#    Skylake-Client provides AVX, AVX2, BMI1/2, FMA, F16C, CX16,
+#    RDRAND, SSE4.2, … — all of which QEMU TCG emulates.
+#
+# 2. QEMU TCG (verified on 10.2, still true on master) treats
+#    CR4.OSXSAVE as *reserved* unless CPUID.0D.1.EAX — the
+#    xsaveopt/xsavec/xgetbv1/xsaves word — is non-zero:
+#    cr4_reserved_bits() gates on that word (NOT on CPUID.1H.ECX
+#    XSAVE), and helper_write_crN then takes its cpu_vmexit(
+#    SVM_EXIT_ERR) path — under TCG with no active SVM that is a
+#    silent livelock: 100% host CPU, no exception delivered to the
+#    guest, no serial output (zCore used to hang right after
+#    "Drivers init end." with RIP parked on the mov %cr4).
+#    Skylake-Client advertises xsaveopt+xgetbv1, so the kernel's
+#    OSXSAVE write (gated on CPUID XSAVE+AVX, #897/#911) is legal.
+#    Probed via QMP feature-words:
+#      qemu64,...,+xsave           -> CPUID[0xd,ecx=1].EAX = 0x0 (hangs)
+#      qemu64,...,+xsave,+xsaveopt -> CPUID[0xd,ecx=1].EAX = 0x1 (boots)
+#      Skylake-Client,-check       -> CPUID[0xd,ecx=1].EAX = 0x5 (boots)
+#
+# Side effects of the fuller feature set, both intended: the kernel
+# enables SMAP (stac/clac-bracketed user copies become enforced) and
+# x2APIC when advertised. KVM (`-cpu host`) is unaffected by all of
+# this (hardware CR4/APIC emulation).
+#
+# `-check` (Fuchsia's spelling) suppresses QEMU's "feature not
+# supported by TCG" warnings for the bits TCG filters out.
+cpu = "Skylake-Client,-check"
 memory = "2G"
 
 [rustc-target]

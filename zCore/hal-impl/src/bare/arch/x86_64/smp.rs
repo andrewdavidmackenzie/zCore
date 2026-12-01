@@ -51,6 +51,13 @@ pub fn init_executor_runtimes(bsp_id: u8, ap_ids: &[u32]) {
         cpu_ids.push(id as u8);
     }
     executor::init_runtimes(&cpu_ids);
+    // The BSP has completed its bring-up by construction (it is
+    // executing this code) and is about to run tasks: mark its runtime
+    // eligible for placement immediately, before any spawn can happen
+    // (every spawn path requires the runtimes to exist, and this runs
+    // in the same init sequence). APs mark themselves online at the
+    // end of ap_entry, past every failure path.
+    executor::mark_cpu_online(bsp_id);
     // Register the executor's context switch as the KernelMutex yield
     // function so contending tasks yield to the lock holder instead of
     // spinning (see #829). Must run after the runtimes exist.
@@ -349,21 +356,95 @@ extern "C" fn ap_entry() -> ! {
         // Enable SSE and FSGSBASE (if CPU supports it) on this AP
         use x86_64::registers::control::{Cr4, Cr4Flags};
         // #907: mirror the BSP's XSAVE/AVX decision — CR4 and XCR0
-        // are per-CPU. The BSP's feature detection (CPUID is
-        // package-uniform for these leaf-1 bits) applies here too.
-        let feature_info = raw_cpuid::CpuId::new().get_feature_info();
-        let xsave_with_avx = feature_info.is_some_and(|fi| fi.has_xsave() && fi.has_avx());
+        // are per-CPU, but the context-switch flag is global. Consult
+        // the BSP's *verified* decision (`xsave_supported`) instead of
+        // re-deriving from CPUID: the BSP read CR4 back after writing
+        // OSXSAVE, because emulators can advertise XSAVE+AVX yet
+        // reject the write (QEMU TCG, see the qemu-x86_64 board note).
+        // An AP diverging from the BSP would xsetbv without OSXSAVE
+        // (fatal #GP) or FXSAVE-switch live AVX state.
+        let xsave_active = crate::context::xsave_supported();
         Cr4::update(|f| {
             if trapframe::has_fsgsbase() {
                 f.insert(Cr4Flags::FSGSBASE);
             }
             f.insert(Cr4Flags::OSFXSR);
             f.insert(Cr4Flags::OSXMMEXCPT_ENABLE);
-            if xsave_with_avx {
+            if xsave_active {
                 f.insert(Cr4Flags::OSXSAVE);
             }
         });
-        if xsave_with_avx {
+        if xsave_active {
+            // Same verification as the BSP: only execute xsetbv if
+            // this CPU actually accepted CR4.OSXSAVE — xsetbv
+            // requires it and its #GP is a fatal kernel trap.
+            if !Cr4::read().contains(Cr4Flags::OSXSAVE) {
+                // Terminal for this AP only. The global context-switch
+                // flag (`set_xsave_supported`) is already armed by the
+                // BSP and shared by every CPU, so any user thread
+                // scheduled here would execute xrstor64 without
+                // OSXSAVE (#UD). Parking the AP is the only safe
+                // continuation; the global flag stays untouched (the
+                // BSP and other APs already switch through XSAVE).
+                error!("AP: CR4.OSXSAVE did not stick — parking this CPU");
+                // No executor-side action needed before halting:
+                // runtimes are INELIGIBLE for task placement until
+                // their CPU marks itself online (executor::
+                // mark_cpu_online, called at the end of ap_entry —
+                // after register_ap and past this failure path). This
+                // CPU never marks itself, so its runtime — created by
+                // init_executor_runtimes for every ACPI-enumerated AP
+                // — can never be selected by spawn_task's
+                // least-loaded placement, and being provably empty,
+                // cannot strand anything. The eligibility transition
+                // is one-directional (offline→online), so an
+                // in-flight placement cannot race a CPU going away.
+                // Account for this CPU in the gs-readiness protocol
+                // BEFORE halting: it never reaches init_ap_gdt_idt, so
+                // without this increment GS_READY_CPUS stalls below
+                // num_cpus() (which counts ACPI-ENUMERATED CPUs),
+                // set_gs_depth_ready() never flips, and every CPU
+                // keeps using the shared IrqLock-depth counter —
+                // another CPU's held IrqLock then reads as held *here*
+                // and the KernelMutex slow path can falsely panic
+                // (CodeRabbit review, #942).
+                //
+                // Counting a CPU whose GS base is not installed is
+                // safe here for two reasons: the flip can only ever be
+                // triggered by THIS increment (it is the missing one —
+                // the error! above therefore ran pre-flip, on the
+                // shared counter), and after the flip this CPU
+                // executes no lock-crate code at all (it halts with
+                // interrupts off below), so its gs slot is never read
+                // or written.
+                gs_slot_online();
+                // Park with interrupts OFF (IF is still clear from the
+                // SIPI reset state — nothing in the trampoline or
+                // ap_entry enables it before here). Enabling them
+                // would be unsafe at this point:
+                //  - init_local_apic_ap() has not run: this AP is
+                //    still in xAPIC mode while the shared LOCAL_APIC
+                //    static may record the BSP's x2APIC mode, so an
+                //    interrupt's EOI faults (#GP) and the recovery
+                //    path drops the write — the vector stays
+                //    in-service and blocks further delivery.
+                //  - The local APIC timer still holds firmware state
+                //    (the stale-UEFI-timer hazard that
+                //    init_local_apic_ap's disable_timer exists for).
+                //  - A handler taking an IrqLock would push its depth
+                //    through this CPU's not-yet-installed GS base.
+                // Nothing legitimate can target this CPU anyway: it
+                // never calls register_ap (apic_id_to_logical falls
+                // back to the BSP), and its executor runtime is dead
+                // either way — a wake IPI could at most run a handler,
+                // never a task.
+                loop {
+                    // Terminal park; with IF=0 hlt never resumes
+                    // execution. Covered by the enclosing AP bring-up
+                    // unsafe block.
+                    core::arch::asm!("hlt");
+                }
+            }
             // XCR0 = x87 | SSE | AVX (per-CPU; the BSP sets its own).
             const XCR0_X87_SSE_AVX: u64 = 0b111;
             core::arch::asm!(
@@ -430,6 +511,13 @@ extern "C" fn ap_entry() -> ! {
         .map(|f| f.initial_local_apic_id())
         .unwrap_or(0) as u32;
     register_ap(apic_id);
+
+    // This AP has completed bring-up — past every failure path (the
+    // OSXSAVE park, APIC init, registration) — and is about to enter
+    // its executor loop via AP_FN: mark its runtime eligible for task
+    // placement. Until this point the runtime is invisible to
+    // spawn_task's least-loaded selection (see ONLINE_CPUS).
+    executor::mark_cpu_online(apic_id as u8);
 
     // Call the kernel's secondary_main (stored in arch-specific static)
     if let Some(f) = *super::config::AP_FN {

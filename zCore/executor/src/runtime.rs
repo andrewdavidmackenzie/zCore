@@ -150,6 +150,40 @@ pub static FORCE_WAKE_COUNT: core::sync::atomic::AtomicU64 = core::sync::atomic:
 static CPU_TASK_COLLECTIONS: spin::Once<hashbrown::HashMap<u8, Arc<TaskCollection>>> =
     spin::Once::new();
 
+/// CPUs whose executor runtimes are eligible for task placement, as a
+/// bitmap over the same u8 CPU-ID keys as [`CPU_RUNTIMES`].
+///
+/// Runtimes are INELIGIBLE until their CPU completes bring-up and
+/// marks itself online: the BSP right after `init_runtimes`, an AP at
+/// the end of `ap_entry` — after `register_ap` and past every failure
+/// path (an AP that parks itself on the CR4.OSXSAVE verification
+/// failure, #942, never marks itself). This makes placement races
+/// structurally impossible: there is no online→offline transition
+/// that an in-flight `spawn_task` selection could lose against, and a
+/// CPU that never finishes bring-up — for any reason — is never a
+/// placement target, so its provably-empty runtime cannot strand
+/// tasks. Lock-free bitmap: read on every auto-placed spawn, written
+/// once per online CPU.
+static ONLINE_CPUS: [core::sync::atomic::AtomicU64; 4] =
+    [const { core::sync::atomic::AtomicU64::new(0) }; 4];
+
+/// Mark `cpu_id`'s runtime eligible for task placement. Call only
+/// once, from a CPU that has completed bring-up and is about to run
+/// its executor loop — after every failure path that could park or
+/// abort the CPU, and after `register_ap` so wake IPIs for newly
+/// placed tasks resolve.
+pub fn mark_cpu_online(cpu_id: u8) {
+    ONLINE_CPUS[(cpu_id >> 6) as usize]
+        .fetch_or(1u64 << (cpu_id & 63), core::sync::atomic::Ordering::SeqCst);
+}
+
+/// Whether `cpu_id`'s runtime accepts task placement.
+fn cpu_online(cpu_id: u8) -> bool {
+    ONLINE_CPUS[(cpu_id >> 6) as usize].load(core::sync::atomic::Ordering::SeqCst)
+        & (1u64 << (cpu_id & 63))
+        != 0
+}
+
 /// Global shutdown request, set by the kernel's shutdown path (the
 /// `run_executor` wrapper once its future completes). Checked by
 /// `run_until_idle`'s loop so the caller regains control even while
@@ -455,10 +489,17 @@ pub fn spawn_task(
         if current_tasks == 0 {
             (current_rt.expect("current CPU not in runtime map"), current)
         } else {
+            // Only place on CPUs that completed bring-up and marked
+            // themselves online (see ONLINE_CPUS): a runtime whose
+            // executor loop never runs — an AP that parked on the
+            // OSXSAVE failure path (#942) or never finished bring-up
+            // for any reason — always reports zero tasks and would
+            // otherwise win every selection, stranding the task.
             let (best_cpu, best_rt) = map
                 .iter()
+                .filter(|(&cpu, _)| cpu_online(cpu))
                 .min_by_key(|(_, r)| r.lock().task_num())
-                .expect("no CPUs registered");
+                .expect("no online CPUs registered");
             (best_rt, *best_cpu)
         }
     };

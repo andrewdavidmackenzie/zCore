@@ -129,11 +129,20 @@ impl LocalApic {
     /// the executing CPU.
     pub fn isr_word(&mut self, reg: usize) -> u32 {
         const IA32_APIC_BASE: u32 = 0x1B;
-        const X2APIC_ISR_BASE: u32 = 0x809; // ISR0..ISR7
+        // x2APIC MSR map: MSR = 0x800 + (xAPIC MMIO offset >> 4), so
+        // the In-Service Registers (xAPIC 0x100..0x170) are MSRs
+        // 0x810..=0x817. The 0x809..0x80F range below ISR0 holds the
+        // priority registers (APR 0x809, PPR 0x80A, EOI 0x80B, RRD
+        // 0x80C, LDR 0x80D), DFR (0x80E — removed in x2APIC, reads
+        // #GP) and SVR (0x80F); reading those here misread SVR/PPR
+        // contents as ISR bits (phantom "in-service" wedges) and
+        // #GP'd on DFR/RRD under QEMU's x2APIC (found with
+        // `-cpu Skylake-Client,-check` TCG, #523 C5).
+        const X2APIC_ISR_BASE: u32 = 0x810; // ISR0..ISR7
         let apic_base =
             unsafe { x86_64::registers::model_specific::Msr::new(IA32_APIC_BASE).read() };
         if apic_base & (1 << 10) != 0 {
-            // x2APIC mode: ISR0-7 are MSRs 0x809..=0x810.
+            // x2APIC mode: ISR0-7 are MSRs 0x810..=0x817.
             // SAFETY: read of this CPU's CPU-local APIC MSR.
             unsafe {
                 x86_64::registers::model_specific::Msr::new(X2APIC_ISR_BASE + reg as u32).read()

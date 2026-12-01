@@ -396,6 +396,95 @@ pub fn embedded_zbi() -> &'static [u8] {
     include_bytes!(env!("PETAL_ZBI"))
 }
 
+// ZBI container/item constants (sdk/lib/zbi-format/include/lib/
+// zbi-format/zbi.h — stable ABI).
+const ZBI_TYPE_CONTAINER: u32 = 0x544f_4f42; // "BOOT"
+const ZBI_TYPE_ACPI_RSDP: u32 = 0x5044_5352; // "RSDP"
+const ZBI_ITEM_MAGIC: u32 = 0xb578_1729;
+const ZBI_ITEM_NO_CRC32: u32 = 0x4a87_e8d6;
+const ZBI_FLAGS_VERSION: u32 = 1 << 16;
+const ZBI_HEADER_SIZE: usize = 32;
+
+/// Append kernel-known platform ZBI items to the boot image in the
+/// given ZBI VMO, in place.
+///
+/// Fuchsia's physboot synthesizes these items from the boot
+/// environment (UEFI) before starting the kernel; zCore receives the
+/// product ZBI verbatim (KRNL/KSTR/CMDL/BFSB) and must add the
+/// platform items itself:
+///
+/// - `ZBI_TYPE_ACPI_RSDP` (payload: u64 little-endian physical
+///   address of the RSDP): platform-bus-x86's bind requires it —
+///   `GetFirmware(kAcpi)` → `fuchsia.boot.Items.Get2` (served by
+///   component_manager from this VMO) — or the x86 board driver
+///   fails with `ZX_ERR_NOT_FOUND`, no board driver exists, and no
+///   PCI devices (framebuffer, network, block) are ever published to
+///   Fuchsia userspace (#523 C5).
+///
+/// The item is written at `ZBI_HEADER_SIZE + container_length` (the
+/// first free item slot) and the BOOT container header's length field
+/// is extended to cover it. The VMO must have room for the appended
+/// bytes (the caller sizes it).
+fn append_zbi_platform_items(vmo: &VmObject, zbi: &[u8]) {
+    let rsdp = hal_impl::config::acpi_rsdp_addr();
+    if rsdp == 0 {
+        // Bootloader did not supply an RSDP (non-x86_64 target, libos,
+        // or a firmware without ACPI): hand the ZBI over unchanged —
+        // same behavior as before this existed.
+        return;
+    }
+
+    // Validate the BOOT container and read its length.
+    assert!(
+        zbi.len() >= ZBI_HEADER_SIZE,
+        "ZBI too small for a container header: {} bytes",
+        zbi.len()
+    );
+    let (ctype, clen) = (
+        u32::from_le_bytes([zbi[0], zbi[1], zbi[2], zbi[3]]),
+        u32::from_le_bytes([zbi[4], zbi[5], zbi[6], zbi[7]]) as usize,
+    );
+    assert_eq!(
+        ctype, ZBI_TYPE_CONTAINER,
+        "not a ZBI container (type {ctype:#x})"
+    );
+    assert!(
+        ZBI_HEADER_SIZE + clen <= zbi.len(),
+        "ZBI container length {clen:#x} exceeds image size {:#x}",
+        zbi.len()
+    );
+    // Items (and thus the container length) are 8-byte aligned; the
+    // new item header starts at the first free slot.
+    let item_off = ZBI_HEADER_SIZE + clen;
+    assert_eq!(item_off % 8, 0, "ZBI container length not 8-byte aligned");
+
+    // zbi_header_t { type, length, extra, flags, reserved0,
+    // reserved1, magic, crc32 } + u64 payload, all little-endian.
+    let item_len = ZBI_HEADER_SIZE + core::mem::size_of::<u64>();
+    assert!(
+        item_off + item_len <= vmo.len(),
+        "no room in ZBI VMO for the ACPI_RSDP item (need {:#x}, have {:#x})",
+        item_off + item_len,
+        vmo.len()
+    );
+    let mut header = [0u8; ZBI_HEADER_SIZE];
+    header[0..4].copy_from_slice(&ZBI_TYPE_ACPI_RSDP.to_le_bytes());
+    header[4..8].copy_from_slice(&8u32.to_le_bytes()); // payload length
+    header[12..16].copy_from_slice(&ZBI_FLAGS_VERSION.to_le_bytes());
+    header[24..28].copy_from_slice(&ZBI_ITEM_MAGIC.to_le_bytes());
+    header[28..32].copy_from_slice(&ZBI_ITEM_NO_CRC32.to_le_bytes());
+    vmo.write(item_off, &header).unwrap();
+    vmo.write(item_off + ZBI_HEADER_SIZE, &rsdp.to_le_bytes())
+        .unwrap();
+    // Extend the container length to cover the appended item.
+    vmo.write(4, &((clen + item_len) as u32).to_le_bytes())
+        .unwrap();
+    info!(
+        "userboot: appended ZBI_TYPE_ACPI_RSDP (rsdp paddr {:#x}) at item offset {:#x}",
+        rsdp, item_off
+    );
+}
+
 /// Backward-compatible alias for [`run_userstart`].
 pub fn run_userboot(zbi: impl AsRef<[u8]>, cmdline: &str) -> Arc<Process> {
     run_userstart(zbi, cmdline)
@@ -614,8 +703,11 @@ pub fn run_fuchsia_userboot(zbi: impl AsRef<[u8]>, _cmdline: &str) -> Arc<Proces
         Rights::READ | Rights::WRITE | Rights::DUPLICATE | Rights::TRANSFER | Rights::WAIT;
 
     let zbi_vmo = {
-        let vmo = VmObject::new_paged(zbi.as_ref().len() / PAGE_SIZE + 1);
+        // One spare page beyond the image for the appended platform
+        // items (ACPI_RSDP = 40 bytes; see append_zbi_platform_items).
+        let vmo = VmObject::new_paged(zbi.as_ref().len() / PAGE_SIZE + 2);
         vmo.write(0, zbi.as_ref()).unwrap();
+        append_zbi_platform_items(&vmo, zbi.as_ref());
         vmo.set_name("zbi");
         vmo
     };

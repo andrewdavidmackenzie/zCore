@@ -30,3 +30,21 @@ pub const MAX_CORE_NUM: usize = {
 // `hal_impl::config::FramebufferInfo` etc. work from entry points.
 #[cfg(all(target_arch = "x86_64", not(feature = "libos")))]
 pub use crate::imp::config::{set_x86_boot_data, FramebufferInfo, MemoryRegion, MemoryType};
+
+/// Physical address of the ACPI RSDP, as provided by the bootloader
+/// (UEFI configuration table on x86_64; 0 when unavailable — non-x86
+/// targets, libos, or a bootloader that did not supply it).
+///
+/// Consumed by the kernel-side userboot launcher to append a
+/// `ZBI_TYPE_ACPI_RSDP` item to the ZBI handed to Fuchsia userspace,
+/// where platform-bus-x86 needs it to initialize ACPI (#523 C5).
+pub fn acpi_rsdp_addr() -> u64 {
+    #[cfg(all(target_arch = "x86_64", not(feature = "libos")))]
+    {
+        crate::KCONFIG.acpi_rsdp
+    }
+    #[cfg(any(not(target_arch = "x86_64"), feature = "libos"))]
+    {
+        0
+    }
+}
