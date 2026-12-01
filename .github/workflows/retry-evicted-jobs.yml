@@ -46,7 +46,7 @@ jobs:
           echo "run $RUN_ID: $total non-success job(s) — cancelled: $cancelled, failed: $failed"
           if [ "$total" -gt 0 ] && [ "$cancelled" -eq "$total" ] && [ "$failed" -eq 0 ]; then
             echo "Pure runner eviction — rerunning the cancelled jobs once."
-            gh run rerun "$RUN_ID" --failed
+            gh run rerun "$RUN_ID" --failed --repo "$REPO"
           else
             echo "Real failures present (or nothing to do) — leaving the run for human review."
           fi
