@@ -379,17 +379,50 @@ extern "C" fn ap_entry() -> ! {
                 // OSXSAVE (#UD). Parking the AP is the only safe
                 // continuation; the global flag stays untouched (the
                 // BSP and other APs already switch through XSAVE).
-                // Interrupts stay on so the parked CPU still services
-                // IPIs; the BSP's bring-up loop does not wait for
-                // register_ap, and the lock crate's gs fast path stays
-                // on the shared fallback when an AP never comes online
-                // (CodeRabbit review, #942).
                 error!("AP: CR4.OSXSAVE did not stick — parking this CPU");
-                crate::interrupt::intr_on();
+                // Account for this CPU in the gs-readiness protocol
+                // BEFORE halting: it never reaches init_ap_gdt_idt, so
+                // without this increment GS_READY_CPUS stalls below
+                // num_cpus() (which counts ACPI-ENUMERATED CPUs),
+                // set_gs_depth_ready() never flips, and every CPU
+                // keeps using the shared IrqLock-depth counter —
+                // another CPU's held IrqLock then reads as held *here*
+                // and the KernelMutex slow path can falsely panic
+                // (CodeRabbit review, #942).
+                //
+                // Counting a CPU whose GS base is not installed is
+                // safe here for two reasons: the flip can only ever be
+                // triggered by THIS increment (it is the missing one —
+                // the error! above therefore ran pre-flip, on the
+                // shared counter), and after the flip this CPU
+                // executes no lock-crate code at all (it halts with
+                // interrupts off below), so its gs slot is never read
+                // or written.
+                gs_slot_online();
+                // Park with interrupts OFF (IF is still clear from the
+                // SIPI reset state — nothing in the trampoline or
+                // ap_entry enables it before here). Enabling them
+                // would be unsafe at this point:
+                //  - init_local_apic_ap() has not run: this AP is
+                //    still in xAPIC mode while the shared LOCAL_APIC
+                //    static may record the BSP's x2APIC mode, so an
+                //    interrupt's EOI faults (#GP) and the recovery
+                //    path drops the write — the vector stays
+                //    in-service and blocks further delivery.
+                //  - The local APIC timer still holds firmware state
+                //    (the stale-UEFI-timer hazard that
+                //    init_local_apic_ap's disable_timer exists for).
+                //  - A handler taking an IrqLock would push its depth
+                //    through this CPU's not-yet-installed GS base.
+                // Nothing legitimate can target this CPU anyway: it
+                // never calls register_ap (apic_id_to_logical falls
+                // back to the BSP), and its executor runtime is dead
+                // either way — a wake IPI could at most run a handler,
+                // never a task.
                 loop {
-                    // The terminal idle loop (same idiom as
-                    // kernel_trap_fatal in trap.rs); covered by the
-                    // enclosing AP bring-up unsafe block.
+                    // Terminal park; with IF=0 hlt never resumes
+                    // execution. Covered by the enclosing AP bring-up
+                    // unsafe block.
                     core::arch::asm!("hlt");
                 }
             }
