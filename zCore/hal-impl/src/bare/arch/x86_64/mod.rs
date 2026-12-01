@@ -119,9 +119,30 @@ pub fn primary_init() {
             }
         });
 
-        if xsave_with_avx {
+        // Verify the OSXSAVE write actually took effect. Some
+        // emulators advertise XSAVE+AVX in CPUID but reject or mask
+        // the CR4.OSXSAVE write (QEMU TCG treats the bit as reserved
+        // unless the CPU model also has CPUID.0D.1.EAX bits — see the
+        // qemu-x86_64 board's CPU-model note). xsetbv requires
+        // OSXSAVE and would #GP without it (a fatal, non-skippable
+        // kernel trap), so fall back to the FXSAVE context switch
+        // instead. APs follow this verified decision via
+        // [`crate::context::xsave_supported`] rather than CPUID.
+        let xsave_active = xsave_with_avx && {
+            let stuck = Cr4::read().contains(Cr4Flags::OSXSAVE);
+            if !stuck {
+                warn!(
+                    "CPUID advertised XSAVE+AVX but CR4.OSXSAVE did not stick \
+                     — using FXSAVE context switch"
+                );
+            }
+            stuck
+        };
+
+        if xsave_active {
             // XCR0 = x87 (bit 0) | SSE (bit 1) | AVX (bit 2). xsetbv
-            // requires OSXSAVE (set above) and runs at IPL0 only.
+            // requires OSXSAVE (set and verified above) and runs at
+            // IPL0 only.
             const XCR0_X87_SSE_AVX: u64 = 0b111;
             core::arch::asm!(
                 "xsetbv",
