@@ -94,7 +94,6 @@ impl Stack {
     /// Push a typed slice onto the stack.
     ///
     /// Returns `Err(E2BIG)` if the data would exceed the stack buffer.
-    #[allow(unsafe_code)]
     fn push_slice<T: Copy>(&mut self, vs: &[T]) -> LxResult {
         self.sp -= core::mem::size_of_val(vs);
         self.sp -= self.sp % align_of::<T>();
@@ -102,6 +101,9 @@ impl Stack {
             return Err(LxError::E2BIG);
         }
         let offset = self.data.len() - (self.stack_top - self.sp);
+        // SAFETY: the bounds check above proved the region fits in
+        // `self.data`; sp was aligned to T above, so the T-sized view
+        // is aligned, and `vs.len()` elements exactly fill it.
         unsafe {
             core::slice::from_raw_parts_mut(self.data.as_mut_ptr().add(offset) as *mut T, vs.len())
         }

@@ -46,8 +46,9 @@ impl TimedInputEvent {
         }
     }
 
-    #[allow(unsafe_code)]
     pub fn as_buf(&self) -> &[u8] {
+        // SAFETY: byte view of `self` for the devfs read path — the
+        // slice stays within this value's extent for its lifetime.
         unsafe { core::slice::from_raw_parts(self as *const _ as _, size_of::<TimedInputEvent>()) }
     }
 }

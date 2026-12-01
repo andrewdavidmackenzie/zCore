@@ -89,7 +89,6 @@ impl ThreadExt for Thread {
 /// If the futex word's TID matches `tid` (or `is_pending` and owner is 0),
 /// atomically sets `FUTEX_OWNER_DIED` and clears the TID, preserving the
 /// `FUTEX_WAITERS` bit. Then wakes one waiter.
-#[allow(unsafe_code)]
 fn handle_robust_entry(
     futex_addr: usize,
     tid: u32,
@@ -97,8 +96,9 @@ fn handle_robust_entry(
     is_pending: bool,
 ) {
     use core::sync::atomic::{AtomicU32, Ordering};
-    // Safety: futex_addr points into the calling thread's own address space.
-    // The kernel accesses it atomically, matching Linux kernel behavior.
+    // SAFETY: futex_addr points into the calling thread's own
+    // address space; the kernel accesses it atomically, matching
+    // Linux kernel behavior.
     let futex_ptr = futex_addr as *const AtomicU32;
     let futex_word = unsafe { &*futex_ptr };
 
@@ -302,7 +302,6 @@ fn unmodified_check(siginfo: &SigInfo, user_ctx: &SignalUserContext) -> usize {
     check
 }
 
-#[allow(unsafe_code)]
 impl LinuxThread {
     /// Restore the information after the signal handler returns
     pub fn restore_after_handle_signal(
@@ -312,6 +311,11 @@ impl LinuxThread {
         siginfo_ptr: usize,
         uctx_ptr: usize,
     ) {
+        // SAFETY: both pointers target the signal frame the kernel
+        // itself pushed onto this thread's user stack (see
+        // linux-loader's push_signal_frame); the handler has returned
+        // via rt_sigreturn, so the frame is quiescent user memory
+        // owned by this very thread.
         let siginfo = unsafe { &*(siginfo_ptr as *const SigInfo) };
         let user_ctx = unsafe { &*(uctx_ptr as *const SignalUserContext) };
         let check = unmodified_check(siginfo, user_ctx);

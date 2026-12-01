@@ -207,6 +207,9 @@ pub fn run_userstart(zbi: impl AsRef<[u8]>, cmdline: &str) -> Arc<Process> {
     // On real hardware (Pi 400), the I-cache and D-cache are not coherent.
     // Without this, the CPU may execute stale/zero data from I-cache.
     #[cfg(target_arch = "aarch64")]
+    // SAFETY: cache-maintenance sequence (DSB + IC IALLU + DSB +
+    // ISB) — required on non-coherent aarch64 (Pi 400) after writing
+    // executable code; no memory effect beyond the caches.
     unsafe {
         core::arch::asm!(
             "dsb ish",  // ensure D-cache writes are visible
@@ -578,6 +581,7 @@ pub fn run_fuchsia_userboot(zbi: impl AsRef<[u8]>, _cmdline: &str) -> Arc<Proces
 
     // Flush I-cache after loading executable code.
     #[cfg(target_arch = "aarch64")]
+    // SAFETY: same cache-maintenance sequence after relocations.
     unsafe {
         core::arch::asm!("dsb ish", "ic iallu", "dsb ish", "isb",);
     }
@@ -1616,6 +1620,9 @@ fn create_vdso_vmo() -> Arc<VmObject> {
 
         // DATA_CONSTANTS (vdso_constants)
         let vdso_constants = hal_impl::vdso::vdso_constants();
+        // SAFETY: byte view of the repr(C)-compatible VdsoConstants —
+        // the slice stays within the value's extent; written whole
+        // into the vDSO data page below.
         let constants_bytes = unsafe {
             core::slice::from_raw_parts(
                 &vdso_constants as *const _ as *const u8,
@@ -1627,6 +1634,9 @@ fn create_vdso_vmo() -> Arc<VmObject> {
         // Generated vDSO: data page appended after ELF content.
         let data_offset = VDSO_ELF.len().div_ceil(PAGE_SIZE) * PAGE_SIZE;
         let vdso_constants = hal_impl::vdso::vdso_constants();
+        // SAFETY: byte view of the repr(C)-compatible VdsoConstants —
+        // the slice stays within the value's extent; written whole
+        // into the vDSO data page below.
         let constants_bytes = unsafe {
             core::slice::from_raw_parts(
                 &vdso_constants as *const _ as *const u8,

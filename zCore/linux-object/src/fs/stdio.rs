@@ -117,6 +117,11 @@ impl INode for Stdin {
     fn io_control(&self, cmd: u32, data: usize) -> Result<usize> {
         match cmd as usize {
             TIOCGWINSZ => {
+                if data == 0 {
+                    return Err(FsError::InvalidParam);
+                }
+                // SAFETY: ioctl out-param — user pointer to a
+                // ConsoleWinSize-sized writable region.
                 let winsize = data as *mut ConsoleWinSize;
                 unsafe { *winsize = console::console_win_size() };
                 Ok(0)
@@ -131,6 +136,7 @@ impl INode for Stdin {
                 if data == 0 {
                     return Err(FsError::InvalidParam);
                 }
+                // SAFETY: ioctl out-param — one u32 write.
                 unsafe { *(data as *mut u32) = 0 };
                 Ok(0)
             }
@@ -167,6 +173,11 @@ impl INode for Stdout {
     fn io_control(&self, cmd: u32, data: usize) -> Result<usize> {
         match cmd as usize {
             TIOCGWINSZ => {
+                if data == 0 {
+                    return Err(FsError::InvalidParam);
+                }
+                // SAFETY: ioctl out-param — user pointer to a
+                // ConsoleWinSize-sized writable region.
                 let winsize = data as *mut ConsoleWinSize;
                 unsafe { *winsize = console::console_win_size() };
                 Ok(0)
@@ -181,6 +192,7 @@ impl INode for Stdout {
                 if data == 0 {
                     return Err(FsError::InvalidParam);
                 }
+                // SAFETY: ioctl out-param — one u32 write.
                 unsafe { *(data as *mut u32) = 0 };
                 Ok(0)
             }

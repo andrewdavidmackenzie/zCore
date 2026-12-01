@@ -370,6 +370,9 @@ impl<'a> DirentBufWriter<'a> {
             type_,
             name: [],
         };
+        // SAFETY: [written_size, written_size + len) was proven to
+        // fit by the rest_size check above; `len` covers the struct,
+        // the name, its NUL, and alignment padding.
         #[allow(unsafe_code)]
         unsafe {
             let ptr = self.buf.as_ptr().add(self.written_size) as *mut LinuxDirent64;
