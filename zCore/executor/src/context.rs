@@ -11,6 +11,9 @@ impl Context {
     }
 
     pub fn get_context_data(&self) -> &ContextData {
+        // SAFETY: `self.context` was set by `set_context` to point at
+        // this executor's ContextData, which outlives the context
+        // cell (dropped only with the executor).
         unsafe {
             let context = self.context as *const ContextData;
             &*context

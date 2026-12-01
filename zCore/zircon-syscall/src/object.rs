@@ -17,6 +17,8 @@ use {
 /// with Zircon ABI structs that satisfy this requirement.
 #[allow(unsafe_code)]
 fn as_bytes<T: Sized>(val: &T) -> &[u8] {
+    // SAFETY: `T` is `#[repr(C)]` ABI data with no padding (see the
+    // doc contract above); the byte view stays within `val`'s extent.
     unsafe { core::slice::from_raw_parts(val as *const T as *const u8, core::mem::size_of::<T>()) }
 }
 
@@ -629,6 +631,8 @@ impl Syscall<'_> {
                     return Err(ZxError::BUFFER_TOO_SMALL);
                 }
                 let mut out = UserOutPtr::<u8>::from(buffer);
+                // SAFETY: entry_size was validated ≤ size_of::<InfoMsi>()
+                // above — the byte view stays within `info`.
                 let info_bytes: &[u8] = unsafe {
                     core::slice::from_raw_parts(&info as *const InfoMsi as *const u8, entry_size)
                 };

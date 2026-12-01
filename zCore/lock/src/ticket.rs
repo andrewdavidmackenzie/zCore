@@ -77,6 +77,8 @@ impl<T: ?Sized> TicketMutex<T> {
         InterruptSpinLockGuard {
             next_serving: &self.next_serving,
             ticket,
+            // SAFETY: this ticket was served by the acquire loop —
+            // exclusive holder until the guard releases it.
             data: unsafe { &mut *self.data.get() },
             irq_was_enabled,
         }
@@ -98,6 +100,8 @@ impl<T: ?Sized> TicketMutex<T> {
             Some(InterruptSpinLockGuard {
                 next_serving: &self.next_serving,
                 ticket,
+                // SAFETY: the ticket fetch_add found the lock
+                // uncontended — exclusive holder.
                 data: unsafe { &mut *self.data.get() },
                 irq_was_enabled,
             })
@@ -109,6 +113,7 @@ impl<T: ?Sized> TicketMutex<T> {
 
     #[inline(always)]
     pub fn get_mut(&mut self) -> &mut T {
+        // SAFETY: `&mut self` proves no guards exist.
         unsafe { &mut *self.data.get() }
     }
 

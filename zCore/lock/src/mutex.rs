@@ -47,6 +47,9 @@ pub fn set_cpu_id_fn(f: fn() -> usize) {
 fn current_cpu() -> usize {
     let ptr = CPU_ID_FN.load(Ordering::Acquire);
     if ptr != 0 {
+        // SAFETY: the pointer was stored by the HAL from a valid
+        // `fn() -> usize` that lives for the kernel's lifetime
+        // (registered once at boot).
         let f: fn() -> usize = unsafe { core::mem::transmute(ptr) };
         f()
     } else {
@@ -92,6 +95,9 @@ fn do_yield() {
     }
     let ptr = YIELD_FN.load(Ordering::Acquire);
     if ptr != 0 {
+        // SAFETY: the pointer was stored by the HAL from a valid
+        // `fn()` (the executor's yield) that lives for the kernel's
+        // lifetime.
         let f: fn() = unsafe { core::mem::transmute(ptr) };
         f();
     } else {
@@ -280,6 +286,8 @@ impl<T: ?Sized> KernelMutex<T> {
                             #[cfg(target_arch = "x86_64")]
                             let stack = {
                                 let rsp: usize;
+                                // SAFETY: reads this CPU's rsp into a
+                                // register — no memory effect.
                                 unsafe {
                                     core::arch::asm!(
                                         "mov {}, rsp",
@@ -287,6 +295,11 @@ impl<T: ?Sized> KernelMutex<T> {
                                         options(nomem, nostack, preserves_flags)
                                     )
                                 };
+                                // SAFETY: diagnostic stack snippet for
+                                // offline symbolization — 40 words above
+                                // rsp on this CPU's kernel stack, which
+                                // is at least 40 words deep whenever
+                                // Rust code runs.
                                 unsafe { core::slice::from_raw_parts(rsp as *const usize, 40) }
                             };
                             #[cfg(not(target_arch = "x86_64"))]
@@ -363,6 +376,7 @@ impl<T: ?Sized> KernelMutex<T> {
 
     /// Returns a mutable reference to the underlying data.
     pub fn get_mut(&mut self) -> &mut T {
+        // SAFETY: `&mut self` proves no guards exist.
         unsafe { &mut *self.data.get() }
     }
 
@@ -382,12 +396,16 @@ pub struct KernelMutexGuard<'a, T: ?Sized> {
 impl<T: ?Sized> Deref for KernelMutexGuard<'_, T> {
     type Target = T;
     fn deref(&self) -> &T {
+        // SAFETY: the guard exists only while its mutex acquisition
+        // succeeded — exclusive access, and Deref shares it within
+        // the guard's lifetime.
         unsafe { &*self.mutex.data.get() }
     }
 }
 
 impl<T: ?Sized> DerefMut for KernelMutexGuard<'_, T> {
     fn deref_mut(&mut self) -> &mut T {
+        // SAFETY: &mut self — the guard's exclusivity carries.
         unsafe { &mut *self.mutex.data.get() }
     }
 }
@@ -431,6 +449,9 @@ impl<T> From<T> for KernelMutex<T> {
 #[no_mangle]
 #[inline(never)]
 pub extern "C" fn lock_anomaly_detected(mutex: *const (), caller: *const ()) {
+    // SAFETY: volatile re-reads of the anomaly-report arguments so
+    // the optimizer cannot collapse repeated reports — the values
+    // are opaque diagnostics pointers, never dereferenced.
     unsafe {
         core::ptr::read_volatile(&mutex);
         core::ptr::read_volatile(&caller);

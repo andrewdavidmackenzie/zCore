@@ -61,6 +61,8 @@ impl<T: ?Sized> SpinMutex<T> {
         }
         SpinMutexGuard {
             lock: &self.locked,
+            // SAFETY: the acquire loop above completed — this CPU
+            // exclusively holds the lock bit.
             data: unsafe { &mut *self.data.get() },
             irq_was_enabled,
         }
@@ -76,6 +78,8 @@ impl<T: ?Sized> SpinMutex<T> {
         {
             Some(SpinMutexGuard {
                 lock: &self.locked,
+                // SAFETY: the compare_exchange exclusively acquired
+                // the lock bit.
                 data: unsafe { &mut *self.data.get() },
                 irq_was_enabled,
             })
@@ -87,6 +91,7 @@ impl<T: ?Sized> SpinMutex<T> {
 
     #[inline(always)]
     pub fn get_mut(&mut self) -> &mut T {
+        // SAFETY: `&mut self` proves no guards exist.
         unsafe { &mut *self.data.get() }
     }
 

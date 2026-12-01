@@ -191,6 +191,9 @@ fn queue_reap(thread: Arc<Thread>) -> bool {
     // exists to avoid. The leak is bounded by the slot count and
     // only occurs under a crash storm.
     error!("[ktrap-reaper] reap queue full — leaking thread handle");
+    // SAFETY: deliberate leak — from_raw + forget transfers the slot's
+    // reference count without running drop glue (the whole point of
+    // the queue-full path).
     core::mem::forget(unsafe { Arc::from_raw(ptr as *const Thread) });
     false
 }
@@ -212,6 +215,9 @@ async fn reaper_loop() {
             if ptr == 0 {
                 continue;
             }
+            // SAFETY: the slot held the Arc's raw pointer (the
+            // interrupt side's into_raw); this from_raw re-owns it
+            // exactly once — the swap above removed it from the slot.
             let thread = unsafe { Arc::from_raw(ptr as *const Thread) };
             let proc = thread.proc();
             error!(

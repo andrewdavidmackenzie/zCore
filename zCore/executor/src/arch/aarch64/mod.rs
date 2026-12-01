@@ -100,6 +100,7 @@ pub(crate) fn wait_for_interrupt() {
 
 #[cfg(not(feature = "libos"))]
 pub(crate) fn intr_on() {
+    // SAFETY: clears this CPU's DAIF.I bit; no memory effect.
     unsafe {
         core::arch::asm!("msr daifclr, #2", "isb");
     }
@@ -107,6 +108,7 @@ pub(crate) fn intr_on() {
 
 #[cfg(not(feature = "libos"))]
 pub(crate) fn intr_off() {
+    // SAFETY: sets this CPU's DAIF.I bit; no memory effect.
     unsafe {
         core::arch::asm!("msr daifset, #2", "isb");
     }

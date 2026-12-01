@@ -81,6 +81,8 @@ pub(crate) fn pg_base_register() -> usize {
         return saved;
     }
     let mut cr3;
+    // SAFETY: reads this CPU's CR3 page-table base — no memory
+    // effect.
     unsafe {
         core::arch::asm!("mov {}, cr3", out(reg) cr3, options(nomem, nostack, preserves_flags));
     }
