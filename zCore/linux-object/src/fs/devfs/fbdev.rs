@@ -285,7 +285,6 @@ impl INode for FbDev {
         Arc::new(PseudoFs)
     }
 
-    #[allow(unsafe_code)]
     fn read_at(&self, offset: usize, buf: &mut [u8]) -> Result<usize> {
         info!(
             "fbdev read_at: offset={:#x} buf_len={:#x}",
@@ -303,7 +302,6 @@ impl INode for FbDev {
         Ok(len)
     }
 
-    #[allow(unsafe_code)]
     fn write_at(&self, offset: usize, buf: &[u8]) -> Result<usize> {
         info!(
             "fbdev write_at: offset={:#x} buf_len={:#x}",
@@ -348,15 +346,23 @@ impl INode for FbDev {
         })
     }
 
-    #[allow(unsafe_code)]
     fn io_control(&self, cmd: u32, data: usize) -> Result<usize> {
         match cmd {
             FBIOGET_FSCREENINFO => {
+                if data == 0 {
+                    return Err(FsError::InvalidParam);
+                }
+                // SAFETY: ioctl out-param — the user pointer targets
+                // writable user memory of the stated struct size.
                 let dst = unsafe { &mut *(data as *mut FbFixScreeninfo) };
                 *dst = self.display.info().into();
                 Ok(0)
             }
             FBIOGET_VSCREENINFO => {
+                if data == 0 {
+                    return Err(FsError::InvalidParam);
+                }
+                // SAFETY: ioctl out-param, as above.
                 let dst = unsafe { &mut *(data as *mut FbVarScreeninfo) };
                 *dst = self.display.info().into();
                 Ok(0)

@@ -259,6 +259,9 @@ impl LinuxElfLoader {
         // On hosted platforms where user pages are disconnected from
         // the VMO backing store, copy stack data directly to user pages.
         if hal_impl::platform::needs_user_write_flush() {
+            // SAFETY: [sp, sp + init_stack.len()) is the freshly
+            // mapped user stack region this loader sized for exactly
+            // this initial stack image.
             unsafe {
                 let dst = sp as *mut u8;
                 let src = init_stack.as_ref().as_ptr();

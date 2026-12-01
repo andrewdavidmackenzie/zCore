@@ -373,7 +373,6 @@ impl Syscall<'_> {
         }
     }
 
-    #[allow(unsafe_code)]
     /// fills the buffer pointed to by `buf` with up to `buflen` random bytes.
     /// - `buf` - buffer that needed to fill
     /// - `buflen` - length of buffer

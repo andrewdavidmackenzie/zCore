@@ -181,10 +181,16 @@ fn handle_signal(
     // push `siginfo` `uctx` into user stack
     const RED_ZONE_MAX_SIZE: usize = 0x100; // 256Bytes
     let mut sp = user_sp - RED_ZONE_MAX_SIZE;
+    // SAFETY (all push_stack calls below): the user stack pointer is
+    // 16-byte aligned (masked with !0xF), and the frame pushed here —
+    // SigInfo + SignalUserContext + the restorer word — is far
+    // smaller than the red zone above the handler's own frame.
     let (siginfo_ptr, uctx_ptr) = if action.flags.contains(SignalActionFlags::SIGINFO) {
-        sp = push_stack(sp & !0xF, signal_info); // & !0xF for 16 bytes aligned
+        // SAFETY: see the push_stack contract note above.
+        sp = unsafe { push_stack(sp & !0xF, signal_info) }; // & !0xF for 16 bytes aligned
         let siginfo_ptr = sp;
-        sp = push_stack(sp & !0xF, signal_context);
+        // SAFETY: as above.
+        sp = unsafe { push_stack(sp & !0xF, signal_context) };
         (siginfo_ptr, sp)
     } else {
         error!("unimplementd signal flags");
@@ -195,7 +201,8 @@ fn handle_signal(
     // set user return address as `action.restorer`
     cfg_if! {
         if #[cfg(target_arch = "x86_64")] {
-            sp = push_stack::<usize>(sp & !0xF, action.restorer);
+            // SAFETY: as above.
+            sp = unsafe { push_stack::<usize>(sp & !0xF, action.restorer) };
         } else {
             ctx.set_ra(action.restorer);
         }
@@ -209,16 +216,17 @@ fn handle_signal(
     ctx
 }
 
-/// Push a object onto stack
+/// Push an object onto the stack, returning the new top.
+///
 /// # Safety
 ///
-/// This function is handling a raw pointer to the top of the stack .
-pub fn push_stack<T>(stack_top: usize, val: T) -> usize {
-    unsafe {
-        let stack_top = (stack_top as *mut T).sub(1);
-        *stack_top = val;
-        stack_top as usize
-    }
+/// `stack_top` must be `align_of::<T>()`-aligned and at least
+/// `size_of::<T>()` above the stack's low bound — the callers size
+/// the user stack for the full signal frame.
+pub unsafe fn push_stack<T>(stack_top: usize, val: T) -> usize {
+    let stack_top = (stack_top as *mut T).sub(1);
+    *stack_top = val;
+    stack_top as usize
 }
 
 macro_rules! run_with_irq_enable {

@@ -93,7 +93,6 @@ impl INode for UartDev {
         })
     }
 
-    #[allow(unsafe_code)]
     fn io_control(&self, _cmd: u32, _data: usize) -> Result<usize> {
         warn!("uart ioctl unimplemented");
         Ok(0)

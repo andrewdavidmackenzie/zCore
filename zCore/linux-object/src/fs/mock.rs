@@ -4,8 +4,7 @@
 use alloc::boxed::Box;
 use alloc::collections::BTreeMap;
 use alloc::sync::Arc;
-use core::intrinsics::{atomic_load_acquire, atomic_store_release};
-use core::sync::atomic::{AtomicBool, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use hal_impl::{
     cpu::cpu_id,
     interrupt::{send_ipi, wait_for_interrupt},
@@ -31,7 +30,7 @@ impl MockBlock {
         Self { sq: SQ.clone() }
     }
 
-    fn submit_entry(&self, start: EntryType, op: OpCode, buf: &[u8], finish: *mut usize) {
+    fn submit_entry(&self, start: EntryType, op: OpCode, buf: &[u8], finish: *mut AtomicUsize) {
         let idx = loop {
             if let Some(idx) = self.sq.alloc_entry() {
                 break idx;
@@ -58,27 +57,30 @@ impl Default for MockBlock {
 
 use zcore_fs::dev::{Device, Result};
 
-#[allow(unsafe_code)]
 impl Device for MockBlock {
     fn read_at(&self, offset: usize, buf: &mut [u8]) -> Result<usize> {
-        let mut finish: Box<usize> = Box::new(0);
-        let ptr = finish.as_mut() as *mut usize;
+        let mut finish: Box<AtomicUsize> = Box::new(AtomicUsize::new(0));
+        let ptr = finish.as_mut() as *mut AtomicUsize;
         self.submit_entry(EntryType::Offset(offset), OpCode::Read, buf, ptr);
-        while unsafe { atomic_load_acquire(ptr) } == 0 {
+        // SAFETY: `ptr` is the raw form of the local `finish` Box —
+        // alive for this call's duration; the mocking task's Release
+        // store publishes BLKSIZE before the IPI wakes us.
+        while unsafe { (*ptr).load(Ordering::Acquire) } == 0 {
             wait_for_interrupt();
         }
-        assert_eq!(*finish, BLKSIZE);
+        assert_eq!(finish.load(Ordering::Acquire), BLKSIZE);
         Ok(buf.len())
     }
-    #[allow(unsafe_code)]
     fn write_at(&self, offset: usize, buf: &[u8]) -> Result<usize> {
-        let mut finish: Box<usize> = Box::new(0);
-        let ptr = finish.as_mut() as *mut usize;
+        let mut finish: Box<AtomicUsize> = Box::new(AtomicUsize::new(0));
+        let ptr = finish.as_mut() as *mut AtomicUsize;
         self.submit_entry(EntryType::Offset(offset), OpCode::Write, buf, ptr);
-        while unsafe { atomic_load_acquire(ptr) } == 0 {
+        // SAFETY: `ptr` is the raw form of the local `finish` Box —
+        // alive for this call's duration.
+        while unsafe { (*ptr).load(Ordering::Acquire) } == 0 {
             wait_for_interrupt();
         }
-        assert_eq!(*finish, BLKSIZE);
+        assert_eq!(finish.load(Ordering::Acquire), BLKSIZE);
         Ok(buf.len())
     }
     fn sync(&self) -> Result<()> {
@@ -115,7 +117,6 @@ impl Mocking {
         }
     }
 
-    #[allow(unsafe_code)]
     fn handle_finished(&mut self) {
         let now = timer_now().as_nanos();
         while let Some((key, ..)) = self.map.first_key_value() {
@@ -123,7 +124,9 @@ impl Mocking {
                 break;
             }
             let (_, entry) = self.map.pop_first().unwrap();
-            unsafe { atomic_store_release(entry.finish, BLKSIZE) };
+            // SAFETY: entry.finish targets the submitter's on-stack
+            // AtomicUsize, alive until this store releases it.
+            unsafe { (*entry.finish).store(BLKSIZE, Ordering::Release) };
             let reason = IpiReason::MockBlock { block_info: 0 };
             send_ipi(entry.cpuid, reason.into()).unwrap();
         }
@@ -141,7 +144,6 @@ static mut QUEUE_BUF: [Entry; QUEUE_SIZE] = [ENTRY; QUEUE_SIZE];
 static QUEUE_INIT: AtomicBool = AtomicBool::new(false);
 
 /// Start simulating
-#[allow(unsafe_code)]
 pub fn mocking(initrd: &'static mut [u8]) -> ! {
     // Enforce single initialization: panic if called twice.
     assert!(
@@ -184,7 +186,7 @@ struct Entry {
     /// Safety:
     ///
     /// This access was portected by atomic operations
-    finish: *mut usize,
+    finish: *mut AtomicUsize,
 }
 
 use core::fmt;
@@ -210,7 +212,7 @@ impl Entry {
             buf_ptr: 0,
             buf_size: 0,
             cpuid: 0,
-            finish: 0 as *mut usize,
+            finish: core::ptr::null_mut(),
         }
     }
 }
@@ -218,10 +220,12 @@ impl Entry {
 struct MemBuf(&'static mut [u8]);
 
 impl MemBuf {
-    #[allow(unsafe_code)]
     pub fn handle_entry(&mut self, entry: &mut Entry) {
         match entry.op {
             OpCode::Read => {
+                // SAFETY: buf_ptr/size were captured from the
+                // submitter's live slice; the entry is being handled
+                // exactly once while that slice is still borrowed.
                 let buf =
                     unsafe { alloc::slice::from_raw_parts_mut(entry.buf_ptr as _, entry.buf_size) };
                 match entry.start {
@@ -230,6 +234,8 @@ impl MemBuf {
                 }
             }
             OpCode::Write => {
+                // SAFETY: as the Read arm — the submitter's slice is
+                // still borrowed for the entry's lifetime.
                 let buf =
                     unsafe { alloc::slice::from_raw_parts(entry.buf_ptr as _, entry.buf_size) };
                 match entry.start {
