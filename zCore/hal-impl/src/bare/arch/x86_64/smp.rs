@@ -380,6 +380,21 @@ extern "C" fn ap_entry() -> ! {
                 // continuation; the global flag stays untouched (the
                 // BSP and other APs already switch through XSAVE).
                 error!("AP: CR4.OSXSAVE did not stick — parking this CPU");
+                // Exclude this CPU from task placement before halting:
+                // init_executor_runtimes created a runtime for every
+                // ACPI-enumerated AP (including this one), and the
+                // least-loaded placement would keep selecting a runtime
+                // whose executor loop never runs. mark_cpu_offline also
+                // verifies the bring-up invariant that the runtime is
+                // still empty (runtimes only receive tasks from
+                // placement, which distributes off the spawning CPU
+                // only once its executor loop is running — never during
+                // AP bring-up) and fails loudly if it is ever violated.
+                let apic_id = raw_cpuid::CpuId::new()
+                    .get_feature_info()
+                    .map(|f| f.initial_local_apic_id())
+                    .unwrap_or(0) as u8;
+                executor::mark_cpu_offline(apic_id);
                 // Account for this CPU in the gs-readiness protocol
                 // BEFORE halting: it never reaches init_ap_gdt_idt, so
                 // without this increment GS_READY_CPUS stalls below
