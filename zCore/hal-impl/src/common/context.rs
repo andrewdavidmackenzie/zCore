@@ -165,6 +165,9 @@ impl UserContext {
                 // Restore user FPU/SSE state before entering user mode.
                 // With XSAVE available, XRSTOR also restores the AVX
                 // YMM high halves — FXRSTOR loses them (#907).
+                // SAFETY: XRSTOR64 from this context's own
+                // VectorRegs buffer (the extent XCR0's mask permits);
+                // register/state restore, no arbitrary memory access.
                 unsafe {
                     if XSAVE_SUPPORTED.load(Ordering::Acquire) {
                         core::arch::asm!(
@@ -196,6 +199,8 @@ impl UserContext {
                 //
                 // TODO: patch trapframe to zero fs/gs selectors after
                 // wrfsbase/wrgsbase, before iret/sysret.
+                // SAFETY: segment-selector zeroing writes (Fuchsia's
+                // context-switch hygiene) — no memory operands.
                 unsafe {
                     // Zero DS, ES, FS, GS segment selectors before entering
                     // user mode. Fuchsia zeroes all four on every context
@@ -231,6 +236,8 @@ impl UserContext {
                 // track_debug_state is set (dr7 has enable bits).
                 let debug_active = self.debug_regs.dr7 & 0xFF != 0;
                 if debug_active {
+                    // SAFETY: loads DR0-DR3/DR6/DR7 from this
+                    // context's own debug_regs — register writes only.
                     unsafe {
                         let dr = &self.debug_regs;
                         core::arch::asm!(

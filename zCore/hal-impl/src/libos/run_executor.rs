@@ -20,6 +20,9 @@ fn thread_waker(thread: Thread) -> Waker {
     // and potentially freeing the waker while it's still in use
     // (review finding).
     fn clone(ptr: *const ()) -> RawWaker {
+        // SAFETY: the vtable contract — `ptr` is an Arc::into_raw
+        // product; ManuallyDrop borrows the refcount, the clone
+        // below adds the one the new RawWaker will own.
         let waker =
             unsafe { core::mem::ManuallyDrop::new(Arc::from_raw(ptr as *const ThreadWaker)) };
         let cloned = Arc::new(ThreadWaker {
@@ -29,23 +32,31 @@ fn thread_waker(thread: Thread) -> Waker {
     }
 
     fn wake(ptr: *const ()) {
+        // SAFETY: consuming wake — the vtable passes ownership of the
+        // Arc's refcount to this call.
         let waker = unsafe { Arc::from_raw(ptr as *const ThreadWaker) };
         waker.thread.unpark();
     }
 
     fn wake_by_ref(ptr: *const ()) {
+        // SAFETY: by-ref wake — ManuallyDrop borrows the refcount
+        // without consuming it.
         let waker =
             unsafe { core::mem::ManuallyDrop::new(Arc::from_raw(ptr as *const ThreadWaker)) };
         waker.thread.unpark();
     }
 
     fn drop_fn(ptr: *const ()) {
+        // SAFETY: the drop half of the vtable contract — releases
+        // the waker's own refcount.
         let _ = unsafe { Arc::from_raw(ptr as *const ThreadWaker) };
     }
 
     static VTABLE: RawWakerVTable = RawWakerVTable::new(clone, wake, wake_by_ref, drop_fn);
 
     let waker = Arc::new(ThreadWaker { thread });
+    // SAFETY: the RawWaker pairs the Arc pointer with the vtable
+    // above, whose four entry points uphold the refcount contract.
     unsafe { Waker::from_raw(RawWaker::new(Arc::into_raw(waker) as *const (), &VTABLE)) }
 }
 

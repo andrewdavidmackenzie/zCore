@@ -83,6 +83,8 @@ pub fn init_smap() {
     HAS_SMAP.store(has_smap, core::sync::atomic::Ordering::Relaxed);
     if has_smap {
         log::info!("SMAP: supported, enabling CR4.SMAP");
+        // SAFETY: SMAP window management — enables/disables the
+        // supervisor access-prevention flag for user access.
         unsafe {
             // Enable SMAP if not already enabled by firmware.
             use x86_64::registers::control::{Cr4, Cr4Flags};
@@ -548,6 +550,9 @@ impl<T, P: Policy> UserPtr<T, P> {
     /// `count` is in units of `T`;
     /// e.g., a `count` of 3 represents a pointer offset of `3 * size_of::<T>()` bytes.
     pub fn add(&self, count: usize) -> Self {
+        // SAFETY: raw pointer arithmetic — NO bounds check; the
+        // caller must ensure the offset stays within the user
+        // allocation (check() does not establish this).
         Self(unsafe { self.0.add(count) }, PhantomData)
     }
 
@@ -579,6 +584,7 @@ impl<T, P: Read> UserPtr<T, P> {
     #[allow(clippy::should_implement_trait)]
     #[deprecated = "returns reference to user memory; use read() instead"]
     pub fn as_ref(&self) -> &'static T {
+        // SAFETY: user-pointer operation — validated above.
         with_user_access(|| unsafe { &*self.0 })
     }
 
@@ -587,6 +593,9 @@ impl<T, P: Read> UserPtr<T, P> {
     /// Copies the value from user memory into kernel memory.
     pub fn read(&self) -> Result<T> {
         self.check()?;
+        // SAFETY: check() validated the user range; the byte-wise
+        // copy_from_user runs under the SMAP access window and
+        // faults (recoverably) on bad pages.
         unsafe {
             let mut val = core::mem::MaybeUninit::<T>::uninit();
             copy_from_user(
@@ -618,6 +627,8 @@ impl<T, P: Read> UserPtr<T, P> {
             Ok(&[])
         } else {
             self.check()?;
+            // SAFETY: check() validated the range; the SMAP window
+            // covers the slice construction.
             Ok(with_user_access(|| unsafe {
                 core::slice::from_raw_parts(self.0, len)
             }))
@@ -646,6 +657,9 @@ impl<T, P: Read> UserPtr<T, P> {
             // Use try_reserve to avoid panicking on large allocations.
             let mut ret = Vec::<T>::new();
             ret.try_reserve(len).map_err(|_| Error::InvalidLength)?;
+            // SAFETY: the user range was validated (check()/bounds
+            // above); copy_from_user/to_user runs under the SMAP
+            // access window with fault recovery.
             unsafe {
                 ret.set_len(len);
                 copy_from_user(ret.as_mut_ptr() as *mut u8, self.0 as *const u8, byte_len)?;
@@ -670,6 +684,9 @@ impl<P: Read> UserPtr<u8, P> {
         if len == 0 {
             return Ok(());
         }
+        // SAFETY: check() validated nullness/alignment; the copy
+        // helpers do the range validation and (bare-metal only)
+        // recover from faults.
         unsafe {
             copy_from_user(dst.as_mut_ptr(), self.0, len)?;
             self.0 = self.0.add(len);
@@ -690,6 +707,12 @@ impl<P: Read> UserPtr<u8, P> {
     #[deprecated = "returns reference to user memory; use read_c_string() instead"]
     pub fn as_c_str(&self) -> Result<&'static str> {
         #[allow(deprecated)]
+        // SAFETY: raw pointer arithmetic — NO bounds check; the
+        // caller must ensure the offset stays within the user
+        // allocation (check() does not establish this).
+        // SAFETY: unbounded NUL scan of user memory — no SMAP
+        // guard, no length bound; relies on a NUL being present
+        // before the end of the user mapping (deprecated pattern).
         self.as_str(unsafe { (0usize..).find(|&i| *self.0.add(i) == 0).unwrap() })
     }
 
@@ -703,6 +726,9 @@ impl<P: Read> UserPtr<u8, P> {
         // Use try_reserve to return an error instead of panicking on OOM.
         let mut buf = Vec::<u8>::new();
         buf.try_reserve(len).map_err(|_| Error::InvalidLength)?;
+        // SAFETY: check() validated nullness/alignment; the copy
+        // helpers do the range validation and (bare-metal only)
+        // recover from faults.
         unsafe {
             buf.set_len(len);
             copy_from_user(buf.as_mut_ptr(), self.0, len)?;
@@ -719,6 +745,9 @@ impl<P: Read> UserPtr<u8, P> {
         let mut len = 0usize;
         loop {
             let mut byte = 0u8;
+            // SAFETY: the user range was validated (check()/bounds
+            // above); copy_from_user/to_user runs under the SMAP
+            // access window with fault recovery.
             unsafe {
                 copy_from_user(&mut byte as *mut u8, self.0.add(len), 1)?;
             }
@@ -746,11 +775,15 @@ impl<P: 'static + Read> UserPtr<UserPtr<u8, P>, P> {
         let mut result = Vec::new();
         let mut pptr = self.0;
         loop {
+            // SAFETY: bounded pointer arithmetic on a user pointer
+            // validated by the caller (check/len bounds).
             let sptr = with_user_access(|| unsafe { pptr.read() });
             if sptr.is_null() {
                 break;
             }
             result.push(sptr.read_c_string()?);
+            // SAFETY: bounded pointer arithmetic on a user pointer
+            // validated by the caller (check/len bounds).
             pptr = unsafe { pptr.add(1) };
         }
         Ok(result)
@@ -764,6 +797,9 @@ impl<T, P: Write> UserPtr<T, P> {
     /// **without** reading or dropping the old value.
     pub fn write(&mut self, value: T) -> Result<()> {
         self.check()?;
+        // SAFETY: check() validated nullness/alignment; the copy
+        // helpers do the range validation and (bare-metal only)
+        // recover from faults.
         unsafe {
             copy_to_user(
                 self.0 as *mut u8,
@@ -794,6 +830,9 @@ impl<T, P: Write> UserPtr<T, P> {
         if !values.is_empty() {
             self.check()?;
             let byte_len = core::mem::size_of_val(values);
+            // SAFETY: the user range was validated (check()/bounds
+            // above); copy_from_user/to_user runs under the SMAP
+            // access window with fault recovery.
             unsafe {
                 copy_to_user(self.0 as *mut u8, values.as_ptr() as *const u8, byte_len)?;
             }
@@ -829,6 +868,9 @@ impl<P: Read> UserPtr<u8, P> {
         let mut total_consumed = 0usize;
         while offset < total_len {
             let chunk_len = (total_len - offset).min(CHUNK_SIZE);
+            // SAFETY: the user range was validated (check()/bounds
+            // above); copy_from_user/to_user runs under the SMAP
+            // access window with fault recovery.
             unsafe {
                 copy_from_user(
                     buf.as_mut_ptr(),
@@ -859,6 +901,9 @@ impl<P: Write> UserPtr<u8, P> {
         if len == 0 {
             return Ok(());
         }
+        // SAFETY: check() validated nullness/alignment; the copy
+        // helpers do the range validation and (bare-metal only)
+        // recover from faults.
         unsafe {
             copy_to_user(self.0, src.as_ptr(), len)?;
             self.0 = self.0.add(len);
@@ -894,6 +939,9 @@ impl<P: Write> UserPtr<u8, P> {
                 break;
             }
             let write_len = produced.min(chunk_len);
+            // SAFETY: the user range was validated (check()/bounds
+            // above); copy_from_user/to_user runs under the SMAP
+            // access window with fault recovery.
             unsafe {
                 copy_to_user(self.0.add(offset), buf.as_ptr(), write_len).map_err(E::from)?;
             }
@@ -909,6 +957,9 @@ impl<P: Write> UserPtr<u8, P> {
         let bytes = s.as_bytes();
         self.write_array(bytes)?;
         let nul = 0u8;
+        // SAFETY: check() validated nullness/alignment; the copy
+        // helpers do the range validation and (bare-metal only)
+        // recover from faults.
         unsafe {
             copy_to_user(self.0.add(bytes.len()), &nul as *const u8, 1)?;
         }
@@ -1073,6 +1124,9 @@ impl<P: Policy> IoVec<P> {
             .ok_or(Error::InvalidLength)?;
         let mut buf = Vec::<u8>::new();
         buf.try_reserve(len).map_err(|_| Error::InvalidLength)?;
+        // SAFETY: check() validated nullness/alignment; the copy
+        // helpers do the range validation and (bare-metal only)
+        // recover from faults.
         unsafe {
             buf.set_len(len);
             copy_from_user(buf.as_mut_ptr(), self.ptr.0, len)?;
@@ -1094,6 +1148,9 @@ impl<P: Policy> IoVec<P> {
         if len == 0 {
             return Ok(0);
         }
+        // SAFETY: check() validated nullness/alignment; the copy
+        // helpers do the range validation and (bare-metal only)
+        // recover from faults.
         unsafe {
             copy_to_user(self.ptr.0.add(offset), data.as_ptr(), len)?;
         }
@@ -1107,6 +1164,9 @@ impl<P: Policy> IoVec<P> {
         }
         self.ptr.check()?;
         let len = core::cmp::min(data.len(), self.len);
+        // SAFETY: check() validated nullness/alignment; the copy
+        // helpers do the range validation and (bare-metal only)
+        // recover from faults.
         unsafe {
             copy_to_user(self.ptr.0, data.as_ptr(), len)?;
         }

@@ -9,6 +9,10 @@ pub struct LazyInit<T> {
     data: UnsafeCell<MaybeUninit<T>>,
 }
 
+// SAFETY: LazyInit is a once-initialized cell — after init_by the
+// data is immutable behind &self, so Sync is sound for T: Send +
+// Sync; moving the uninitialized cell across threads is Send for
+// T: Send.
 unsafe impl<T: Send + Sync> Sync for LazyInit<T> {}
 unsafe impl<T: Send> Send for LazyInit<T> {}
 
@@ -22,7 +26,15 @@ impl<T> LazyInit<T> {
     }
 
     pub fn init_by(&self, data: T) {
+        // NOTE: the assert is a best-effort guard, not a
+        // synchronization barrier — concurrent init_by calls can
+        // both pass it and race (#939 review). The caller contract
+        // is externally-synchronized single initialization (all
+        // current callers: boot-time single-threaded init, or
+        // guarded by a lock that prevents concurrent init).
         assert!(!self.is_init());
+        // SAFETY: under the caller's single-init contract, the cell
+        // is not yet initialized — this write performs the one init.
         unsafe { (*self.data.get()).as_mut_ptr().write(data) };
         self.inited.store(true, Ordering::Release);
     }
@@ -39,6 +51,7 @@ impl<T> LazyInit<T> {
 
     fn try_get(&self) -> Option<&T> {
         if self.is_init() {
+            // SAFETY: is_init() proves the cell holds an initialized T.
             unsafe { Some(&*(*self.data.get()).as_ptr()) }
         } else {
             None
@@ -47,16 +60,24 @@ impl<T> LazyInit<T> {
 
     fn get(&self) -> &T {
         assert!(self.is_init());
+        // SAFETY: the assert proves the cell holds an initialized T.
         unsafe { &*(*self.data.get()).as_ptr() }
     }
 
     fn get_mut(&mut self) -> &mut T {
         assert!(self.is_init());
+        // SAFETY: the assert proves initialization; &mut self proves
+        // exclusivity.
         unsafe { &mut *(*self.data.get()).as_mut_ptr() }
     }
 
     #[allow(clippy::mut_from_ref)]
     fn get_mut_unchecked(&self) -> &mut T {
+        // SAFETY: the caller contract is (a) externally-synchronized
+        // single initialization — no other reference exists — AND
+        // (b) the cell IS already initialized (this returns &mut T,
+        // not &mut MaybeUninit<T>; calling before init_by would
+        // create a reference to uninit memory) (#939 review).
         unsafe { &mut *(*self.data.get()).as_mut_ptr() }
     }
 }
@@ -94,6 +115,8 @@ impl<T> DerefMut for LazyInit<T> {
 impl<T> Drop for LazyInit<T> {
     fn drop(&mut self) {
         if self.is_init() {
+            // SAFETY: is_init() proves the cell holds an initialized
+            // T; &mut self proves this drop runs exactly once.
             unsafe { core::ptr::drop_in_place((*self.data.get()).as_mut_ptr()) };
         }
     }
