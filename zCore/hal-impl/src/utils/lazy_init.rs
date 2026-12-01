@@ -26,10 +26,15 @@ impl<T> LazyInit<T> {
     }
 
     pub fn init_by(&self, data: T) {
+        // NOTE: the assert is a best-effort guard, not a
+        // synchronization barrier — concurrent init_by calls can
+        // both pass it and race (#939 review). The caller contract
+        // is externally-synchronized single initialization (all
+        // current callers: boot-time single-threaded init, or
+        // guarded by a lock that prevents concurrent init).
         assert!(!self.is_init());
-        // SAFETY: the assert above proves the cell is not yet
-        // initialized (and init_by's caller contract is
-        // single-initialization) — this write performs the one init.
+        // SAFETY: under the caller's single-init contract, the cell
+        // is not yet initialized — this write performs the one init.
         unsafe { (*self.data.get()).as_mut_ptr().write(data) };
         self.inited.store(true, Ordering::Release);
     }
@@ -68,9 +73,11 @@ impl<T> LazyInit<T> {
 
     #[allow(clippy::mut_from_ref)]
     fn get_mut_unchecked(&self) -> &mut T {
-        // SAFETY: the caller contract (see the doc) is that this
-        // runs during single-threaded init, before any &T escapes —
-        // exclusivity holds by construction.
+        // SAFETY: the caller contract is (a) externally-synchronized
+        // single initialization — no other reference exists — AND
+        // (b) the cell IS already initialized (this returns &mut T,
+        // not &mut MaybeUninit<T>; calling before init_by would
+        // create a reference to uninit memory) (#939 review).
         unsafe { &mut *(*self.data.get()).as_mut_ptr() }
     }
 }

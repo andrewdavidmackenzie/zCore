@@ -83,14 +83,19 @@ fn try_tls_patch(uc: *mut nix::libc::c_void) -> bool {
     }
     #[repr(C)]
     struct Mcontext {
-        _pad: [u64; 10], // trapno..rbp
+        // Darwin x86_64 _mcontext layout: trapno..rbp is 9 u64s
+        // (72 bytes), then rsp (8), r8-r15 (64), rip at byte 144.
+        // The old [u64; 10] pad put rip at the RFLAGS slot (#939
+        // review — the fallback would dereference RFLAGS as an
+        // instruction address).
+        _pad: [u64; 9],
         _rsp: u64,
         _r8_to_r15: [u64; 8],
         rip: u64,
     }
     // SAFETY: the SA_SIGINFO contract provides the ucontext; the
     // hand-declared layouts match macOS x86_64's ucontext/mcontext
-    // for the RIP field this patches.
+    // (rip at mcontext byte 144 — see Mcontext's comment).
     unsafe {
         let uc = uc as *mut Ucontext;
         let mut rip = (*(*uc).uc_mcontext).rip as *mut u8;

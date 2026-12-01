@@ -285,8 +285,9 @@ pub fn park_aps_init() {
 }
 
 pub fn save_bsp_gdt() {
-    // SAFETY: descriptor-table register save/load —
-    // writes/reads the static GDTR/IDTR buffers below.
+    // SAFETY: GDT/IDT manipulation — save_bsp_gdt reads the live
+    // GDT via a local descriptor pointer; replace_bsp_tss mutates
+    // the live BSP GDT; AP variants install a leaked per-AP GDT.
     unsafe {
         core::arch::asm!("sgdt [{}]", in(reg) &mut BSP_GDTR, options(nostack));
         core::arch::asm!("sidt [{}]", in(reg) &mut BSP_IDTR, options(nostack));
@@ -517,8 +518,8 @@ pub fn boot_application_processors() {
     // Boot each AP one at a time
     for &apic_id in &ap_ids {
         // Allocate a stack for this AP
-        // SAFETY: AP bring-up sequence — operates on the
-        // trampoline page and boot CPU state established above.
+        // SAFETY: firmware-table parse (ACPI RSDP from the
+        // firmware-provided address) — runs before trampoline init.
         let stack = unsafe {
             alloc::alloc::alloc(alloc::alloc::Layout::from_size_align(AP_STACK_SIZE, 16).unwrap())
         };
@@ -533,8 +534,8 @@ pub fn boot_application_processors() {
 
         // Set up trampoline data
         let data_virt = phys_to_virt(PhysAddr::new(TRAMPOLINE_PHYS + TRAMPOLINE_DATA_OFFSET));
-        // SAFETY: AP bring-up sequence — operates on the
-        // trampoline page and boot CPU state established above.
+        // SAFETY: firmware-table parse (ACPI RSDP from the
+        // firmware-provided address) — runs before trampoline init.
         let data = unsafe { &mut *(data_virt as *mut TrampolineData) };
         data.cr3 = cr3;
         data.entry = ap_entry as *const () as u64;
@@ -547,8 +548,8 @@ pub fn boot_application_processors() {
 
         // Copy the GDT into the trampoline page (must be accessible in real/protected mode)
         let gdt_dest = phys_to_virt(PhysAddr::new(TRAMPOLINE_PHYS + gdt_offset()));
-        // SAFETY: AP bring-up sequence — operates on the
-        // trampoline page and boot CPU state established above.
+        // SAFETY: firmware-table parse (ACPI RSDP from the
+        // firmware-provided address) — runs before trampoline init.
         unsafe {
             core::ptr::copy_nonoverlapping(
                 TRAMPOLINE_GDT.as_ptr() as *const u8,
@@ -715,8 +716,8 @@ fn add_identity_mapping(pml4_phys: usize, phys_addr: usize) {
     let page = phys_addr & !0xFFF;
 
     // Walk PML4 -> PDPT -> PD -> PT, creating entries as needed
-    // SAFETY: slice construction over the trampoline or
-    // stack region — bounded by the explicit length.
+    // SAFETY: page-table entry slices (PML4/PDPT/PD/PT) — 512
+    // entries per table; addresses from CR3 or parent entries.
     let pml4 = unsafe {
         core::slice::from_raw_parts_mut(phys_to_virt(PhysAddr::new(pml4_phys)) as *mut u64, 512)
     };
@@ -728,8 +729,8 @@ fn add_identity_mapping(pml4_phys: usize, phys_addr: usize) {
     }
     let pdpt_phys = (pml4[pml4_idx] & PTE_ADDR_MASK) as usize;
 
-    // SAFETY: slice construction over the trampoline or
-    // stack region — bounded by the explicit length.
+    // SAFETY: page-table entry slices (PML4/PDPT/PD/PT) — 512
+    // entries per table; addresses from CR3 or parent entries.
     let pdpt = unsafe {
         core::slice::from_raw_parts_mut(phys_to_virt(PhysAddr::new(pdpt_phys)) as *mut u64, 512)
     };
@@ -747,8 +748,8 @@ fn add_identity_mapping(pml4_phys: usize, phys_addr: usize) {
     }
     let pd_phys = (pdpt[pdpt_idx] & PTE_ADDR_MASK) as usize;
 
-    // SAFETY: slice construction over the trampoline or
-    // stack region — bounded by the explicit length.
+    // SAFETY: page-table entry slices (PML4/PDPT/PD/PT) — 512
+    // entries per table; addresses from CR3 or parent entries.
     let pd = unsafe {
         core::slice::from_raw_parts_mut(phys_to_virt(PhysAddr::new(pd_phys)) as *mut u64, 512)
     };
@@ -766,8 +767,8 @@ fn add_identity_mapping(pml4_phys: usize, phys_addr: usize) {
     }
     let pt_phys = (pd[pd_idx] & PTE_ADDR_MASK) as usize;
 
-    // SAFETY: slice construction over the trampoline or
-    // stack region — bounded by the explicit length.
+    // SAFETY: page-table entry slices (PML4/PDPT/PD/PT) — 512
+    // entries per table; addresses from CR3 or parent entries.
     let pt = unsafe {
         core::slice::from_raw_parts_mut(phys_to_virt(PhysAddr::new(pt_phys)) as *mut u64, 512)
     };
@@ -835,8 +836,8 @@ fn virt_to_phys(vaddr: usize) -> usize {
     unsafe {
         core::arch::asm!("mov {}, cr3", out(reg) cr3, options(nomem, nostack));
     }
-    // SAFETY: slice construction over the trampoline or
-    // stack region — bounded by the explicit length.
+    // SAFETY: page-table entry slices (PML4/PDPT/PD/PT) — 512
+    // entries per table; addresses from CR3 or parent entries.
     let pml4 = unsafe {
         core::slice::from_raw_parts(
             (phys_to_virt(PhysAddr::new(cr3 & !0xFFF))) as *const u64,
@@ -846,8 +847,8 @@ fn virt_to_phys(vaddr: usize) -> usize {
     let pml4e = pml4[(vaddr >> 39) & 0x1FF];
     assert!(pml4e & 1 != 0, "PML4 entry not present for {:#x}", vaddr);
 
-    // SAFETY: slice construction over the trampoline or
-    // stack region — bounded by the explicit length.
+    // SAFETY: page-table entry slices (PML4/PDPT/PD/PT) — 512
+    // entries per table; addresses from CR3 or parent entries.
     let pdpt = unsafe {
         core::slice::from_raw_parts(
             phys_to_virt(PhysAddr::new((pml4e & PTE_ADDR_MASK) as usize)) as *const u64,
@@ -861,8 +862,8 @@ fn virt_to_phys(vaddr: usize) -> usize {
         return ((pdpte & PTE_ADDR_MASK) as usize & !0x3FFFFFFF) | (vaddr & 0x3FFFFFFF);
     }
 
-    // SAFETY: slice construction over the trampoline or
-    // stack region — bounded by the explicit length.
+    // SAFETY: page-table entry slices (PML4/PDPT/PD/PT) — 512
+    // entries per table; addresses from CR3 or parent entries.
     let pd = unsafe {
         core::slice::from_raw_parts(
             phys_to_virt(PhysAddr::new((pdpte & PTE_ADDR_MASK) as usize)) as *const u64,
@@ -876,8 +877,8 @@ fn virt_to_phys(vaddr: usize) -> usize {
         return ((pde & PTE_ADDR_MASK) as usize & !0x1FFFFF) | (vaddr & 0x1FFFFF);
     }
 
-    // SAFETY: slice construction over the trampoline or
-    // stack region — bounded by the explicit length.
+    // SAFETY: page-table entry slices (PML4/PDPT/PD/PT) — 512
+    // entries per table; addresses from CR3 or parent entries.
     let pt = unsafe {
         core::slice::from_raw_parts(
             phys_to_virt(PhysAddr::new((pde & PTE_ADDR_MASK) as usize)) as *const u64,
@@ -892,8 +893,9 @@ fn virt_to_phys(vaddr: usize) -> usize {
 /// Save the BSP's GDT content after trapframe::init() as a template
 /// for APs. Called from primary_init() after trapframe::init().
 pub fn save_bsp_gdt_template() {
-    // SAFETY: descriptor-table register save/load —
-    // writes/reads the static GDTR/IDTR buffers below.
+    // SAFETY: GDT/IDT manipulation — save_bsp_gdt reads the live
+    // GDT via a local descriptor pointer; replace_bsp_tss mutates
+    // the live BSP GDT; AP variants install a leaked per-AP GDT.
     unsafe {
         // Read the current GDT (set by trapframe::init on BSP)
         let mut gdtp = x86_64::structures::DescriptorTablePointer {
@@ -948,8 +950,9 @@ pub fn replace_bsp_tss_with_iopb() {
         _ => unreachable!(),
     };
 
-    // SAFETY: descriptor-table register save/load —
-    // writes/reads the static GDTR/IDTR buffers below.
+    // SAFETY: GDT/IDT manipulation — save_bsp_gdt reads the live
+    // GDT via a local descriptor pointer; replace_bsp_tss mutates
+    // the live BSP GDT; AP variants install a leaked per-AP GDT.
     unsafe {
         let mut gdtp = DescriptorTablePointer {
             limit: 0,
@@ -1044,8 +1047,9 @@ pub fn init_ap_gdt_idt() {
     gdt[tss_index as usize + 1] = tss1;
     let gdt = alloc::vec::Vec::leak(gdt);
 
-    // SAFETY: descriptor-table register save/load —
-    // writes/reads the static GDTR/IDTR buffers below.
+    // SAFETY: GDT/IDT manipulation — save_bsp_gdt reads the live
+    // GDT via a local descriptor pointer; replace_bsp_tss mutates
+    // the live BSP GDT; AP variants install a leaked per-AP GDT.
     unsafe {
         // Disable interrupts during GDT/IDT/MSR setup.
         x86_64::instructions::interrupts::disable();

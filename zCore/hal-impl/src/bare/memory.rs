@@ -96,9 +96,10 @@ mod buddy {
             .0
             .lock()
             .allocate::<u8>(align_log2 << PAGE_BITS, unsafe {
-                // SAFETY: frame_count comes from the kernel's own
-                // frame allocator calls — zero is rejected by the
-                // callers (and a zero would only fail the alloc).
+                // SAFETY: frame_count > 0 is the caller contract —
+                // the allocator API itself rejects zero-size, but
+                // new_unchecked(0) is UB, so the callers must
+                // guarantee it (#939 review).
                 NonZeroUsize::new_unchecked(frame_count << PAGE_BITS)
             })
             .ok()?;

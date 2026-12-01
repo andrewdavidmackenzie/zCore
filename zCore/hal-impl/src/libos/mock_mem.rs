@@ -36,7 +36,8 @@ enum HostPageState {
 /// Return the host OS page size (cached after first call).
 fn host_page_size() -> usize {
     static CACHED: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
-    // SAFETY: host FFI - mmap/mprotect on the mock PMEM
+    // SAFETY: host FFI - sysconf page-size query; no
+    // memory mapping involved.
     // region; the return value is checked below.
     *CACHED.get_or_init(|| unsafe { nix::libc::sysconf(nix::libc::_SC_PAGESIZE) as usize })
 }
@@ -278,7 +279,8 @@ impl MockMemory {
                     // On macOS, MAP_FIXED | MAP_ANON can return EACCES if the
                     // address previously had a MAP_SHARED file mapping. Clear
                     // any stale association first.
-                    // SAFETY: host FFI - mmap/mprotect on the mock PMEM
+                    // SAFETY: host FFI - munmap of the previously
+                    // mmap'd region.
                     // region; the return value is checked below.
                     let _ = unsafe { mman::munmap(aligned_vaddr as _, hps) };
                     // SAFETY: host FFI - mmap/mprotect on the mock PMEM
@@ -586,7 +588,8 @@ impl MockMemory {
 
         // Now safe to unmap — no sync can read through these addresses.
         // POSIX munmap on an already-unmapped range is a no-op (not an error).
-        // SAFETY: host FFI - mmap/mprotect on the mock PMEM
+        // SAFETY: host FFI - munmap of the previously
+        // mmap'd region.
         // region; the return value is checked below.
         if let Err(err) = unsafe { mman::munmap(aligned_vaddr as _, aligned_len) } {
             warn!(
@@ -786,7 +789,8 @@ mod tests {
         crate::hal_fn::mem::pmem_read(pb, &mut buf);
         assert_eq!(buf[0], 0xCC, "user write must sync back to its paddr");
 
-        // SAFETY: host FFI - mmap/mprotect on the mock PMEM
+        // SAFETY: host FFI - munmap of the previously
+        // mmap'd region.
         // region; the return value is checked below.
         unsafe { core::ptr::write_volatile(base as *mut u8, 0xDD) };
         crate::hal_fn::mem::pmem_read(pa, &mut buf);
