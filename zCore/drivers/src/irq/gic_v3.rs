@@ -56,6 +56,9 @@ pub struct IntController {
     gicr: RegBlock,
     nirqs: u32,
     manager: IrqLock<IrqManager<1024>>,
+    /// Serializes ICFGR read-modify-write cycles: two SPIs sharing a
+    /// config word must not interleave (#949 review).
+    cfg_lock: IrqLock<()>,
 }
 
 impl IntController {
@@ -65,6 +68,7 @@ impl IntController {
             gicr,
             nirqs: 0,
             manager: IrqLock::new(IrqManager::new(0..1024)),
+            cfg_lock: IrqLock::new(()),
         }
     }
 
@@ -341,10 +345,20 @@ impl IrqScheme for IntController {
             return Err(DeviceError::NotSupported);
         }
         if irq_num < 32 {
+            // SGIs/PPIs: GICv3 PPI config bits are readable but
+            // wired per-platform; the firmware configuration stands.
+            // Reject an explicit edge request we cannot program
+            // rather than silently succeeding with the wrong mode
+            // (#949 review).
+            if matches!(tm, IrqTriggerMode::Edge) && irq_num >= 16 {
+                return Err(DeviceError::NotSupported);
+            }
             return Ok(());
         }
         let reg = GICD_ICFGR + (irq_num / 16) * 4;
         let shift = (irq_num % 16) * 2 + 1;
+        // Serialize the read-modify-write (#949 review).
+        let _guard = self.cfg_lock.lock();
         let mut val = self.gicd.read32(reg);
         val &= !(1 << shift);
         if matches!(tm, IrqTriggerMode::Edge) {

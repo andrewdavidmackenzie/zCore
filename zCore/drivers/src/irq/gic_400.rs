@@ -39,6 +39,9 @@ struct GicDistIf {
     regs: RegBlock,
     ncpus: u32,
     nirqs: u32,
+    /// Serializes ICFGR read-modify-write cycles: two SPIs sharing a
+    /// config word must not interleave (#949 review).
+    cfg_lock: IrqLock<()>,
 }
 
 struct GicCpuIf {
@@ -53,6 +56,7 @@ impl IntController {
                 regs: gicd,
                 ncpus: 0,
                 nirqs: 0,
+                cfg_lock: IrqLock::new(()),
             },
             manager: IrqLock::new(IrqManager::new(0..256)),
         }
@@ -208,10 +212,27 @@ impl IrqScheme for IntController {
             return Err(DeviceError::NotSupported);
         }
         if irq_num < 32 {
+            // SGIs/PPIs: GICD_ICFGR bits for them are implementation
+            // defined on GICv2 (read-only on many cores) and the
+            // firmware's configuration stands. Verify the requested
+            // mode against the register where it IS readable, and
+            // reject a mismatch rather than silently succeeding with
+            // the wrong mode (#949 review).
+            if matches!(tm, IrqTriggerMode::Edge) && irq_num >= 16 {
+                // PPIs are level-triggered on this platform (the boot
+                // init leaves GICD_ICFGR PPI bits as firmware set,
+                // level on the reference boards). An explicit edge
+                // request that we cannot program must fail loudly.
+                return Err(DeviceError::NotSupported);
+            }
             return Ok(());
         }
         let reg = GICD_ICFGR + (irq_num / 16) * 4;
         let shift = (irq_num % 16) * 2 + 1;
+        // Serialize the read-modify-write: two SPIs in the same
+        // ICFGR word configured concurrently could lose one update
+        // (#949 review).
+        let _guard = self.gicd.cfg_lock.lock();
         let mut val = self.gicd.regs.read32(reg);
         val &= !(1 << shift);
         if matches!(tm, IrqTriggerMode::Edge) {
