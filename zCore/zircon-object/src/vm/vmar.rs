@@ -1937,14 +1937,36 @@ pub struct VmMapping {
     pub(super) page_table: Arc<KernelMutex<dyn GenericPageTable>>,
     pub(super) inner: KernelMutex<VmMappingInner>,
     /// True while THIS mapping's eager-map commit callback is running
-    /// (it holds `inner` across VMO commits). range_change called
-    /// from within that callback self-deadlocks on `inner` — this
-    /// flag lets it detect the self-case instantly and skip: the
-    /// callback maps the page under the permissions it just computed.
-    /// Foreign callback contention is impossible while the caller
-    /// holds the VMO lock (the callback also runs under it — they
-    /// serialize).
+    /// True while THIS mapping's eager-map commit callback (see `map`)
+    /// holds `inner` up-stack. Set BEFORE the callback acquires `inner`
+    /// and cleared (by a drop guard) AFTER it releases it, so the
+    /// flag's lifetime is exactly the inner-lock hold. `range_change`
+    /// uses it — under `inner` contention — to recognize the
+    /// callback's own invalidations (superseded: the callback maps the
+    /// page under the permissions it just computed) and skip them.
+    ///
+    /// #940: the flag must NOT span `commit_pages_with`'s VMO-guard
+    /// release. The old placement (set before the call, cleared after)
+    /// left two windows — before the VMO lock is taken and after it is
+    /// released — where a foreign decommit/resize (which holds the VMO
+    /// lock and therefore cannot run *during* the callback) observed
+    /// the flag set, hit the skip, and freed a frame whose stale PTE
+    /// stayed installed: the reads-as-zeros / cross-thread corruption
+    /// family behind the #523/#943 mode-C crash.
     callback_active: core::sync::atomic::AtomicBool,
+}
+
+/// Clears `flag` when dropped. Used by the eager-map callback so the
+/// `callback_active` clear cannot be skipped by an early error return
+/// (`?` inside the page loop) — a stale-true flag would permanently
+/// misclassify every later foreign `range_change` as the callback's
+/// own.
+struct ClearCallbackFlagOnDrop<'a>(&'a core::sync::atomic::AtomicBool);
+
+impl Drop for ClearCallbackFlagOnDrop<'_> {
+    fn drop(&mut self) {
+        self.0.store(false, core::sync::atomic::Ordering::Release);
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -2123,8 +2145,6 @@ impl VmMapping {
             }
         }
         let is_cow = self.vmo.has_cow_parent();
-        self.callback_active
-            .store(true, core::sync::atomic::Ordering::Release);
         let map_result = self.vmo.commit_pages_with(&mut |commit| {
             // 5E-2: the callback runs under the VMO lock (held by
             // commit_pages_with — 5E-3 converts that side). The
@@ -2134,6 +2154,20 @@ impl VmMapping {
             // the VMO lock) is the declared eager-map edge — it will
             // be graph-checked end-to-end when commit_pages_with
             // threads its context (5E-3).
+            //
+            // #940: mark "the callback holds inner" BEFORE acquiring
+            // it; the drop guard clears it after the (automatic)
+            // releases, including on early error returns. Bracketing
+            // the inner hold — not the whole commit_pages_with call —
+            // is what lets range_change's own-vs-foreign
+            // discrimination be exact: every frame-freeing
+            // range_change caller (decommit/resize) needs the VMO
+            // lock, so it can only observe the flag set while the
+            // callback genuinely holds inner (its own, superseded
+            // invalidation) — never in a post-guard-release window.
+            self.callback_active
+                .store(true, core::sync::atomic::Ordering::Release);
+            let _flag_guard = ClearCallbackFlagOnDrop(&self.callback_active);
             let mut locked = lock::lockgraph::Locked::new(self.as_ref());
             let inner = locked.lock_and::<super::lock_order::VmMappingInnerLock>().0;
             let mut page_table = self.page_table.lock();
@@ -2165,8 +2199,6 @@ impl VmMapping {
             }
             Ok(())
         });
-        self.callback_active
-            .store(false, core::sync::atomic::Ordering::Release);
         map_result
     }
 
@@ -2524,70 +2556,81 @@ impl VmMapping {
         // one: keeps the queue bounded and lands deferred work at the
         // earliest task-context point.
         drain_deferred_range_changes();
-        let inner = if self
-            .callback_active
-            .load(core::sync::atomic::Ordering::Acquire)
-        {
-            // Our own eager-map commit callback holds `inner` up-stack
-            // (range_change ← commit_page_internal ← the callback) —
-            // waiting would self-deadlock. Skipping is CORRECT here:
-            // the callback maps the page under the permissions it
-            // just computed, so the invalidation it would perform is
-            // superseded. This MUST skip for BOTH operations: the
-            // callback's own post-insert Unmap (paged.rs
-            // commit_page_internal) targets the very PTE the callback
-            // is about to install — deferring it (CodeRabbit #924
-            // suggestion) unmaps the fresh mapping on drain and hangs
-            // the Rust zircon-tests memory_mapping suite (verified).
-            //
-            // Residual risk (documented, CodeRabbit #924 major): a
-            // decommit racing the interval between the paged
-            // implementation's VMO-guard release and map()'s
-            // callback_active clear can reach this skip and free a
-            // frame the callback is about to map. Closing it needs
-            // the callback's own invalidations distinguished from
-            // foreign ones inside commit_page_internal (thread
-            // callback context through the commit path) — tracked as
-            // follow-up; the observed #523 corruption goes through
-            // the deferred path, which this PR fixes.
-            //
-            // Returns false (not deferred): the decommit/resize paths
-            // may free the removed frame — this path cannot overlap
-            // them (both run under the VMO lock).
-            return false;
-        } else {
-            match self.inner.try_lock() {
-                Some(guard) => guard,
-                None => {
-                    // Foreign contention (a fault path or unmap/cut on
-                    // another CPU — short critical sections that never
-                    // take the VMO lock). Skipping outright would lose
-                    // the invalidation: stale PTEs after a truncate let
-                    // racing writes corrupt memory through freed pages
-                    // (the ReadWriteShrinkRace glibc abort). Bounded
-                    // spin, then DEFER — the deferred queue drains
-                    // before any task dispatch (the executor loop's
-                    // drain hook), so userspace never observes a stale
-                    // mapping after the deferring operation returns.
-                    let mut spins = 0u32;
-                    loop {
-                        if let Some(guard) = self.inner.try_lock() {
-                            break guard;
-                        }
-                        spins += 1;
-                        if spins >= DEFERRED_RANGE_CHANGE_SPINS {
-                            defer_range_change(self, offset, len, op);
-                            // Deferred: the caller must NOT free any
-                            // physical frame whose stale PTE this
-                            // unmap would have invalidated — the PTE
-                            // stays installed until the drain applies
-                            // this entry (#523 sandbox-race root cause:
-                            // freed frames re-allocated zeroed under
-                            // stale PTEs → userspace reads-as-zeros).
-                            return true;
-                        }
-                        core::hint::spin_loop();
+        // Try `inner` first: the lock being FREE is itself the
+        // own-vs-foreign discriminator for the eager-map callback
+        // (#940). The callback holds `inner` up-stack for its whole
+        // duration (acquired before the first PTE install, released
+        // after the last), with `callback_active` bracketing exactly
+        // that hold — so contention + flag set can only be the
+        // callback's own invalidation, while a FREE lock (flag stale
+        // or absent) is always a foreign caller taking the normal
+        // path.
+        let inner = match self.inner.try_lock() {
+            Some(guard) => guard,
+            None => {
+                if self
+                    .callback_active
+                    .load(core::sync::atomic::Ordering::Acquire)
+                {
+                    // Our own eager-map commit callback holds `inner`
+                    // up-stack (range_change ← commit_page_internal ←
+                    // the callback) — waiting would self-deadlock.
+                    // Skipping is CORRECT here: the callback maps the
+                    // page under the permissions it just computed, so
+                    // the invalidation it would perform is superseded.
+                    // This MUST skip for BOTH operations: the
+                    // callback's own post-insert Unmap (paged.rs
+                    // commit_page_internal) targets the very PTE the
+                    // callback is about to install — deferring it
+                    // (CodeRabbit #924 suggestion) unmaps the fresh
+                    // mapping on drain and hangs the Rust zircon-tests
+                    // memory_mapping suite (verified).
+                    //
+                    // #940 (why this is now exact): every
+                    // frame-freeing range_change caller — decommit,
+                    // resize — runs under the VMO lock, which the
+                    // callback's commit_pages_with also holds for its
+                    // entire duration. A foreign caller can therefore
+                    // only reach this point while the callback is NOT
+                    // executing, in which case `inner` is free and the
+                    // match arm above already took the normal path.
+                    // Contention here + the flag set is precisely the
+                    // callback's own invalidation.
+                    //
+                    // Returns false (not deferred): the decommit/resize
+                    // paths may free the removed frame — this path
+                    // cannot overlap them (both run under the VMO
+                    // lock).
+                    return false;
+                }
+                // Foreign contention (a fault path or unmap/cut on
+                // another CPU — short critical sections that never
+                // take the VMO lock). Skipping outright would lose
+                // the invalidation: stale PTEs after a truncate let
+                // racing writes corrupt memory through freed pages
+                // (the ReadWriteShrinkRace glibc abort). Bounded
+                // spin, then DEFER — the deferred queue drains
+                // before any task dispatch (the executor loop's
+                // drain hook), so userspace never observes a stale
+                // mapping after the deferring operation returns.
+                let mut spins = 0u32;
+                loop {
+                    if let Some(guard) = self.inner.try_lock() {
+                        break guard;
                     }
+                    spins += 1;
+                    if spins >= DEFERRED_RANGE_CHANGE_SPINS {
+                        defer_range_change(self, offset, len, op);
+                        // Deferred: the caller must NOT free any
+                        // physical frame whose stale PTE this
+                        // unmap would have invalidated — the PTE
+                        // stays installed until the drain applies
+                        // this entry (#523 sandbox-race root cause:
+                        // freed frames re-allocated zeroed under
+                        // stale PTEs → userspace reads-as-zeros).
+                        return true;
+                    }
+                    core::hint::spin_loop();
                 }
             }
         };
