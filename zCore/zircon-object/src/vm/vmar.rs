@@ -3587,7 +3587,9 @@ pub fn drain_deferred_range_changes() {
         // the last reference, runs here — one drain cycle later than
         // the last user's drop; bounded, so the PMM cannot starve the
         // way the reverted #924 global-release deferral did).
-        entry.mapping.range_change(entry.offset, entry.len, entry.op);
+        entry
+            .mapping
+            .range_change(entry.offset, entry.len, entry.op);
     }
     // Atomically decide and capture the release batch (single lock
     // acquisition — the emptiness check and the frame take cannot be
