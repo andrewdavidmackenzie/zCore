@@ -270,6 +270,19 @@ impl VmAddressRegion {
     /// `destroy_internal()` and `Drop`.
     fn free_aspace_id(&self) {
         #[cfg(feature = "aspace-separate")]
+        if let Some(id) = self.aspace_id() {
+            // aspace_id::free inserts into a BTreeSet — idempotent
+            // (inserting the same ID twice is a no-op).
+            aspace_id::free(id);
+        }
+    }
+
+    /// The address-space ID this root VMAR was allocated by
+    /// `new_root()`, if any (`aspace-separate` roots only). In-module
+    /// tests use it to observe ID recycling.
+    #[cfg_attr(not(test), allow(dead_code))]
+    fn aspace_id(&self) -> Option<usize> {
+        #[cfg(feature = "aspace-separate")]
         if self.parent.is_none() {
             const ASPACE_STRIDE: usize = 0x4000_0000; // must match new_root()
             #[cfg(all(target_arch = "aarch64", target_os = "macos"))]
@@ -277,12 +290,11 @@ impl VmAddressRegion {
             #[cfg(not(all(target_arch = "aarch64", target_os = "macos")))]
             let base = 0x2_0000_0000usize;
             if self.addr >= base {
-                let id = (self.addr - base) / ASPACE_STRIDE;
-                // aspace_id::free inserts into a BTreeSet — idempotent
-                // (inserting the same ID twice is a no-op).
-                aspace_id::free(id);
+                return Some((self.addr - base) / ASPACE_STRIDE);
             }
         }
+        #[allow(unreachable_code)]
+        None
     }
 }
 
@@ -321,6 +333,14 @@ mod aspace_id {
     /// Return an address space ID for reuse.
     pub fn free(id: usize) {
         FREE_IDS.lock().insert(id);
+    }
+
+    /// Whether an address space ID is currently in the recycled free
+    /// set (i.e. freed and available for reuse by the next root).
+    /// Test-only observer for ID-recycle ordering.
+    #[cfg(test)]
+    pub fn is_free(id: usize) -> bool {
+        FREE_IDS.lock().contains(&id)
     }
 }
 
@@ -3737,6 +3757,17 @@ static ORPHANED_MAPPINGS: lock::IrqLock<alloc::vec::Vec<alloc::sync::Arc<VmMappi
 /// precede "teardown may proceed". A missed release runs on the
 /// hook's next iteration.
 pub fn release_orphaned_mappings() {
+    release_orphaned_mappings_with(None)
+}
+
+/// `release_orphaned_mappings` with a test hook invoked at the two
+/// points that bracket the batch drops — immediately before them and
+/// immediately after them (both while DRAINING is held; the guard
+/// clears only at scope end). The after-drops firing is what makes a
+/// clear-before-drops regression deterministically visible: with the
+/// correct ordering the flag is still set there; a regression that
+/// cleared it before the drops leaves it unset.
+fn release_orphaned_mappings_with(mid_drop: Option<&dyn Fn(bool)>) {
     if RETIRE_PENDING.load(core::sync::atomic::Ordering::SeqCst) {
         return;
     }
@@ -3751,11 +3782,21 @@ pub fn release_orphaned_mappings() {
     }
     let _draining_guard = ClearDrainingOnDrop;
     let parked = core::mem::take(&mut *ORPHANED_MAPPINGS.lock());
+    if let Some(f) = mid_drop {
+        // Phase 1: paused before the drops.
+        f(false);
+    }
     // DRAINING stays set through the drops (the guard clears it):
     // the final references' Drops take VMO locks — free in this task
     // context — and a concurrent root teardown must not observe the
     // orphan list empty until they have finished.
     drop(parked);
+    if let Some(f) = mid_drop {
+        // Phase 2: after the drops, still under the flag (the guard
+        // has not cleared it yet) — the point where a
+        // clear-before-drops regression is deterministically visible.
+        f(true);
+    }
 }
 
 fn defer_range_change(mapping: &Arc<VmMapping>, offset: usize, len: usize, op: RangeChangeOp) {
@@ -3868,7 +3909,12 @@ mod retire_tests {
     /// Deterministic via `retire_root_mappings_with`'s mid-window
     /// hook: a producer enqueueing a foreign entry exactly inside
     /// both windows.
+    /// #[serial]: this test orchestrates the shared
+    /// DRAINING/RETIRE_PENDING flags and the deferred queues with
+    /// injected producer hooks, and allocates VMOs (the global
+    /// page-counter assertions in vmo::paged::tests are serial).
     #[test]
+    #[serial_test::serial]
     fn retire_preserves_concurrent_enqueues() {
         let root_a = VmAddressRegion::new_root();
         let root_b = VmAddressRegion::new_root();
@@ -3972,7 +4018,10 @@ mod retire_release_tests {
     /// this test simulates exactly that in-flight state and verifies
     /// the teardown cannot reach its sweep (the mid-window hook) until
     /// the release's drops have completed and the flag cleared.
+    /// #[serial]: as retire_preserves_concurrent_enqueues — paused
+    /// threads holding the shared flags, VMO allocation.
     #[test]
+    #[serial_test::serial]
     fn retire_waits_for_in_flight_release() {
         let root_a = VmAddressRegion::new_root();
         let vmo = VmObject::new_paged(1);
@@ -3988,9 +4037,35 @@ mod retire_release_tests {
         // Simulate the in-flight release: it owns DRAINING and has
         // taken the batch, and is about to drop it. (Taken BEFORE the
         // teardown starts — the interleaving the review described.)
-        assert!(!DRAINING.swap(true, core::sync::atomic::Ordering::SeqCst));
+        // Retry the acquisition: a concurrent test's transient drain
+        // may hold the flag.
+        let mut spins = 0u32;
+        while DRAINING.swap(true, core::sync::atomic::Ordering::SeqCst) {
+            spins += 1;
+            assert!(spins < 100_000_000, "DRAINING never became free");
+            core::hint::spin_loop();
+        }
+        // Panic-safety (#947 review): a failing assertion below must
+        // not leave DRAINING set — the unwind drops root_a, whose
+        // VmAddressRegion::drop → retire spins on the flag forever,
+        // hanging the test run instead of reporting the failure.
+        struct ClearDrainingOnDrop;
+        impl Drop for ClearDrainingOnDrop {
+            fn drop(&mut self) {
+                DRAINING.store(false, core::sync::atomic::Ordering::SeqCst);
+            }
+        }
+        let _draining_guard = ClearDrainingOnDrop;
         let batch = core::mem::take(&mut *ORPHANED_MAPPINGS.lock());
-        assert_eq!(batch.len(), 1);
+        // Tolerant under parallel test load: other tests' deferred
+        // entries may have parked references here; ours must be among
+        // them.
+        assert!(
+            batch
+                .iter()
+                .any(|m| Arc::ptr_eq(&m.page_table, &mapping_a.page_table)),
+            "our parked mapping was not in the taken batch"
+        );
 
         let hook_reached = std::sync::Arc::new(core::sync::atomic::AtomicBool::new(false));
         let flag = hook_reached.clone();
@@ -4021,9 +4096,12 @@ mod retire_release_tests {
         // Complete the in-flight release exactly as the fixed
         // release_orphaned_mappings does: the drops (final
         // VmMapping::Drop → unmap) happen WHILE the flag is still
-        // held, then the flag clears.
+        // held, then the flag clears — the guard's scope ends here,
+        // after the batch, before the join (the teardown thread spins
+        // on the flag until then; on a panic above, the guard clears
+        // it during unwind instead of hanging the run).
         drop(batch);
-        DRAINING.store(false, core::sync::atomic::Ordering::SeqCst);
+        drop(_draining_guard);
 
         handle.join().unwrap();
         assert!(
@@ -4033,5 +4111,146 @@ mod retire_release_tests {
         // Shared statics are clean for other tests.
         drain_deferred_range_changes();
         release_orphaned_mappings();
+    }
+}
+
+#[cfg(all(test, feature = "aspace-separate"))]
+mod release_id_reuse_tests {
+    use super::*;
+
+    /// Regression (#947 review, round 5): exercise the REAL
+    /// `release_orphaned_mappings` paused immediately before its
+    /// batch drops, against a REAL root-VMAR teardown (the Drop
+    /// path), with the release's batch holding the mapping's LAST
+    /// strong reference — so `drop(batch)` runs the final
+    /// `VmMapping::Drop → unmap`, and the teardown's aspace-ID recycle
+    /// must not happen until that Drop completes.
+    ///
+    /// The mid-drop hook pauses the release exactly where the
+    /// regression (clearing DRAINING before the drops) would let the
+    /// teardown proceed: with the fix, the teardown is provably
+    /// blocked while the release is paused (its ID is still
+    /// allocated), and recycles only after the release's drops
+    /// finish.
+    #[test]
+    #[serial_test::serial]
+    fn real_release_pauses_teardown_until_drops_complete() {
+        let root_a = VmAddressRegion::new_root();
+        let vmo = VmObject::new_paged(1);
+        let flags = MMUFlags::READ | MMUFlags::WRITE;
+        let addr_a = root_a.map_at(0, vmo, 0, PAGE_SIZE, flags).unwrap();
+        let mapping_a = root_a.find_mapping(addr_a).unwrap();
+        let id_a = root_a.aspace_id().expect("root has an aspace ID");
+
+        // Park the mapping's Arc — the reference the release takes.
+        ORPHANED_MAPPINGS.lock().push(mapping_a.clone());
+        // Drop the test's reference; root_a's mappings list still
+        // holds one, released when the teardown thread's Drop runs
+        // `inner.mappings.clear()` — after which the release's batch
+        // holds the LAST strong reference.
+        drop(mapping_a);
+        assert!(!aspace_id_is_free(id_a));
+
+        // The real release, paused at both hook phases via the test
+        // hook: before the drops (the release holds the mapping's
+        // last reference) and after them (still under the flag).
+        // Retry until an attempt actually pauses: a concurrent
+        // test's transient drain or teardown can make the release
+        // skip (correct behavior — the flags are contended), which
+        // surfaces as the paused channel closing without a send.
+        let (release_handle, continue_tx, paused_rx) = loop {
+            let (paused_tx, paused_rx) = std::sync::mpsc::channel::<bool>();
+            let (continue_tx, continue_rx) = std::sync::mpsc::channel::<()>();
+            let paused_rx = std::sync::Arc::new(std::sync::Mutex::new(paused_rx));
+            let handle = std::thread::spawn(move || {
+                release_orphaned_mappings_with(Some(&|after_drops: bool| {
+                    paused_tx.send(after_drops).unwrap();
+                    continue_rx.recv().unwrap();
+                }));
+            });
+            let received = paused_rx.lock().unwrap().recv();
+            match received {
+                Ok(false) => break (handle, continue_tx, paused_rx),
+                Ok(true) => panic!("release paused after drops before pausing before them"),
+                Err(_) => {
+                    handle.join().unwrap();
+                    continue; // skipped under flag contention — retry
+                }
+            }
+        };
+        assert!(
+            DRAINING.load(core::sync::atomic::Ordering::SeqCst),
+            "release does not hold DRAINING across its batch"
+        );
+
+        // The real teardown: dropping the last root reference runs
+        // VmAddressRegion::drop → mappings.clear() (the batch becomes
+        // the mapping's last reference) → retire_root_mappings →
+        // blocked on DRAINING.
+        let teardown_handle = std::thread::spawn(move || {
+            drop(root_a);
+        });
+        let mut spins = 0u32;
+        while !RETIRE_PENDING.load(core::sync::atomic::Ordering::SeqCst) {
+            spins += 1;
+            assert!(spins < 100_000_000, "teardown never started");
+            core::hint::spin_loop();
+        }
+
+        // THE ORDERING ASSERTION: while the real release is paused
+        // before its drops (holding the mapping's last reference),
+        // the teardown cannot recycle the aspace ID.
+        assert!(
+            !aspace_id_is_free(id_a),
+            "teardown recycled the aspace ID while the release still held the mapping"
+        );
+
+        // Let the drops run — the FINAL VmMapping::Drop (unmap +
+        // cleanup) executes here, under the flag — and pause again
+        // after them.
+        continue_tx.send(()).unwrap();
+        assert!(paused_rx
+            .lock()
+            .unwrap()
+            .recv()
+            .expect("release paused after drops"));
+        // Phase 2 — the deterministic regression catch: the drops
+        // have completed and the flag must STILL be held (the guard
+        // clears only after this hook returns). A clear-before-drops
+        // regression leaves it unset here.
+        assert!(
+            DRAINING.load(core::sync::atomic::Ordering::SeqCst),
+            "release cleared DRAINING before its batch drops completed"
+        );
+        assert!(
+            !aspace_id_is_free(id_a),
+            "teardown recycled the aspace ID before the release finished"
+        );
+
+        // Release the hook: the guard clears the flag, the release
+        // returns, and the teardown proceeds to recycle the ID.
+        continue_tx.send(()).unwrap();
+        release_handle.join().unwrap();
+        teardown_handle.join().unwrap();
+        // Tolerant under parallel load: a concurrent test's new_root
+        // may momentarily allocate the just-freed ID; it returns to
+        // the free set on that root's teardown.
+        let mut spins = 0u32;
+        while !aspace_id_is_free(id_a) {
+            spins += 1;
+            assert!(
+                spins < 100_000_000,
+                "teardown did not recycle the aspace ID"
+            );
+            core::hint::spin_loop();
+        }
+        // Shared statics are clean for other tests.
+        drain_deferred_range_changes();
+        release_orphaned_mappings();
+    }
+
+    /// Whether `id` currently sits in the recycled-ID free set.
+    fn aspace_id_is_free(id: usize) -> bool {
+        aspace_id::is_free(id)
     }
 }
