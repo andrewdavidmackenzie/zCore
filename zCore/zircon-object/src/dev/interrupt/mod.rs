@@ -447,9 +447,16 @@ impl Interrupt {
         // PCI GSI treated as edge-high latches the IOAPIC input —
         // the acpi_bus "Couldn't create irq for legacy vector"
         // NOT_SUPPORTED errors for vectors 0x10-0x17, which are all
-        // level-low PCI interrupts).
+        // level-low PCI interrupts). On failure, UNWIND the
+        // registration (#949 review): the handler is already owned
+        // by the controller's manager and the retained reference
+        // would prevent Drop cleanup, with no handle reaching the
+        // caller to destroy it.
         if let Some((tm, pol)) = hw_mode {
-            interrupt.trait_.configure(tm, pol)?;
+            if let Err(e) = interrupt.trait_.configure(tm, pol) {
+                let _ = interrupt.trait_.unregister_handler();
+                return Err(e);
+            }
         }
         interrupt.trait_.unmask()?;
         Ok(interrupt)

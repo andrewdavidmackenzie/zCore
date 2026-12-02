@@ -1,7 +1,8 @@
 use crate::io::RegBlock;
-use crate::prelude::IrqHandler;
+use crate::prelude::{IrqHandler, IrqPolarity, IrqTriggerMode};
 use crate::scheme::{IrqScheme, Scheme};
 use crate::utils::IrqManager;
+use crate::DeviceError;
 use crate::DeviceResult;
 use lock::IrqLock;
 
@@ -192,6 +193,37 @@ impl IrqScheme for IntController {
     fn unregister(&self, irq_num: usize) -> DeviceResult {
         self.irq_disable(irq_num as u32);
         self.manager.lock().unregister_handler(irq_num)
+    }
+
+    /// Configure the trigger mode of an SPI. GIC (both v2 and v3)
+    /// SPIs program edge vs level through GICD_ICFGR (2 bits per IRQ,
+    /// bit 1: 1 = edge, 0 = level); the polarity of an SPI signal is
+    /// fixed by the architecture (active-high) and not programmable —
+    /// an ActiveLow request on a GIC is NotSupported rather than
+    /// silently ignored (#949 review). SGIs/PPIs (< 32) are
+    /// architecturally constrained per-platform; leave them as
+    /// configured by the firmware.
+    fn configure(&self, irq_num: usize, tm: IrqTriggerMode, pol: IrqPolarity) -> DeviceResult {
+        if matches!(pol, IrqPolarity::ActiveLow) {
+            return Err(DeviceError::NotSupported);
+        }
+        if irq_num < 32 {
+            return Ok(());
+        }
+        // SAFETY: register access on the initialized GICD — the
+        // controller was probed at boot; irq_num < nirqs is enforced
+        // by the caller (interrupt vectors come from the DTB/ACPI).
+        unsafe {
+            let reg = GICD_ICFGR + (irq_num / 16) * 4;
+            let shift = (irq_num % 16) * 2 + 1;
+            let mut val = self.gicd.regs.read32(reg);
+            val &= !(1 << shift);
+            if matches!(tm, IrqTriggerMode::Edge) {
+                val |= 1 << shift;
+            }
+            self.gicd.regs.write32(reg, val);
+        }
+        Ok(())
     }
 }
 

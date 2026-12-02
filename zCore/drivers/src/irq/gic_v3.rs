@@ -12,9 +12,10 @@
 //! Reference: ARM GICv3 Architecture Specification (IHI0069)
 
 use crate::io::RegBlock;
-use crate::prelude::IrqHandler;
+use crate::prelude::{IrqHandler, IrqPolarity, IrqTriggerMode};
 use crate::scheme::{IrqScheme, Scheme};
 use crate::utils::IrqManager;
+use crate::DeviceError;
 use crate::DeviceResult;
 use lock::IrqLock;
 
@@ -330,6 +331,31 @@ impl IrqScheme for IntController {
     fn unregister(&self, irq_num: usize) -> DeviceResult {
         self.irq_disable(irq_num as u32);
         self.manager.lock().unregister_handler(irq_num)
+    }
+
+    /// Configure the trigger mode of an SPI — see the gic_400
+    /// implementation for the GIC ICFGR/polarity semantics (#949
+    /// review). GICv3 uses the same GICD_ICFGR encoding for SPIs.
+    fn configure(&self, irq_num: usize, tm: IrqTriggerMode, pol: IrqPolarity) -> DeviceResult {
+        if matches!(pol, IrqPolarity::ActiveLow) {
+            return Err(DeviceError::NotSupported);
+        }
+        if irq_num < 32 {
+            return Ok(());
+        }
+        // SAFETY: register access on the initialized GICD (probed at
+        // boot; irq_num comes from the platform's interrupt map).
+        unsafe {
+            let reg = GICD_ICFGR + (irq_num / 16) * 4;
+            let shift = (irq_num % 16) * 2 + 1;
+            let mut val = self.gicd.read32(reg);
+            val &= !(1 << shift);
+            if matches!(tm, IrqTriggerMode::Edge) {
+                val |= 1 << shift;
+            }
+            self.gicd.write32(reg, val);
+        }
+        Ok(())
     }
 }
 
