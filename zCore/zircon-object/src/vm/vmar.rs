@@ -136,34 +136,60 @@ impl Drop for VmAddressRegion {
 fn retire_root_mappings(root_pt: &Arc<KernelMutex<dyn GenericPageTable>>) {
     retire_root_mappings_with(root_pt, None)
 }
-
 /// `retire_root_mappings` with a test hook invoked inside the
 /// take→append windows where a concurrent producer (defer_range_change
 /// / drain park) can enqueue — see the regression test for the
-/// clobber race this function must not have (#947 review).
+/// clobber race this function must not have (#947 review). The hook's
+/// argument is true during the orphan-sweep window (after the queue
+/// loop has exited — the queue state is final there).
 fn retire_root_mappings_with(
     root_pt: &Arc<KernelMutex<dyn GenericPageTable>>,
-    mid_window: Option<&dyn Fn()>,
+    mid_window: Option<&dyn Fn(bool)>,
 ) {
-    // Serialize against drains: if one is mid-flight it applies (and
-    // parks) every pending entry — including this root's — before
-    // returning, so waiting for it is bounded and correct. Bounded
-    // spin: drains are short (bounded per-entry spins; an empty queue
-    // drains in microseconds), and this Drop context never runs ON
-    // the draining thread (the drain parks references instead of
-    // dropping them, so it cannot reach a VMAR drop).
+    // Serialize against drains. RETIRE_PENDING makes new drains skip
+    // (#947 review: without it, continuous drain traffic — every
+    // range_change tops with a drain, and the executor hook drains
+    // every loop iteration on every CPU — keeps DRAINING hot enough
+    // that this wait starves; observed as a livelock under parallel
+    // test execution). The wait is therefore bounded by ONE in-flight
+    // drain. Unbounded beyond that single drain: proceeding without
+    // owning DRAINING, then clearing it at the end, would break the
+    // flag protocol — a later drain could observe a false-empty queue
+    // and release held frames under unapplied invalidations. A drain
+    // stuck long enough to matter is already a kernel bug, and
+    // hanging teardown VISIBLY on it is strictly better than
+    // corrupting memory. This Drop context never runs ON the draining
+    // thread (the drain parks references instead of dropping them, so
+    // it cannot reach a VMAR drop), so the wait cannot self-deadlock.
+    RETIRE_PENDING.store(true, core::sync::atomic::Ordering::SeqCst);
+    // Exception safety (the test hook can panic on its assertions):
+    // clear the flags on any exit path so shared state stays sane for
+    // whoever runs next.
+    struct ClearRetireFlagsOnDrop;
+    impl Drop for ClearRetireFlagsOnDrop {
+        fn drop(&mut self) {
+            RETIRE_PENDING.store(false, core::sync::atomic::Ordering::SeqCst);
+        }
+    }
+    let _pending_guard = ClearRetireFlagsOnDrop;
     let mut spins = 0u32;
     while DRAINING.swap(true, core::sync::atomic::Ordering::SeqCst) {
         spins += 1;
-        if spins >= RETIRE_DRAIN_WAIT_SPINS {
-            // Pathological: a drain is stuck (should be impossible —
-            // bounded work). Proceed rather than deadlock teardown;
-            // the error makes any consequence visible.
-            error!("[retire] drain did not quiesce — proceeding with teardown");
-            break;
+        if spins.is_multiple_of(RETIRE_DRAIN_WAIT_SPINS) {
+            error!(
+                "[retire] drain still in flight after {} spins — waiting",
+                spins
+            );
         }
         core::hint::spin_loop();
     }
+    struct ClearDrainingOnDrop;
+    impl Drop for ClearDrainingOnDrop {
+        fn drop(&mut self) {
+            DRAINING.store(false, core::sync::atomic::Ordering::SeqCst);
+        }
+    }
+    let _draining_guard = ClearDrainingOnDrop;
     loop {
         let pending = core::mem::take(&mut DEFERRED_INVALIDATIONS.lock().range_changes);
         let mut remaining = alloc::vec::Vec::new();
@@ -191,7 +217,7 @@ fn retire_root_mappings_with(
             // — losing invalidations over held frames (#941) and
             // potentially running the final mapping Drop under the
             // IRQ lock.
-            f();
+            f(false);
         }
         // APPEND (not assign): the queue may have gained entries
         // while it was taken — re-deferred ours (picked up by the
@@ -223,17 +249,19 @@ fn retire_root_mappings_with(
         }
     }
     if let Some(f) = mid_window {
-        f();
+        // Orphan-sweep window: the queue loop has exited, so the
+        // deferred queue's state is final for this retire.
+        f(true);
     }
     // APPEND (not assign): a concurrent producer may have parked a
     // reference while the list was taken.
     ORPHANED_MAPPINGS.lock().append(&mut kept);
-    DRAINING.store(false, core::sync::atomic::Ordering::SeqCst);
+    // Flags clear via the drop guards (including on panic paths).
 }
 
-/// Bounded wait for an in-flight drain to quiesce during root-VMAR
-/// teardown (see retire_root_mappings). Generous: drains are
-/// microsecond-scale; this only guards against a wedged drain.
+/// Log cadence for the (normally impossible) case of a drain staying
+/// in flight across a root-VMAR teardown's wait — see
+/// retire_root_mappings.
 const RETIRE_DRAIN_WAIT_SPINS: u32 = 10_000_000;
 
 impl VmAddressRegion {
@@ -3665,6 +3693,15 @@ static DEFERRED_INVALIDATIONS: lock::IrqLock<DeferredInvalidations> =
 /// be fooled by an in-flight drain's locally-held entries.
 static DRAINING: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
 
+/// Set while a root-VMAR teardown is waiting to retire. New drains
+/// skip themselves when set (their entries stay queued — the retire
+/// or a later drain applies them), so the retire's wait for DRAINING
+/// is bounded by ONE in-flight drain instead of starving behind
+/// continuous drain traffic (#947 review: observed as a livelock —
+/// parallel test threads draining via every range_change kept
+/// DRAINING hot enough that the retire's swap never won).
+static RETIRE_PENDING: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
+
 /// Applied deferred entries' strong mapping references, parked for
 /// release OUTSIDE the drain (#947 review, CodeRabbit major): dropping
 /// the last reference runs `VmMapping::Drop` → `unmap` +
@@ -3734,6 +3771,12 @@ pub fn drain_deferred_range_changes() {
     // empty shared queue must not hide another drain's locally-held
     // in-flight entries (CodeRabbit #924) — while DRAINING is set, no
     // other drain can be between taking entries and applying them.
+    if RETIRE_PENDING.load(core::sync::atomic::Ordering::SeqCst) {
+        // A root teardown is retiring: it applies our entries itself
+        // (or a later drain does once it clears). Skipping keeps its
+        // DRAINING wait bounded — see RETIRE_PENDING.
+        return;
+    }
     if DRAINING.swap(true, core::sync::atomic::Ordering::SeqCst) {
         return;
     }
@@ -3804,45 +3847,81 @@ mod retire_tests {
         let addr_b = root_b.map_at(0, vmo.clone(), 0, PAGE_SIZE, flags).unwrap();
         let mapping_a = root_a.find_mapping(addr_a).unwrap();
         let mapping_b = root_b.find_mapping(addr_b).unwrap();
+        let pt_a = mapping_a.page_table.clone();
         let pt_b = mapping_b.page_table.clone();
+
+        // Hold A's mapping inner lock so the retire's first apply
+        // CONTENDS and re-defers — exercising the retry loop. The
+        // mid-window hook releases it on its first firing.
+        let held_inner: core::cell::RefCell<Option<lock::mutex::KernelMutexGuard<VmMappingInner>>> =
+            core::cell::RefCell::new(Some(mapping_a.inner.lock()));
 
         // Pre-queue one entry per root (the in-module producer).
         defer_range_change(&mapping_a, 0, 1, RangeChangeOp::Unmap);
         defer_range_change(&mapping_b, 0, 1, RangeChangeOp::Unmap);
 
-        let produced = core::cell::Cell::new(0usize);
-        let produce_foreign = || {
-            // A concurrent producer: entries for the OTHER root
-            // enqueued inside the retire's take→append windows.
+        // All assertions run in the orphan-sweep firing of the hook:
+        // the retire holds DRAINING there and the queue loop has
+        // exited, so the deferred queue's state is final and
+        // deterministic — exactly the state the clobber race
+        // corrupted. (Earlier firings only inject producer traffic:
+        // mid-iteration the retire holds the taken entries locally,
+        // so the shared queue is not yet meaningful.)
+        let firings = core::cell::Cell::new(0usize);
+        let draining_seen = core::cell::Cell::new(true);
+        let produce_foreign = |in_sweep: bool| {
+            if !DRAINING.load(core::sync::atomic::Ordering::SeqCst) {
+                draining_seen.set(false);
+            }
+            let n = firings.get();
+            if in_sweep {
+                // Final state: every foreign entry — the pre-queued
+                // one AND every one injected in-window across all
+                // queue iterations — survived (the assignment version
+                // dropped the in-window ones); A's entry is fully
+                // applied.
+                let queued_b = DEFERRED_INVALIDATIONS
+                    .lock()
+                    .range_changes
+                    .iter()
+                    .filter(|e| Arc::ptr_eq(&e.mapping.page_table, &pt_b))
+                    .count();
+                let queued_a = DEFERRED_INVALIDATIONS
+                    .lock()
+                    .range_changes
+                    .iter()
+                    .filter(|e| Arc::ptr_eq(&e.mapping.page_table, &pt_a))
+                    .count();
+                assert!(
+                    queued_b >= 2,
+                    "in-window foreign entries were dropped: queued_b={} (pre-queued + at least one in-window expected)",
+                    queued_b
+                );
+                assert_eq!(
+                    queued_a, 0,
+                    "an entry for the retired root survived the retire"
+                );
+                assert!(n >= 2, "the retry loop never re-deferred");
+            }
+            // A concurrent producer: a foreign entry inside the
+            // take→append window, and a foreign reference parked into
+            // the orphan list inside the sweep window.
             defer_range_change(&mapping_b, 1, 1, RangeChangeOp::Unmap);
-            produced.set(produced.get() + 1);
+            ORPHANED_MAPPINGS.lock().push(mapping_b.clone());
+            // First firing: release A's inner so the re-deferred entry
+            // applies on the retry iteration.
+            let _ = held_inner.borrow_mut().take();
+            firings.set(n + 1);
         };
 
         retire_root_mappings_with(&mapping_a.page_table, Some(&produce_foreign));
 
-        // A's entry was applied by the retire (not left queued), and
-        // every foreign entry — the pre-queued one AND every one the
-        // hook produced in-window — survived.
-        let queued: Vec<Arc<VmMapping>> = DEFERRED_INVALIDATIONS
-            .lock()
-            .range_changes
-            .iter()
-            .map(|e| e.mapping.clone())
-            .collect();
         assert!(
-            queued.len() > produced.get(),
-            "entries enqueued during the retire window were dropped: queued={} produced={}",
-            queued.len(),
-            produced.get()
+            draining_seen.get(),
+            "retire did not hold DRAINING across its windows"
         );
-        for mapping in queued {
-            assert!(
-                Arc::ptr_eq(&mapping.page_table, &pt_b),
-                "an entry for the retired root survived the retire"
-            );
-        }
-        // Clean up: apply the remaining foreign entries so the shared
-        // statics are empty for other tests.
+        // Clean up: apply the remaining entries (ours and any other
+        // tests') so the shared statics are empty.
         drain_deferred_range_changes();
         release_orphaned_mappings();
     }

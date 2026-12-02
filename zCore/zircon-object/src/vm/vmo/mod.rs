@@ -2728,8 +2728,22 @@ impl VmObject {
     }
 
     /// Remove expired weak mapping references.
+    ///
+    /// #947 review: pure list hygiene — the expired weaks are already
+    /// unupgradeable and every consumer (invalidate/commit loops)
+    /// skips them via the failed upgrade; only `mapping_count`
+    /// bookkeeping and list length lag. Uses try_lock: a `VmMapping`
+    /// can be dropped WHILE its VMO's inner lock is held (a deferred
+    /// invalidation's strong reference releasing under an
+    /// invalidate/commit loop that upgraded it — the parked-orphan
+    /// races), and blocking here would self-deadlock on the
+    /// non-reentrant lock. On contention the cleanup is skipped
+    /// entirely — the stale weak is trimmed by the next drop that
+    /// finds the lock free.
     pub fn cleanup_stale_mappings(&self) {
-        let mut inner = self.inner.lock();
+        let Some(mut inner) = self.inner.try_lock() else {
+            return;
+        };
         let before = inner.mappings.len();
         inner.mappings.retain(|m| m.strong_count() > 0);
         let removed = before - inner.mappings.len();
