@@ -3723,18 +3723,38 @@ static ORPHANED_MAPPINGS: lock::IrqLock<alloc::vec::Vec<alloc::sync::Arc<VmMappi
 
 /// Release parked mapping references. MUST NOT be called while any
 /// VMO inner lock is held: the final reference's Drop takes its
-/// mapping's VMO lock (`cleanup_stale_mappings`). Gates on DRAINING so
-/// it cannot race a drain's parking or a teardown sweep's take (the
-/// loser would otherwise drop mappings the other still expects to
-/// own); the references it misses are released by a later call.
+/// mapping's VMO lock (`cleanup_stale_mappings`).
+///
+/// Gates on RETIRE_PENDING (a pending root teardown skips — its
+/// sweep handles everything) and holds DRAINING THROUGH the drops
+/// (#947 review): clearing before dropping let a concurrent teardown
+/// pass its own DRAINING wait, sweep a false-empty orphan list, and
+/// recycle the aspace ID while a taken-but-not-yet-dropped reference
+/// still held a mapping whose late `VmMapping::Drop` would unmap the
+/// ID's next owner. Holding the flag through the drops is safe — it
+/// is an atomic bool, not a lock, and the Drops only take VMO locks
+/// (free here) — and it makes "release completed" observably
+/// precede "teardown may proceed". A missed release runs on the
+/// hook's next iteration.
 pub fn release_orphaned_mappings() {
+    if RETIRE_PENDING.load(core::sync::atomic::Ordering::SeqCst) {
+        return;
+    }
     if DRAINING.swap(true, core::sync::atomic::Ordering::SeqCst) {
         return;
     }
+    struct ClearDrainingOnDrop;
+    impl Drop for ClearDrainingOnDrop {
+        fn drop(&mut self) {
+            DRAINING.store(false, core::sync::atomic::Ordering::SeqCst);
+        }
+    }
+    let _draining_guard = ClearDrainingOnDrop;
     let parked = core::mem::take(&mut *ORPHANED_MAPPINGS.lock());
-    DRAINING.store(false, core::sync::atomic::Ordering::SeqCst);
-    // Drop outside the DRAINING window and the IRQ lock: final
-    // references' Drops take VMO locks.
+    // DRAINING stays set through the drops (the guard clears it):
+    // the final references' Drops take VMO locks — free in this task
+    // context — and a concurrent root teardown must not observe the
+    // orphan list empty until they have finished.
     drop(parked);
 }
 
@@ -3780,6 +3800,16 @@ pub fn drain_deferred_range_changes() {
     if DRAINING.swap(true, core::sync::atomic::Ordering::SeqCst) {
         return;
     }
+    // Panic-path safety (#947 review): range_change below can panic
+    // (asserts) — the flag must clear on unwind too, or every later
+    // drain and teardown wedges on a stale DRAINING.
+    struct ClearDrainingOnDrop;
+    impl Drop for ClearDrainingOnDrop {
+        fn drop(&mut self) {
+            DRAINING.store(false, core::sync::atomic::Ordering::SeqCst);
+        }
+    }
+    let _draining_guard = ClearDrainingOnDrop;
     let pending: Vec<_> = core::mem::take(&mut DEFERRED_INVALIDATIONS.lock().range_changes);
 
     for entry in pending {
@@ -3814,8 +3844,9 @@ pub fn drain_deferred_range_changes() {
             alloc::vec::Vec::new()
         }
     };
-    DRAINING.store(false, core::sync::atomic::Ordering::SeqCst);
-    // Release held frames — every stale PTE over them is gone.
+    // DRAINING clears via the drop guard (panic-safe); the held
+    // frames release after it, which is fine — the queue-empty check
+    // above already decided this batch under the flag.
     drop(release);
 }
 
@@ -3922,6 +3953,84 @@ mod retire_tests {
         );
         // Clean up: apply the remaining entries (ours and any other
         // tests') so the shared statics are empty.
+        drain_deferred_range_changes();
+        release_orphaned_mappings();
+    }
+}
+
+#[cfg(test)]
+mod retire_release_tests {
+    use super::*;
+
+    /// Regression (#947 review, round 4): an in-flight
+    /// `release_orphaned_mappings` that has TAKEN the orphan batch but
+    /// not yet dropped it must block a concurrent root teardown — the
+    /// teardown's sweep would otherwise observe a false-empty orphan
+    /// list and recycle the aspace ID while the release's local
+    /// reference still holds a mapping whose late Drop unmaps the ID's
+    /// next owner. The fix holds DRAINING through the release's drops;
+    /// this test simulates exactly that in-flight state and verifies
+    /// the teardown cannot reach its sweep (the mid-window hook) until
+    /// the release's drops have completed and the flag cleared.
+    #[test]
+    fn retire_waits_for_in_flight_release() {
+        let root_a = VmAddressRegion::new_root();
+        let vmo = VmObject::new_paged(1);
+        let flags = MMUFlags::READ | MMUFlags::WRITE;
+        let addr_a = root_a.map_at(0, vmo, 0, PAGE_SIZE, flags).unwrap();
+        let mapping_a = root_a.find_mapping(addr_a).unwrap();
+        let pt_a = mapping_a.page_table.clone();
+
+        // Park A's mapping as an orphan (an applied deferred entry's
+        // parked reference — the state an in-flight release takes).
+        ORPHANED_MAPPINGS.lock().push(mapping_a.clone());
+
+        // Simulate the in-flight release: it owns DRAINING and has
+        // taken the batch, and is about to drop it. (Taken BEFORE the
+        // teardown starts — the interleaving the review described.)
+        assert!(!DRAINING.swap(true, core::sync::atomic::Ordering::SeqCst));
+        let batch = core::mem::take(&mut *ORPHANED_MAPPINGS.lock());
+        assert_eq!(batch.len(), 1);
+
+        let hook_reached = std::sync::Arc::new(core::sync::atomic::AtomicBool::new(false));
+        let flag = hook_reached.clone();
+        let handle = std::thread::spawn(move || {
+            retire_root_mappings_with(
+                &pt_a,
+                Some(&|_in_sweep| {
+                    flag.store(true, core::sync::atomic::Ordering::SeqCst);
+                }),
+            );
+        });
+
+        // Wait for the teardown to announce itself, then verify it is
+        // blocked: it set RETIRE_PENDING but cannot pass the DRAINING
+        // wait while the simulated release holds the flag, so its
+        // hook (past the queue loop) cannot have fired.
+        let mut spins = 0u32;
+        while !RETIRE_PENDING.load(core::sync::atomic::Ordering::SeqCst) {
+            spins += 1;
+            assert!(spins < 100_000_000, "teardown never started");
+            core::hint::spin_loop();
+        }
+        assert!(
+            !hook_reached.load(core::sync::atomic::Ordering::SeqCst),
+            "teardown passed its DRAINING wait while the release held the flag"
+        );
+
+        // Complete the in-flight release exactly as the fixed
+        // release_orphaned_mappings does: the drops (final
+        // VmMapping::Drop → unmap) happen WHILE the flag is still
+        // held, then the flag clears.
+        drop(batch);
+        DRAINING.store(false, core::sync::atomic::Ordering::SeqCst);
+
+        handle.join().unwrap();
+        assert!(
+            hook_reached.load(core::sync::atomic::Ordering::SeqCst),
+            "teardown did not complete after the release finished"
+        );
+        // Shared statics are clean for other tests.
         drain_deferred_range_changes();
         release_orphaned_mappings();
     }
