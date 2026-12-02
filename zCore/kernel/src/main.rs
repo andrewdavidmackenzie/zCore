@@ -59,6 +59,12 @@ pub extern "Rust" fn primary_core_init(config: hal_impl::KernelConfig) -> ! {
         // before task dispatch so userspace never observes stale
         // mappings after a truncate/resize.
         zircon_object::vm::drain_deferred_range_changes();
+        // Release the applied entries' parked mapping references
+        // (#947): their final Drop takes the mapping's VMO lock, which
+        // is free here (task context, before any task dispatch) — the
+        // drain itself may run under a caller's VMO lock and must not
+        // drop them inline.
+        zircon_object::vm::release_orphaned_mappings();
     });
 
     #[cfg(feature = "baremetal-test")]

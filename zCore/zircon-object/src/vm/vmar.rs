@@ -109,9 +109,94 @@ impl Drop for VmAddressRegion {
             // Recursively clean up children.
             inner.children.clear();
         }
+        // #947 review (CodeRabbit major): a pending deferred entry or
+        // a parked orphan can hold the last strong reference to one of
+        // this root's mappings, keeping its host mappings installed
+        // past the aspace-ID recycle below — the next root to reuse
+        // the ID would find its host mappings corrupted when that
+        // reference finally drops. Retire everything belonging to this
+        // root (apply its pending entries, release its orphans — both
+        // run VmMapping::Drop → host munmap, in this VMO-lock-free
+        // Drop context) BEFORE freeing the ID.
+        retire_root_mappings(&self.page_table);
         self.free_aspace_id();
     }
 }
+
+/// Apply and release every deferred entry and orphaned mapping
+/// belonging to `root_pt` (a root VMAR's page table; every mapping in
+/// its subtree holds a reference to the same object — sub-VMARs clone
+/// it at create_child), ahead of that root's aspace-ID recycle.
+///
+/// Deadlock-safety: runs from `VmAddressRegion::drop` (a VMO-lock-free
+/// context — mapping drops never run under their own VMO's lock, and
+/// the drain parks rather than drops references). Entries are taken
+/// under the queue lock with DRAINING held so the queue-empty
+/// frame-release rule cannot observe a false-empty window.
+fn retire_root_mappings(root_pt: &Arc<KernelMutex<dyn GenericPageTable>>) {
+    // Serialize against drains: if one is mid-flight it applies (and
+    // parks) every pending entry — including this root's — before
+    // returning, so waiting for it is bounded and correct. Bounded
+    // spin: drains are short (bounded per-entry spins; an empty queue
+    // drains in microseconds), and this Drop context never runs ON
+    // the draining thread (the drain parks references instead of
+    // dropping them, so it cannot reach a VMAR drop).
+    let mut spins = 0u32;
+    while DRAINING.swap(true, core::sync::atomic::Ordering::SeqCst) {
+        spins += 1;
+        if spins >= RETIRE_DRAIN_WAIT_SPINS {
+            // Pathological: a drain is stuck (should be impossible —
+            // bounded work). Proceed rather than deadlock teardown;
+            // the error makes any consequence visible.
+            error!("[retire] drain did not quiesce — proceeding with teardown");
+            break;
+        }
+        core::hint::spin_loop();
+    }
+    loop {
+        let pending = core::mem::take(&mut DEFERRED_INVALIDATIONS.lock().range_changes);
+        let mut remaining = alloc::vec::Vec::new();
+        let mut ours = 0usize;
+        for entry in pending {
+            if Arc::ptr_eq(&entry.mapping.page_table, root_pt) {
+                ours += 1;
+                // Apply (a still-contended entry re-defers into the
+                // queue and the loop below picks it up). The entry's
+                // reference then drops HERE — VMO-lock-free — running
+                // VmMapping::Drop → host munmap before the ID recycle.
+                entry
+                    .mapping
+                    .range_change(entry.offset, entry.len, entry.op);
+            } else {
+                remaining.push(entry);
+            }
+        }
+        DEFERRED_INVALIDATIONS.lock().range_changes = remaining;
+        if ours == 0 {
+            break;
+        }
+    }
+    DRAINING.store(false, core::sync::atomic::Ordering::SeqCst);
+    // Release this root's parked orphans: their final reference's Drop
+    // runs here (VMO-lock-free), removing the host mappings before
+    // the ID recycles. Other roots' orphans are kept for their own
+    // release points.
+    let parked = core::mem::take(&mut *ORPHANED_MAPPINGS.lock());
+    let mut kept = alloc::vec::Vec::new();
+    for mapping in parked {
+        if Arc::ptr_eq(&mapping.page_table, root_pt) {
+            drop(mapping);
+        } else {
+            kept.push(mapping);
+        }
+    }
+    *ORPHANED_MAPPINGS.lock() = kept;
+}
+
+/// Bounded wait for an in-flight drain to quiesce during root-VMAR
+/// teardown (see retire_root_mappings). Generous: drains are
+/// microsecond-scale; this only guards against a wedged drain.
+const RETIRE_DRAIN_WAIT_SPINS: u32 = 10_000_000;
 
 impl VmAddressRegion {
     /// Free the address space ID if this is a root VMAR created by
@@ -1936,7 +2021,6 @@ pub struct VmMapping {
     pub vmo: Arc<VmObject>,
     pub(super) page_table: Arc<KernelMutex<dyn GenericPageTable>>,
     pub(super) inner: KernelMutex<VmMappingInner>,
-    /// True while THIS mapping's eager-map commit callback is running
     /// True while THIS mapping's eager-map commit callback (see `map`)
     /// holds `inner` up-stack. Set BEFORE the callback acquires `inner`
     /// and cleared (by a drop guard) AFTER it releases it, so the
@@ -3537,6 +3621,39 @@ static DEFERRED_INVALIDATIONS: lock::IrqLock<DeferredInvalidations> =
         held_frames: alloc::vec::Vec::new(),
     });
 
+/// Re-entrancy/liveness flag for the deferred-invalidation drain and
+/// the root-teardown retire (see both). While set, no other drain
+/// takes entries, and the release-batch emptiness check below cannot
+/// be fooled by an in-flight drain's locally-held entries.
+static DRAINING: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
+
+/// Applied deferred entries' strong mapping references, parked for
+/// release OUTSIDE the drain (#947 review, CodeRabbit major): dropping
+/// the last reference runs `VmMapping::Drop` → `unmap` +
+/// `cleanup_stale_mappings`, which takes the mapping's VMO inner lock
+/// — a lock the drain's caller (`range_change` from the unmap/decommit
+/// paths) may already hold. The kernel's VMO lock is non-reentrant:
+/// dropping the reference inline self-deadlocks and leaves DRAINING
+/// set forever, wedging every later drain and the held-frame release.
+///
+/// The parked entries' invalidations have already applied, so a parked
+/// mapping holds no PTEs over held frames — releasing it only runs
+/// its Drop. Releases happen from two VMO-lock-free contexts: the
+/// executor drain hook (every loop iteration, no VM locks held) and
+/// root-VMAR teardown (before the aspace ID is recycled — a parked
+/// orphan keeping a mapping alive past that recycle would leave its
+/// host mappings installed for the ID's next owner, #947 review).
+static ORPHANED_MAPPINGS: lock::IrqLock<alloc::vec::Vec<alloc::sync::Arc<VmMapping>>> =
+    lock::IrqLock::new(alloc::vec::Vec::new());
+
+/// Release parked mapping references. MUST NOT be called while any
+/// VMO inner lock is held: the final reference's Drop takes its
+/// mapping's VMO lock (`cleanup_stale_mappings`).
+pub fn release_orphaned_mappings() {
+    let parked = core::mem::take(&mut *ORPHANED_MAPPINGS.lock());
+    drop(parked);
+}
+
 fn defer_range_change(mapping: &Arc<VmMapping>, offset: usize, len: usize, op: RangeChangeOp) {
     DEFERRED_INVALIDATIONS
         .lock()
@@ -3570,7 +3687,6 @@ pub fn drain_deferred_range_changes() {
     // empty shared queue must not hide another drain's locally-held
     // in-flight entries (CodeRabbit #924) — while DRAINING is set, no
     // other drain can be between taking entries and applying them.
-    static DRAINING: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
     if DRAINING.swap(true, core::sync::atomic::Ordering::SeqCst) {
         return;
     }
@@ -3582,14 +3698,17 @@ pub fn drain_deferred_range_changes() {
         // reference means the mapping — and the page table this
         // invalidation must edit — cannot be destroyed while the entry
         // is pending, so the old failed-upgrade discard path is gone:
-        // the invalidation always eventually applies, and only then
-        // does the entry release the mapping (its Drop, if this was
-        // the last reference, runs here — one drain cycle later than
-        // the last user's drop; bounded, so the PMM cannot starve the
-        // way the reverted #924 global-release deferral did).
+        // the invalidation always eventually applies.
         entry
             .mapping
             .range_change(entry.offset, entry.len, entry.op);
+        // Park the reference instead of dropping it here (#947
+        // review): this drain may run under the caller's VMO inner
+        // lock, and the final reference's Drop takes that same lock
+        // (cleanup_stale_mappings) — non-reentrant, self-deadlock.
+        // release_orphaned_mappings (executor drain hook / root
+        // teardown) drops it in a VMO-lock-free context.
+        ORPHANED_MAPPINGS.lock().push(entry.mapping);
     }
     // Atomically decide and capture the release batch (single lock
     // acquisition — the emptiness check and the frame take cannot be
