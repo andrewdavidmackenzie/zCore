@@ -67,6 +67,13 @@ pub(crate) struct QemuArgs {
     /// image -- it just mounts it and runs ROOTPROC.
     #[clap(long)]
     rootfs_image: Option<PathBuf>,
+    /// QEMU display backend (e.g. "cocoa", "sdl", "gtk"). Default:
+    /// none — headless with serial on stdio. When set, the QEMU
+    /// display window opens (the board's framebuffer renders there
+    /// once the graphics driver binds) and serial is redirected to a
+    /// file so the terminal is not consumed.
+    #[clap(long)]
+    display: Option<String>,
 }
 
 #[derive(Args)]
@@ -433,12 +440,33 @@ impl QemuArgs {
                 )
             });
         qemu.args(["-m", &qemu_cfg.memory])
-            .args(["-display", "none"])
             .arg("-no-reboot")
-            .arg("-nographic")
             .optional(&self.smp, |qemu, smp| {
                 qemu.args(["-smp", &smp.to_string()]);
             });
+        // Display: headless by default (serial on stdio via
+        // -nographic). With --display <backend>, open the QEMU window
+        // and redirect serial to a log file so the terminal stays
+        // usable — the board's framebuffer renders in the window once
+        // the graphics driver binds (Linux CI machines have no
+        // display backends, so headless stays the default).
+        let serial_log = PathBuf::from("qemu-serial.log");
+        let serial_spec = match &self.display {
+            Some(backend) => {
+                qemu.args(["-display", backend]);
+                println!(
+                    "QEMU display: {} (serial -> {})",
+                    backend,
+                    serial_log.display()
+                );
+                format!("file:{}", serial_log.display())
+            }
+            None => {
+                qemu.args(["-display", "none"]);
+                qemu.arg("-nographic");
+                "mon:stdio".to_string()
+            }
+        };
         // Use target core count if no CLI override
         if self.smp.is_none() && build_config.cores > 1 {
             qemu.args(["-smp", &build_config.cores.to_string()]);
@@ -449,7 +477,8 @@ impl QemuArgs {
                     .arg("-kernel")
                     .arg(&bin)
                     .args(["-bios", "default"])
-                    .args(["-serial", "mon:stdio"]);
+                    .arg("-serial")
+                    .arg(&serial_spec);
                 if needs_rootfs || self.rootfs_image.is_some() {
                     // Pass rootfs image as initrd
                     qemu.arg("-initrd").arg(&rootfs_img);
@@ -520,7 +549,8 @@ impl QemuArgs {
                 let cpu = qemu_cfg.cpu.clone().unwrap_or_else(|| "qemu64".to_string());
                 qemu.args(["-machine", &qemu_cfg.machine])
                     .args(["-cpu", &cpu])
-                    .args(["-serial", "mon:stdio"])
+                    .arg("-serial")
+                    .arg(&serial_spec)
                     .args([
                         "-drive",
                         &format!("if=pflash,format=raw,readonly=on,file={}", edk2),
@@ -702,7 +732,8 @@ impl QemuArgs {
                     .args(["-cpu", &cpu])
                     .arg("-kernel")
                     .arg(&bin)
-                    .args(["-serial", "mon:stdio"]);
+                    .arg("-serial")
+                    .arg(&serial_spec);
                 if needs_rootfs || self.rootfs_image.is_some() {
                     // Pass rootfs image via initrd. QEMU sets
                     // linux,initrd-start/end in the DTB, which the
