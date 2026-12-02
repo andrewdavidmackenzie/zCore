@@ -3477,7 +3477,31 @@ const DEFERRED_RANGE_CHANGE_SPINS: u32 = 10_000;
 /// dropped mapping does not keep the queue alive), the byte range,
 /// and the operation to apply. (Held inside
 /// `DeferredInvalidations::range_changes`.)
-type DeferredRangeChange = (alloc::sync::Weak<VmMapping>, usize, usize, RangeChangeOp);
+/// One deferred invalidation.
+///
+/// #941: the entry holds a STRONG `Arc<VmMapping>`, not a `Weak`. A
+/// failed upgrade used to discard the entry and let the drain release
+/// the held frames — while the mapping's `Drop` body had not yet
+/// cleared its PTEs (last `Arc` gone ≠ `Drop` finished), so a
+/// reallocated (zeroed) frame could still be read through the stale
+/// PTE: the #523/#943 mode-C component_manager FatalPageFault. With a
+/// strong reference the mapping — and with it the page table the
+/// invalidation must edit — cannot die while the entry is pending:
+/// the upgrade cannot fail, the invalidation always applies, and the
+/// queue-empty release rule ("every stale PTE over the held frames is
+/// gone") holds by construction. The mapping's `Drop` merely runs one
+/// drain cycle later, when the applied entry releases it — bounded,
+/// so no PMM starvation (the reverted #924 attempt gated the GLOBAL
+/// release on any dying mapping and starved; this changes neither the
+/// release rule nor adds parking).
+struct DeferredRangeChangeEntry {
+    mapping: alloc::sync::Arc<VmMapping>,
+    offset: usize,
+    len: usize,
+    op: RangeChangeOp,
+}
+
+type DeferredRangeChange = DeferredRangeChangeEntry;
 
 /// Deferred range-change invalidations plus the physical frames held
 /// until they apply — one structure under one lock so the drain's
@@ -3485,8 +3509,10 @@ type DeferredRangeChange = (alloc::sync::Weak<VmMapping>, usize, usize, RangeCha
 /// separate queues let a frame be released while its unmap was still
 /// queued or in flight in another drain's local buffer).
 struct DeferredInvalidations {
-    /// The invalidations: mapping (weak, so a dropped mapping does
-    /// not keep the queue alive), the byte range, and the operation.
+    /// The invalidations: the mapping (a STRONG reference, #941 — a
+    /// pending entry keeps the mapping and its page table alive until
+    /// the invalidation applies; see `DeferredRangeChange`), the byte
+    /// range, and the operation.
     range_changes: alloc::vec::Vec<DeferredRangeChange>,
     /// Physical frames whose release is held until every deferred
     /// unmap has applied (#523 sandbox-race fix): a frame removed by
@@ -3515,7 +3541,12 @@ fn defer_range_change(mapping: &Arc<VmMapping>, offset: usize, len: usize, op: R
     DEFERRED_INVALIDATIONS
         .lock()
         .range_changes
-        .push((Arc::downgrade(mapping), offset, len, op));
+        .push(DeferredRangeChange {
+            mapping: Arc::clone(mapping),
+            offset,
+            len,
+            op,
+        });
 }
 
 /// Hold a frame until all deferred range-change invalidations have
@@ -3545,24 +3576,18 @@ pub fn drain_deferred_range_changes() {
     }
     let pending: Vec<_> = core::mem::take(&mut DEFERRED_INVALIDATIONS.lock().range_changes);
 
-    for (weak, offset, len, op) in pending {
-        if let Some(mapping) = weak.upgrade() {
-            // Retry with a fresh bounded spin; a still-contended entry
-            // re-defers (a later drain picks it up).
-            mapping.range_change(offset, len, op);
-        }
-        // A dropped mapping: its page table died with it. Note
-        // (CodeRabbit #924, minor): there is a Drop-body-sized window
-        // where the last Arc has gone but Drop has not yet cleared
-        // the PTEs — releasing held frames here could race it.
-        // Deferring the release on a dying mapping was tried and
-        // REVERTED: under mapping churn a dying mapping appears on
-        // nearly every drain, the deferral becomes perpetual, held
-        // frames accumulate unboundedly and the PMM starves
-        // (core-tests hang at Threads.ReadingGeneralRegisterState,
-        // verified). Residual risk documented; the sound fix needs
-        // per-entry frame attribution so only the dying mapping's
-        // frames wait for its Drop.
+    for entry in pending {
+        // Retry with a fresh bounded spin; a still-contended entry
+        // re-defers (a later drain picks it up). #941: the strong
+        // reference means the mapping — and the page table this
+        // invalidation must edit — cannot be destroyed while the entry
+        // is pending, so the old failed-upgrade discard path is gone:
+        // the invalidation always eventually applies, and only then
+        // does the entry release the mapping (its Drop, if this was
+        // the last reference, runs here — one drain cycle later than
+        // the last user's drop; bounded, so the PMM cannot starve the
+        // way the reverted #924 global-release deferral did).
+        entry.mapping.range_change(entry.offset, entry.len, entry.op);
     }
     // Atomically decide and capture the release batch (single lock
     // acquisition — the emptiness check and the frame take cannot be
