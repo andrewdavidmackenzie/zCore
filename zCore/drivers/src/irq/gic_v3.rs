@@ -343,18 +343,14 @@ impl IrqScheme for IntController {
         if irq_num < 32 {
             return Ok(());
         }
-        // SAFETY: register access on the initialized GICD (probed at
-        // boot; irq_num comes from the platform's interrupt map).
-        unsafe {
-            let reg = GICD_ICFGR + (irq_num / 16) * 4;
-            let shift = (irq_num % 16) * 2 + 1;
-            let mut val = self.gicd.read32(reg);
-            val &= !(1 << shift);
-            if matches!(tm, IrqTriggerMode::Edge) {
-                val |= 1 << shift;
-            }
-            self.gicd.write32(reg, val);
+        let reg = GICD_ICFGR + (irq_num / 16) * 4;
+        let shift = (irq_num % 16) * 2 + 1;
+        let mut val = self.gicd.read32(reg);
+        val &= !(1 << shift);
+        if matches!(tm, IrqTriggerMode::Edge) {
+            val |= 1 << shift;
         }
+        self.gicd.write32(reg, val);
         Ok(())
     }
 }

@@ -210,19 +210,14 @@ impl IrqScheme for IntController {
         if irq_num < 32 {
             return Ok(());
         }
-        // SAFETY: register access on the initialized GICD — the
-        // controller was probed at boot; irq_num < nirqs is enforced
-        // by the caller (interrupt vectors come from the DTB/ACPI).
-        unsafe {
-            let reg = GICD_ICFGR + (irq_num / 16) * 4;
-            let shift = (irq_num % 16) * 2 + 1;
-            let mut val = self.gicd.regs.read32(reg);
-            val &= !(1 << shift);
-            if matches!(tm, IrqTriggerMode::Edge) {
-                val |= 1 << shift;
-            }
-            self.gicd.regs.write32(reg, val);
+        let reg = GICD_ICFGR + (irq_num / 16) * 4;
+        let shift = (irq_num % 16) * 2 + 1;
+        let mut val = self.gicd.regs.read32(reg);
+        val &= !(1 << shift);
+        if matches!(tm, IrqTriggerMode::Edge) {
+            val |= 1 << shift;
         }
+        self.gicd.regs.write32(reg, val);
         Ok(())
     }
 }
