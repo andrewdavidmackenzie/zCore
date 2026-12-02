@@ -134,6 +134,17 @@ impl Drop for VmAddressRegion {
 /// under the queue lock with DRAINING held so the queue-empty
 /// frame-release rule cannot observe a false-empty window.
 fn retire_root_mappings(root_pt: &Arc<KernelMutex<dyn GenericPageTable>>) {
+    retire_root_mappings_with(root_pt, None)
+}
+
+/// `retire_root_mappings` with a test hook invoked inside the
+/// take→append windows where a concurrent producer (defer_range_change
+/// / drain park) can enqueue — see the regression test for the
+/// clobber race this function must not have (#947 review).
+fn retire_root_mappings_with(
+    root_pt: &Arc<KernelMutex<dyn GenericPageTable>>,
+    mid_window: Option<&dyn Fn()>,
+) {
     // Serialize against drains: if one is mid-flight it applies (and
     // parks) every pending entry — including this root's — before
     // returning, so waiting for it is bounded and correct. Bounded
@@ -171,12 +182,33 @@ fn retire_root_mappings(root_pt: &Arc<KernelMutex<dyn GenericPageTable>>) {
                 remaining.push(entry);
             }
         }
-        DEFERRED_INVALIDATIONS.lock().range_changes = remaining;
+        if let Some(f) = mid_window {
+            // Test hook: a concurrent producer may enqueue in this
+            // exact window (a re-defer from the applies above, or a
+            // foreign defer_range_change — producers do not take
+            // DRAINING). The survivors must be APPENDED back, never
+            // assigned over the queue, or those entries are dropped
+            // — losing invalidations over held frames (#941) and
+            // potentially running the final mapping Drop under the
+            // IRQ lock.
+            f();
+        }
+        // APPEND (not assign): the queue may have gained entries
+        // while it was taken — re-deferred ours (picked up by the
+        // next loop iteration) and concurrently-enqueued foreign
+        // ones. Assigning would drop them under the lock.
+        DEFERRED_INVALIDATIONS
+            .lock()
+            .range_changes
+            .append(&mut remaining);
         if ours == 0 {
             break;
         }
     }
-    DRAINING.store(false, core::sync::atomic::Ordering::SeqCst);
+    // DRAINING stays held through the orphan sweep below: it makes
+    // the take exclusive against release_orphaned_mappings (which
+    // gates on the same flag), so this root's orphans cannot be
+    // taken-and-dropped asynchronously past the ID recycle.
     // Release this root's parked orphans: their final reference's Drop
     // runs here (VMO-lock-free), removing the host mappings before
     // the ID recycles. Other roots' orphans are kept for their own
@@ -190,7 +222,13 @@ fn retire_root_mappings(root_pt: &Arc<KernelMutex<dyn GenericPageTable>>) {
             kept.push(mapping);
         }
     }
-    *ORPHANED_MAPPINGS.lock() = kept;
+    if let Some(f) = mid_window {
+        f();
+    }
+    // APPEND (not assign): a concurrent producer may have parked a
+    // reference while the list was taken.
+    ORPHANED_MAPPINGS.lock().append(&mut kept);
+    DRAINING.store(false, core::sync::atomic::Ordering::SeqCst);
 }
 
 /// Bounded wait for an in-flight drain to quiesce during root-VMAR
@@ -3648,9 +3686,18 @@ static ORPHANED_MAPPINGS: lock::IrqLock<alloc::vec::Vec<alloc::sync::Arc<VmMappi
 
 /// Release parked mapping references. MUST NOT be called while any
 /// VMO inner lock is held: the final reference's Drop takes its
-/// mapping's VMO lock (`cleanup_stale_mappings`).
+/// mapping's VMO lock (`cleanup_stale_mappings`). Gates on DRAINING so
+/// it cannot race a drain's parking or a teardown sweep's take (the
+/// loser would otherwise drop mappings the other still expects to
+/// own); the references it misses are released by a later call.
 pub fn release_orphaned_mappings() {
+    if DRAINING.swap(true, core::sync::atomic::Ordering::SeqCst) {
+        return;
+    }
     let parked = core::mem::take(&mut *ORPHANED_MAPPINGS.lock());
+    DRAINING.store(false, core::sync::atomic::Ordering::SeqCst);
+    // Drop outside the DRAINING window and the IRQ lock: final
+    // references' Drops take VMO locks.
     drop(parked);
 }
 
@@ -3727,4 +3774,76 @@ pub fn drain_deferred_range_changes() {
     DRAINING.store(false, core::sync::atomic::Ordering::SeqCst);
     // Release held frames — every stale PTE over them is gone.
     drop(release);
+}
+
+#[cfg(test)]
+mod retire_tests {
+    use super::*;
+
+    /// Regression (#947 review): entries enqueued while
+    /// `retire_root_mappings` holds the taken queue — a re-deferred
+    /// entry from its own applies, or a concurrent producer, since
+    /// `defer_range_change` does not take DRAINING — must survive the
+    /// retire. The old implementation ASSIGNED the survivors back
+    /// over the queue, dropping everything enqueued in the window
+    /// (lost invalidations over held frames, and final mapping
+    /// references dropped under the IRQ lock). The same property
+    /// holds for references parked into ORPHANED_MAPPINGS during the
+    /// orphan sweep window.
+    ///
+    /// Deterministic via `retire_root_mappings_with`'s mid-window
+    /// hook: a producer enqueueing a foreign entry exactly inside
+    /// both windows.
+    #[test]
+    fn retire_preserves_concurrent_enqueues() {
+        let root_a = VmAddressRegion::new_root();
+        let root_b = VmAddressRegion::new_root();
+        let vmo = VmObject::new_paged(2);
+        let flags = MMUFlags::READ | MMUFlags::WRITE;
+        let addr_a = root_a.map_at(0, vmo.clone(), 0, PAGE_SIZE, flags).unwrap();
+        let addr_b = root_b.map_at(0, vmo.clone(), 0, PAGE_SIZE, flags).unwrap();
+        let mapping_a = root_a.find_mapping(addr_a).unwrap();
+        let mapping_b = root_b.find_mapping(addr_b).unwrap();
+        let pt_b = mapping_b.page_table.clone();
+
+        // Pre-queue one entry per root (the in-module producer).
+        defer_range_change(&mapping_a, 0, 1, RangeChangeOp::Unmap);
+        defer_range_change(&mapping_b, 0, 1, RangeChangeOp::Unmap);
+
+        let produced = core::cell::Cell::new(0usize);
+        let produce_foreign = || {
+            // A concurrent producer: entries for the OTHER root
+            // enqueued inside the retire's take→append windows.
+            defer_range_change(&mapping_b, 1, 1, RangeChangeOp::Unmap);
+            produced.set(produced.get() + 1);
+        };
+
+        retire_root_mappings_with(&mapping_a.page_table, Some(&produce_foreign));
+
+        // A's entry was applied by the retire (not left queued), and
+        // every foreign entry — the pre-queued one AND every one the
+        // hook produced in-window — survived.
+        let queued: Vec<Arc<VmMapping>> = DEFERRED_INVALIDATIONS
+            .lock()
+            .range_changes
+            .iter()
+            .map(|e| e.mapping.clone())
+            .collect();
+        assert!(
+            queued.len() > produced.get(),
+            "entries enqueued during the retire window were dropped: queued={} produced={}",
+            queued.len(),
+            produced.get()
+        );
+        for mapping in queued {
+            assert!(
+                Arc::ptr_eq(&mapping.page_table, &pt_b),
+                "an entry for the retired root survived the retire"
+            );
+        }
+        // Clean up: apply the remaining foreign entries so the shared
+        // statics are empty for other tests.
+        drain_deferred_range_changes();
+        release_orphaned_mappings();
+    }
 }
