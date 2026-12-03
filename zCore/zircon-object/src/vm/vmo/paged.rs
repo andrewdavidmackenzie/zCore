@@ -1769,6 +1769,15 @@ impl VMObjectPagedInner {
         let surviving_offset = surviving.parent_offset;
         let surviving_limit = surviving.parent_limit;
 
+        // #943: upgraded child Arcs must NOT drop inside the locked
+        // region. A concurrent teardown on another CPU can make an
+        // upgrade the child's last reference — dropping it here would
+        // run the child's VMObjectPaged::drop → get_inner_mut on the
+        // tree lock this call chain already holds: a re-entrant
+        // deadlock (observed as [mutex-stuck] held-by-own-cpu with
+        // the executor frozen mid-poll, ~7/8 fuchsia-bringup boots).
+        // Collect every upgrade for deferred drop after unlock.
+        let mut deferred_upgrades: DeferredDrops = Vec::new();
         if let Some(parent) = &self.parent {
             let parent_inner = parent.borrow_inner_mut();
             // Only call replace_child on hidden parents — non-hidden
@@ -1780,12 +1789,13 @@ impl VMObjectPagedInner {
                     self.owner,
                     other_child,
                     Some((surviving_offset, surviving_limit)),
+                    &mut deferred_upgrades,
                 );
             }
             // After replacing the child, clean up stale intermediate COW
             // copies in the parent (grandparent of the dying child).
             if parent_inner.type_.is_hidden() {
-                Self::cleanup_stale_cow_copies(parent_inner);
+                Self::cleanup_stale_cow_copies(parent_inner, &mut deferred_upgrades);
             }
         }
         // Re-borrow to set parent.
@@ -1811,6 +1821,7 @@ impl VMObjectPagedInner {
         if let Some(p) = old_parent {
             deferred.push(p);
         }
+        deferred.extend(deferred_upgrades);
         deferred
     }
 
@@ -1818,7 +1829,11 @@ impl VMObjectPagedInner {
     /// that can no longer see them (out of range). For each such frame,
     /// remove it from this node and reset the parent's corresponding
     /// frame tag to Owned (if the parent has one with the opposite tag).
-    fn cleanup_stale_cow_copies(inner: &mut VMObjectPagedInner) {
+    ///
+    /// #943: `deferred` collects the upgraded child Arcs so they drop
+    /// after the tree lock is released — dropping an upgrade inline can
+    /// run the child's Drop on this call chain and re-enter the lock.
+    fn cleanup_stale_cow_copies(inner: &mut VMObjectPagedInner, deferred: &mut DeferredDrops) {
         if !inner.type_.is_hidden() {
             return;
         }
@@ -1828,14 +1843,18 @@ impl VMObjectPagedInner {
                     .upgrade()
                     .map(|a| {
                         let c = a.borrow_inner();
-                        (c.parent_offset / PAGE_SIZE, c.parent_limit / PAGE_SIZE)
+                        let r = (c.parent_offset / PAGE_SIZE, c.parent_limit / PAGE_SIZE);
+                        deferred.push(a);
+                        r
                     })
                     .unwrap_or((0, 0));
                 let rs = right
                     .upgrade()
                     .map(|a| {
                         let c = a.borrow_inner();
-                        (c.parent_offset / PAGE_SIZE, c.parent_limit / PAGE_SIZE)
+                        let r = (c.parent_offset / PAGE_SIZE, c.parent_limit / PAGE_SIZE);
+                        deferred.push(a);
+                        r
                     })
                     .unwrap_or((0, 0));
                 (ls.0, ls.1, rs.0, rs.1)
@@ -2197,6 +2216,11 @@ impl VMObjectPagedInner {
         old_id: KoID,
         new: WeakRef,
         new_range: Option<(usize, usize)>,
+        // #943: upgraded child Arcs are collected here instead of
+        // dropping inline — see remove_child. Dropping an upgrade
+        // inside the locked region can run the child's Drop on this
+        // call chain and re-enter the tree lock (deadlock).
+        deferred: &mut DeferredDrops,
     ) {
         let (tag, other) = self.type_.get_tag_and_other(old);
         let Some(arc_other_child) = other.upgrade() else {
@@ -2312,6 +2336,8 @@ impl VMObjectPagedInner {
                     parent_inner.owner = new_owner;
                     skip_owner = new_owner;
                     option_parent = parent_inner.parent.clone();
+                    // #943: defer the upgrade — see remove_child.
+                    deferred.push(arc_other);
                 } else {
                     break;
                 }
@@ -2334,6 +2360,9 @@ impl VMObjectPagedInner {
                 error!("[vmo] replace_child: parent does not list the dying child");
             }
         }
+        // #943: the upgraded sibling drops after the tree lock is
+        // released (the caller extends its DeferredDrops with it).
+        deferred.push(arc_other_child);
     }
 
     fn complete_info(&self, info: &mut VmoInfo) {
