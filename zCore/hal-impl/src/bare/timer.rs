@@ -204,6 +204,15 @@ hal_fn_impl! {
             // gap between now and the deadline actually armed.
             use core::sync::atomic::Ordering;
             let n = TICK_COUNT.fetch_add(1, Ordering::Relaxed);
+            // #943: executor-liveness watchdog, every 1000 ticks
+            // (10s at 100Hz). Lock-free (IRQ context); reports CPUs
+            // whose executor scan is frozen while tasks or weak
+            // executors remain — the silent wedge's only surviving
+            // diagnostic, since every scan-path diagnostic freezes
+            // with the executor it instruments.
+            if n > 0 && n.is_multiple_of(1_000) {
+                executor::watchdog_tick();
+            }
             if n > 0 && n.is_multiple_of(10_000) {
                 let expired = EXPIRE_COUNT.load(Ordering::Relaxed);
                 let armed = LAST_ARMED_NANOS.load(Ordering::Relaxed);
