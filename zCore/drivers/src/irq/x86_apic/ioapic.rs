@@ -151,7 +151,9 @@ impl IoApic {
         entry.set_dest(dest);
 
         let mut flags = IrqFlags::MASKED; // destination mode: physical
-        if matches!(tm, IrqTriggerMode::Edge) {
+                                          // IOAPIC redirection entry bit 15: 1 = level-triggered,
+                                          // 0 = edge-triggered (x2apic crate: LEVEL_TRIGGERED).
+        if matches!(tm, IrqTriggerMode::Level) {
             flags |= IrqFlags::LEVEL_TRIGGERED;
         }
         if matches!(pol, IrqPolarity::ActiveLow) {

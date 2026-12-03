@@ -148,7 +148,12 @@ impl IrqScheme for Apic {
     fn configure(&self, gsi: usize, tm: IrqTriggerMode, pol: IrqPolarity) -> DeviceResult {
         let gsi = gsi as u32;
         self.with_ioapic(gsi, |apic| {
-            apic.configure(gsi, tm, pol, LocalApic::bsp_id(), 0);
+            // Preserve the vector the registration path mapped (an
+            // explicit configure must not zero it — zx_interrupt_create
+            // configures AFTER registering its handler). Vector 0 only
+            // for a GSI with no mapped handler yet.
+            let vector = apic.get_vector(gsi);
+            apic.configure(gsi, tm, pol, LocalApic::bsp_id(), vector);
             Ok(())
         })
     }

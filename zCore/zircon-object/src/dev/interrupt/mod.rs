@@ -283,6 +283,18 @@ trait InterruptTrait: Sync + Send {
     fn register_handler(&self, handler: Box<dyn Fn() + Send + Sync>) -> ZxResult;
     /// Unregister the interrupt to the given handler.
     fn unregister_handler(&self) -> ZxResult;
+    /// Configure the trigger mode and polarity of the underlying line
+    /// after registration. Physical interrupts program the controller
+    /// (IOAPIC redirection entry / GIC config); virtual ones no-op.
+    /// Called between `register_handler` and `unmask` so the line is
+    /// never unmasked in the wrong mode.
+    fn configure(
+        &self,
+        _tm: hal::scheme::irq::IrqTriggerMode,
+        _pol: hal::scheme::irq::IrqPolarity,
+    ) -> ZxResult {
+        Ok(())
+    }
 }
 
 impl_kobject!(Interrupt
@@ -385,15 +397,38 @@ impl Interrupt {
     /// Create a new physical interrupt.
     pub fn new_physical(vector: usize, options: InterruptOptions) -> ZxResult<Arc<Self>> {
         let mode = options.to_mode();
-        if mode != InterruptOptions::MODE_DEFAULT && mode != InterruptOptions::MODE_EDGE_HIGH {
-            // TODO: support MODE_EDGE_LOW, MODE_LEVEL_LOW, MODE_LEVEL_HIGH interrupt modes
-            // #538: an unsupported interrupt mode is NOT_SUPPORTED
-            // (user-reachable via zx_interrupt_create), not a crash.
+        // ZX_INTERRUPT_MODE_EDGE_BOTH is GPIO-only (Zircon rejects it
+        // here too); the other four hardware modes are supported and
+        // programmed into the controller below. MODE_DEFAULT keeps
+        // the line's boot/firmware configuration (no configure call).
+        if mode == InterruptOptions::MODE_EDGE_BOTH {
             return Err(ZxError::NOT_SUPPORTED);
         }
         if options.contains(InterruptOptions::REMAP_IRQ) {
             warn!("Skip Interrupt.Remap");
         }
+        // The (trigger, polarity) pair the controller gets programmed
+        // with; DEFAULT defers to the existing configuration.
+        let hw_mode = match mode {
+            InterruptOptions::MODE_DEFAULT => None,
+            InterruptOptions::MODE_EDGE_LOW => Some((
+                hal::scheme::irq::IrqTriggerMode::Edge,
+                hal::scheme::irq::IrqPolarity::ActiveLow,
+            )),
+            InterruptOptions::MODE_EDGE_HIGH => Some((
+                hal::scheme::irq::IrqTriggerMode::Edge,
+                hal::scheme::irq::IrqPolarity::ActiveHigh,
+            )),
+            InterruptOptions::MODE_LEVEL_LOW => Some((
+                hal::scheme::irq::IrqTriggerMode::Level,
+                hal::scheme::irq::IrqPolarity::ActiveLow,
+            )),
+            InterruptOptions::MODE_LEVEL_HIGH => Some((
+                hal::scheme::irq::IrqTriggerMode::Level,
+                hal::scheme::irq::IrqPolarity::ActiveHigh,
+            )),
+            _ => return Err(ZxError::NOT_SUPPORTED),
+        };
         let interrupt = Arc::new(Interrupt {
             base: KObjectBase::new(),
             has_vcpu: false,
@@ -404,6 +439,20 @@ impl Interrupt {
             on_close: IrqLock::new(None),
         });
         let interrupt_clone = interrupt.clone();
+        // Program the trigger mode/polarity BEFORE registering and
+        // unmasking: the line must never fire in the wrong mode (e.g.
+        // a level-low PCI GSI treated as edge-high latches the IOAPIC
+        // input — the acpi_bus "Couldn't create irq for legacy
+        // vector" NOT_SUPPORTED errors for vectors 0x10-0x17, which
+        // are all level-low PCI interrupts). Configuring first also
+        // means a configure failure leaves NOTHING registered to
+        // unwind (#949 review): the old register-then-unregister
+        // unwind could, for a vector-0 allocation request
+        // (IrqManager::register_handler treats 0 as "allocate a
+        // slot"), unregister the unrelated handler occupying slot 0.
+        if let Some((tm, pol)) = hw_mode {
+            interrupt.trait_.configure(tm, pol)?;
+        }
         interrupt
             .trait_
             .register_handler(Box::new(move || interrupt_clone.handle_interrupt()))?;
