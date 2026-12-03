@@ -439,25 +439,23 @@ impl Interrupt {
             on_close: IrqLock::new(None),
         });
         let interrupt_clone = interrupt.clone();
+        // Program the trigger mode/polarity BEFORE registering and
+        // unmasking: the line must never fire in the wrong mode (e.g.
+        // a level-low PCI GSI treated as edge-high latches the IOAPIC
+        // input — the acpi_bus "Couldn't create irq for legacy
+        // vector" NOT_SUPPORTED errors for vectors 0x10-0x17, which
+        // are all level-low PCI interrupts). Configuring first also
+        // means a configure failure leaves NOTHING registered to
+        // unwind (#949 review): the old register-then-unregister
+        // unwind could, for a vector-0 allocation request
+        // (IrqManager::register_handler treats 0 as "allocate a
+        // slot"), unregister the unrelated handler occupying slot 0.
+        if let Some((tm, pol)) = hw_mode {
+            interrupt.trait_.configure(tm, pol)?;
+        }
         interrupt
             .trait_
             .register_handler(Box::new(move || interrupt_clone.handle_interrupt()))?;
-        // Program the trigger mode/polarity BEFORE unmasking: the
-        // line must never fire in the wrong mode (e.g. a level-low
-        // PCI GSI treated as edge-high latches the IOAPIC input —
-        // the acpi_bus "Couldn't create irq for legacy vector"
-        // NOT_SUPPORTED errors for vectors 0x10-0x17, which are all
-        // level-low PCI interrupts). On failure, UNWIND the
-        // registration (#949 review): the handler is already owned
-        // by the controller's manager and the retained reference
-        // would prevent Drop cleanup, with no handle reaching the
-        // caller to destroy it.
-        if let Some((tm, pol)) = hw_mode {
-            if let Err(e) = interrupt.trait_.configure(tm, pol) {
-                let _ = interrupt.trait_.unregister_handler();
-                return Err(e);
-            }
-        }
         interrupt.trait_.unmask()?;
         Ok(interrupt)
     }
