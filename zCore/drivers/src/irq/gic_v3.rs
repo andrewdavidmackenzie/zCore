@@ -322,14 +322,13 @@ impl IrqScheme for IntController {
     }
 
     fn register_handler(&self, irq_num: usize, handler: IrqHandler) -> DeviceResult {
+        // Propagate the manager's result (#949 review): see the
+        // gic_400 comment — a swallowed duplicate registration let
+        // the caller's failure unwind disable an existing handler.
         self.manager
             .lock()
             .register_handler(irq_num, handler)
-            .map_err(|irq_num| {
-                trace!("Unknown irq_num: {:?}", irq_num);
-            })
-            .ok();
-        Ok(())
+            .map_err(|_| DeviceError::InvalidParam)
     }
 
     fn unregister(&self, irq_num: usize) -> DeviceResult {
