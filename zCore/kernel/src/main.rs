@@ -65,6 +65,12 @@ pub extern "Rust" fn primary_core_init(config: hal_impl::KernelConfig) -> ! {
         // drain itself may run under a caller's VMO lock and must not
         // drop them inline.
         zircon_object::vm::release_orphaned_mappings();
+        // Deferred interrupt deliveries (#523/#943/#C5): the port
+        // pushes + signal wakes that IRQ context deferred — the
+        // 6-lock IRQ-context chain (Port → KObjectBase → callbacks →
+        // WakerTarget → IPI) runs here in task context instead,
+        // where the wake chain is reliable.
+        zircon_object::dev::drain_deferred_interrupts();
     });
 
     #[cfg(feature = "baremetal-test")]
