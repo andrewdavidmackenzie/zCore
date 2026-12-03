@@ -126,9 +126,15 @@ impl Scheme for Plic {
     }
 
     fn handle_irq(&self, _unused: usize) {
+        // #943/#C5: snapshot handlers out and call them unlocked —
+        // see IrqManager::register_handler for the yield-while-held
+        // hazard of calling handlers under a spin lock.
         let mut inner = self.inner.lock();
         while let Some(irq_num) = inner.pending_irq() {
-            if inner.manager.handle(irq_num).is_err() {
+            let handler = inner.manager.get_handler(irq_num);
+            if let Some(handler) = handler {
+                handler();
+            } else {
                 warn!("no registered handler for IRQ {}!", irq_num);
                 inner.set_priority(irq_num, 0);
             }
@@ -162,6 +168,9 @@ impl IrqScheme for Plic {
     }
 
     fn register_handler(&self, irq_num: usize, handler: IrqHandler) -> DeviceResult {
+        // #943/#C5: convert to Arc before locking — see
+        // IrqManager::register_handler for the yield-while-held hazard.
+        let handler = alloc::sync::Arc::from(handler);
         let mut inner = self.inner.lock();
         inner.manager.register_handler(irq_num, handler).map(|_| {
             inner.set_priority(irq_num, 7);

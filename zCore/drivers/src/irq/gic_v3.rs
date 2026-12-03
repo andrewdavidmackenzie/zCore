@@ -299,8 +299,12 @@ impl Scheme for IntController {
     }
 
     fn handle_irq(&self, irq_num: usize) {
+        // #943/#C5: snapshot the handler out and call it unlocked —
+        // see gic_400's handle_irq.
         if irq_num != usize::MAX {
-            self.manager.lock().handle(irq_num).ok();
+            if let Some(handler) = self.manager.lock().get_handler(irq_num) {
+                handler();
+            }
         }
         self.irq_eoi(irq_num as u32);
     }
@@ -325,7 +329,8 @@ impl IrqScheme for IntController {
         // Propagate the manager's result (#949 review): see the
         // gic_400 comment — a swallowed duplicate registration let
         // the caller's failure unwind disable an existing handler.
-        // Drop the returned IRQ number; keep the original error.
+        // #943/#C5: convert to Arc BEFORE locking (see gic_400).
+        let handler = alloc::sync::Arc::from(handler);
         self.manager
             .lock()
             .register_handler(irq_num, handler)

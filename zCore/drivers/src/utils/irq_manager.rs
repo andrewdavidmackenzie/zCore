@@ -1,17 +1,18 @@
 use super::IdAllocator;
-use crate::{prelude::IrqHandler, DeviceError, DeviceResult};
+use crate::{DeviceError, DeviceResult};
+use alloc::sync::Arc;
 use core::ops::Range;
 
 pub struct IrqManager<const IRQ_COUNT: usize> {
     irq_range: Range<usize>,
-    table: [Option<IrqHandler>; IRQ_COUNT],
+    table: [Option<Arc<dyn Fn() + Send + Sync>>; IRQ_COUNT],
     allocator: IdAllocator,
 }
 
 impl<const IRQ_COUNT: usize> IrqManager<IRQ_COUNT> {
     pub fn new(irq_range: Range<usize>) -> Self {
         assert!(irq_range.end <= IRQ_COUNT);
-        const EMPTY_HANDLER: Option<IrqHandler> = None;
+        const EMPTY_HANDLER: Option<Arc<dyn Fn() + Send + Sync>> = None;
         let allocator = IdAllocator::new(irq_range.clone()).unwrap();
         Self {
             irq_range,
@@ -36,7 +37,20 @@ impl<const IRQ_COUNT: usize> IrqManager<IRQ_COUNT> {
 
     /// Add a handler to IRQ table. if `irq_num == 0`, we need to allocate one.
     /// Returns the specified IRQ number or an allocated IRQ on success.
-    pub fn register_handler(&mut self, irq_num: usize, handler: IrqHandler) -> DeviceResult<usize> {
+    ///
+    /// #943/#C5: takes an `Arc` (not `Box`) so callers convert BEFORE
+    /// taking the manager lock — `Arc::from(Box)` allocates, and an
+    /// allocation inside the locked region can yield (heap
+    /// KernelMutex), suspending the task while it holds the spin
+    /// lock. An IRQ-context `get_handler` on another CPU then spins
+    /// forever (IRQ context cannot yield), killing that CPU's timer
+    /// too — the residual [frozen] wedge and the dead-keyboard
+    /// mechanism in one.
+    pub fn register_handler(
+        &mut self,
+        irq_num: usize,
+        handler: Arc<dyn Fn() + Send + Sync>,
+    ) -> DeviceResult<usize> {
         info!("IRQ register handler {}", irq_num);
         let irq_num = if irq_num == 0 {
             // allocate a valid IRQ number
@@ -63,7 +77,11 @@ impl<const IRQ_COUNT: usize> IrqManager<IRQ_COUNT> {
     }
 
     #[allow(unused)]
-    pub fn overwrite_handler(&mut self, irq_num: usize, handler: IrqHandler) -> DeviceResult {
+    pub fn overwrite_handler(
+        &mut self,
+        irq_num: usize,
+        handler: Arc<dyn Fn() + Send + Sync>,
+    ) -> DeviceResult {
         info!("IRQ overwrite handle {}", irq_num);
         if !self.allocator.is_alloced(irq_num) {
             Err(DeviceError::InvalidParam)
@@ -73,6 +91,7 @@ impl<const IRQ_COUNT: usize> IrqManager<IRQ_COUNT> {
         }
     }
 
+    #[allow(unused)]
     pub fn handle(&self, irq_num: usize) -> DeviceResult {
         if let Some(f) = &self.table[irq_num] {
             f();
@@ -80,5 +99,12 @@ impl<const IRQ_COUNT: usize> IrqManager<IRQ_COUNT> {
         } else {
             Err(DeviceError::InvalidParam)
         }
+    }
+
+    /// #943/#C5: clone a handler out of the table WITHOUT calling
+    /// it, so the caller can release the manager lock before
+    /// dispatching (see register_handler).
+    pub fn get_handler(&self, irq_num: usize) -> Option<Arc<dyn Fn() + Send + Sync>> {
+        self.table.get(irq_num).and_then(|h| h.clone())
     }
 }
