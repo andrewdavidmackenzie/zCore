@@ -43,6 +43,24 @@ impl InterruptTrait for EventInterrupt {
         Ok(())
     }
 
+    fn configure(
+        &self,
+        tm: hal::scheme::irq::IrqTriggerMode,
+        pol: hal::scheme::irq::IrqPolarity,
+    ) -> ZxResult {
+        // Program the controller's trigger mode/polarity for this
+        // line. A controller that cannot configure it (no IOAPIC
+        // entry — the vector is not a valid GSI) is INVALID_ARGS:
+        // the caller passed a mode for a line that has none.
+        // #949 review: no registration gate — new_physical programs
+        // the mode BEFORE registering, so a configure failure leaves
+        // nothing to unwind (the old register-then-unwind could, for
+        // a vector-0 allocation, unregister an unrelated handler
+        // that occupied slot 0). The controller's trigger mode is
+        // independent of any handler registration.
+        interrupt::configure_irq(self.vector, tm, pol).map_err(|_| ZxError::INVALID_ARGS)
+    }
+
     fn register_handler(&self, handle: Box<dyn Fn() + Send + Sync>) -> ZxResult {
         let mut inner = self.inner.lock();
         if inner.register {

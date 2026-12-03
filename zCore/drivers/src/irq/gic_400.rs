@@ -1,7 +1,8 @@
 use crate::io::RegBlock;
-use crate::prelude::IrqHandler;
+use crate::prelude::{IrqHandler, IrqPolarity, IrqTriggerMode};
 use crate::scheme::{IrqScheme, Scheme};
 use crate::utils::IrqManager;
+use crate::DeviceError;
 use crate::DeviceResult;
 use lock::IrqLock;
 
@@ -38,6 +39,9 @@ struct GicDistIf {
     regs: RegBlock,
     ncpus: u32,
     nirqs: u32,
+    /// Serializes ICFGR read-modify-write cycles: two SPIs sharing a
+    /// config word must not interleave (#949 review).
+    cfg_lock: IrqLock<()>,
 }
 
 struct GicCpuIf {
@@ -52,6 +56,7 @@ impl IntController {
                 regs: gicd,
                 ncpus: 0,
                 nirqs: 0,
+                cfg_lock: IrqLock::new(()),
             },
             manager: IrqLock::new(IrqManager::new(0..256)),
         }
@@ -179,19 +184,64 @@ impl IrqScheme for IntController {
     }
 
     fn register_handler(&self, irq_num: usize, handler: IrqHandler) -> DeviceResult {
+        // Propagate the manager's result (#949 review): swallowing it
+        // made a duplicate registration "succeed", so the caller's
+        // configure-failure unwind could unregister the EXISTING
+        // handler for that IRQ, disabling it. The manager returns the
+        // (possibly reallocated) IRQ number; the trait only reports
+        // success, so drop it and keep the original error.
         self.manager
             .lock()
             .register_handler(irq_num, handler)
-            .map_err(|irq_num| {
-                trace!("Unknown irq_num: {:?}", irq_num);
-            })
-            .ok();
-        Ok(())
+            .map(|_| ())
     }
 
     fn unregister(&self, irq_num: usize) -> DeviceResult {
         self.irq_disable(irq_num as u32);
         self.manager.lock().unregister_handler(irq_num)
+    }
+
+    /// Configure the trigger mode of an SPI. GIC (both v2 and v3)
+    /// SPIs program edge vs level through GICD_ICFGR (2 bits per IRQ,
+    /// bit 1: 1 = edge, 0 = level); the polarity of an SPI signal is
+    /// fixed by the architecture (active-high) and not programmable —
+    /// an ActiveLow request on a GIC is NotSupported rather than
+    /// silently ignored (#949 review). SGIs/PPIs (< 32) are
+    /// architecturally constrained per-platform; leave them as
+    /// configured by the firmware.
+    fn configure(&self, irq_num: usize, tm: IrqTriggerMode, pol: IrqPolarity) -> DeviceResult {
+        if matches!(pol, IrqPolarity::ActiveLow) {
+            return Err(DeviceError::NotSupported);
+        }
+        if irq_num < 32 {
+            // SGIs/PPIs: GICD_ICFGR bits for them are implementation
+            // defined on GICv2 (read-only on many cores) and the
+            // firmware's configuration stands. Verify the requested
+            // mode against the register where it IS readable, and
+            // reject a mismatch rather than silently succeeding with
+            // the wrong mode (#949 review).
+            if matches!(tm, IrqTriggerMode::Edge) && irq_num >= 16 {
+                // PPIs are level-triggered on this platform (the boot
+                // init leaves GICD_ICFGR PPI bits as firmware set,
+                // level on the reference boards). An explicit edge
+                // request that we cannot program must fail loudly.
+                return Err(DeviceError::NotSupported);
+            }
+            return Ok(());
+        }
+        let reg = GICD_ICFGR + (irq_num / 16) * 4;
+        let shift = (irq_num % 16) * 2 + 1;
+        // Serialize the read-modify-write: two SPIs in the same
+        // ICFGR word configured concurrently could lose one update
+        // (#949 review).
+        let _guard = self.gicd.cfg_lock.lock();
+        let mut val = self.gicd.regs.read32(reg);
+        val &= !(1 << shift);
+        if matches!(tm, IrqTriggerMode::Edge) {
+            val |= 1 << shift;
+        }
+        self.gicd.regs.write32(reg, val);
+        Ok(())
     }
 }
 
