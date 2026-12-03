@@ -299,8 +299,15 @@ impl Scheme for IntController {
     }
 
     fn handle_irq(&self, irq_num: usize) {
+        // #943/#C5: snapshot the handler out and call it unlocked —
+        // see gic_400's handle_irq. (#954 review) The lookup is a
+        // separate statement: an `if let` temporary keeps the guard
+        // alive through the block in Rust 2021.
         if irq_num != usize::MAX {
-            self.manager.lock().handle(irq_num).ok();
+            let handler = self.manager.lock().get_handler(irq_num);
+            if let Some(handler) = handler {
+                handler();
+            }
         }
         self.irq_eoi(irq_num as u32);
     }
@@ -325,7 +332,8 @@ impl IrqScheme for IntController {
         // Propagate the manager's result (#949 review): see the
         // gic_400 comment — a swallowed duplicate registration let
         // the caller's failure unwind disable an existing handler.
-        // Drop the returned IRQ number; keep the original error.
+        // #943/#C5: convert to Arc BEFORE locking (see gic_400).
+        let handler = alloc::sync::Arc::from(handler);
         self.manager
             .lock()
             .register_handler(irq_num, handler)

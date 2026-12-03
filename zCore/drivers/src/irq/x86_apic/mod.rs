@@ -65,6 +65,9 @@ impl Apic {
 
     pub fn register_local_apic_handler(&self, vector: usize, handler: IrqHandler) -> DeviceResult {
         if vector >= X86_INT_LOCAL_APIC_BASE {
+            // #943/#C5: convert to Arc before locking — see
+            // register_handler for the yield-while-held hazard.
+            let handler = alloc::sync::Arc::from(handler);
             self.manager_lapic
                 .lock()
                 .register_handler(vector - X86_INT_LOCAL_APIC_BASE, handler)?;
@@ -89,6 +92,9 @@ impl Apic {
         handler: IrqHandler,
     ) -> DeviceResult {
         if IOAPIC_IRQ_RANGE.contains(&vector) {
+            // #943/#C5: convert to Arc before locking — see
+            // register_handler for the yield-while-held hazard.
+            let handler = alloc::sync::Arc::from(handler);
             self.manager_ioapic
                 .lock()
                 .register_handler(vector, handler)?;
@@ -114,11 +120,29 @@ impl Scheme for Apic {
 
     fn handle_irq(&self, vector: usize) {
         Apic::with_local_apic(|lapic| lapic.eoi());
-        let res = if vector >= X86_INT_LOCAL_APIC_BASE {
-            let handler = self.manager_lapic.lock();
-            handler.handle(vector - X86_INT_LOCAL_APIC_BASE)
+        // #943/#C5: do NOT call handlers while holding the manager
+        // lock. Handlers can take the IOAPIC IrqLock (e.g.
+        // EventInterrupt's mask/unmask), while task-context interrupt
+        // creation takes that IrqLock and then the manager — a
+        // lock cycle that wedged 4 dispatch CPUs + the creator at
+        // once, with interrupts disabled on the IrqLock side (the
+        // unified [frozen]-executor + dead-keyboard mechanism:
+        // IRR piling up with the timer, wake IPI, and keyboard
+        // vectors all undeliverable). Snapshot the handler out and
+        // call it unlocked.
+        let handler = if vector >= X86_INT_LOCAL_APIC_BASE {
+            let manager = self.manager_lapic.lock();
+            manager.get_handler(vector - X86_INT_LOCAL_APIC_BASE)
         } else {
-            self.manager_ioapic.lock().handle(vector)
+            let manager = self.manager_ioapic.lock();
+            manager.get_handler(vector)
+        };
+        let res = match handler {
+            Some(f) => {
+                f();
+                Ok(())
+            }
+            None => Err(DeviceError::InvalidParam),
         };
         if res.is_err() {
             warn!("no registered handler for interrupt vector {}!", vector);
@@ -162,6 +186,13 @@ impl IrqScheme for Apic {
         let gsi = gsi as u32;
         self.with_ioapic(gsi, |apic| {
             let vector = apic.get_vector(gsi) as _; // if not mapped, allocate an available vector by `register_handler()`.
+                                                    // #943/#C5: convert to Arc BEFORE taking the manager
+                                                    // lock — Arc::from(Box) allocates, and an allocation
+                                                    // inside the locked region can yield (heap KernelMutex),
+                                                    // suspending this task while it holds the spin lock; an
+                                                    // IRQ-context get_handler on another CPU then spins
+                                                    // forever (IRQ context cannot yield).
+            let handler = alloc::sync::Arc::from(handler);
             let vector = self
                 .manager_ioapic
                 .lock()
@@ -200,6 +231,9 @@ impl IrqScheme for Apic {
         handler: IrqHandler,
     ) -> DeviceResult {
         if msi_id < block.len() {
+            // #943/#C5: convert to Arc before locking — see
+            // register_handler for the yield-while-held hazard.
+            let handler = alloc::sync::Arc::from(handler);
             self.manager_ioapic
                 .lock()
                 .overwrite_handler(block.start + msi_id, handler)
