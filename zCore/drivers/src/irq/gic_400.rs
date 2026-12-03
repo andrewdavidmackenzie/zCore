@@ -187,11 +187,13 @@ impl IrqScheme for IntController {
         // Propagate the manager's result (#949 review): swallowing it
         // made a duplicate registration "succeed", so the caller's
         // configure-failure unwind could unregister the EXISTING
-        // handler for that IRQ, disabling it.
+        // handler for that IRQ, disabling it. The manager returns the
+        // (possibly reallocated) IRQ number; the trait only reports
+        // success, so drop it and keep the original error.
         self.manager
             .lock()
             .register_handler(irq_num, handler)
-            .map_err(|_| DeviceError::InvalidParam)
+            .map(|_| ())
     }
 
     fn unregister(&self, irq_num: usize) -> DeviceResult {
