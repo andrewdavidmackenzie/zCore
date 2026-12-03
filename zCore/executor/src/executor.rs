@@ -202,8 +202,14 @@ impl Executor {
                     let mut cx = Context::from_waker(&waker);
                     waker_ref.mark_borrowed(true);
                     self.task_id = task.id();
+                    crate::cpu_stats(crate::arch::cpu_id() as usize)
+                        .last_polled_task
+                        .store(task.id() as u64, core::sync::atomic::Ordering::Relaxed);
                     let ret = task.poll(&mut cx);
                     self.task_id = 0;
+                    crate::cpu_stats(crate::arch::cpu_id() as usize)
+                        .last_polled_task
+                        .store(0, core::sync::atomic::Ordering::Relaxed);
                     waker_ref.mark_borrowed(false);
                     match ret {
                         Poll::Ready(()) => {

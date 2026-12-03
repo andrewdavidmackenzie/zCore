@@ -352,34 +352,42 @@ impl<T: ?Sized> KernelMutex<T> {
                 core::hint::spin_loop();
                 spins = spins.saturating_add(1);
                 if spins >= SPIN_MAX_ITERS {
-                    do_yield();
-                    // #862/#523 deadlock diagnostics: contended far too
-                    // long (each yield follows ~150µs of spinning).
-                    // Name the holder so the wedge is attributable from
-                    // the serial log alone. A healthy cross-CPU
-                    // contention resolves in µs–ms; ~750ms of yielding
-                    // means the holder is parked or deadlocked.
-                    let yields = self.stuck_yields.fetch_add(1, Ordering::Relaxed) + 1;
-                    if yields.is_multiple_of(5_000) && self.locked.load(Ordering::Relaxed) {
-                        let (file, line, col) = self.holder_site();
-                        log::error!(
-                            "[mutex-stuck] @{:#x} held by cpu={} acquired at {}:{}:{}; \
-                             contender at {}:{}:{} (yield #{})",
-                            core::ptr::addr_of!(self.locked) as usize,
-                            self.holder_cpu.load(Ordering::Relaxed),
-                            file,
-                            line,
-                            col,
-                            core::panic::Location::caller().file(),
-                            core::panic::Location::caller().line(),
-                            core::panic::Location::caller().column(),
-                            yields,
-                        );
-                    }
-                    // A fresh spin window per yield cycle.
-                    spins = 0;
-                    break;
+                    break; // Window expired — yield below, then retry.
                 }
+            }
+            // #943 review: the window check runs on EVERY path out of
+            // the spin loop — including the immediate free-sighting
+            // break, where a flickering lock (held during our CAS,
+            // released before our load) would otherwise saturate
+            // `spins` without ever reaching a yield: the repeated-CAS-
+            // loss stall this whole change exists to fix.
+            if spins >= SPIN_MAX_ITERS {
+                do_yield();
+                // #862/#523 deadlock diagnostics: contended far too
+                // long (each yield follows ~150µs of spinning).
+                // Name the holder so the wedge is attributable from
+                // the serial log alone. A healthy cross-CPU
+                // contention resolves in µs–ms; ~750ms of yielding
+                // means the holder is parked or deadlocked.
+                let yields = self.stuck_yields.fetch_add(1, Ordering::Relaxed) + 1;
+                if yields.is_multiple_of(5_000) && self.locked.load(Ordering::Relaxed) {
+                    let (file, line, col) = self.holder_site();
+                    log::error!(
+                        "[mutex-stuck] @{:#x} held by cpu={} acquired at {}:{}:{}; \
+                         contender at {}:{}:{} (yield #{})",
+                        core::ptr::addr_of!(self.locked) as usize,
+                        self.holder_cpu.load(Ordering::Relaxed),
+                        file,
+                        line,
+                        col,
+                        core::panic::Location::caller().file(),
+                        core::panic::Location::caller().line(),
+                        core::panic::Location::caller().column(),
+                        yields,
+                    );
+                }
+                // A fresh spin window per yield cycle.
+                spins = 0;
             }
         }
     }
