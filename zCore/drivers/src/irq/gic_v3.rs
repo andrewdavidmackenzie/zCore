@@ -300,9 +300,12 @@ impl Scheme for IntController {
 
     fn handle_irq(&self, irq_num: usize) {
         // #943/#C5: snapshot the handler out and call it unlocked —
-        // see gic_400's handle_irq.
+        // see gic_400's handle_irq. (#954 review) The lookup is a
+        // separate statement: an `if let` temporary keeps the guard
+        // alive through the block in Rust 2021.
         if irq_num != usize::MAX {
-            if let Some(handler) = self.manager.lock().get_handler(irq_num) {
+            let handler = self.manager.lock().get_handler(irq_num);
+            if let Some(handler) = handler {
                 handler();
             }
         }

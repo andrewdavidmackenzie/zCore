@@ -131,6 +131,9 @@ impl Scheme for Plic {
         // hazard of calling handlers under a spin lock.
         let mut inner = self.inner.lock();
         while let Some(irq_num) = inner.pending_irq() {
+            // (#954 review) separate statement: an `if let` temporary
+            // would keep the guard alive through the handler call in
+            // Rust 2021.
             let handler = inner.manager.get_handler(irq_num);
             if let Some(handler) = handler {
                 handler();
