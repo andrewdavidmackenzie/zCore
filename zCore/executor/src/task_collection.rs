@@ -28,6 +28,11 @@ pub struct Task {
     future: Mutex<Pin<Box<dyn Future<Output = ()> + Send>>>,
     inner: Mutex<TaskInner>,
     finish: Arc<AtomicBool>,
+    /// #943 diagnostics: total polls of this task. The [stuck] dump
+    /// prints it so a hang can distinguish "never dispatched" (frozen
+    /// count despite a set notified bit — dispatch chain broken) from
+    /// "wake storm" (racing count — the wake source is spurious).
+    poll_count: AtomicU64,
     /// Shared waker target for this task. All `WakerRef` clones
     /// (including those captured by the future's internals) share
     /// this target. During migration, the target is redirected to
@@ -69,10 +74,12 @@ impl Task {
                 intr_enable: true,
             }),
             finish: Arc::new(AtomicBool::new(false)),
+            poll_count: AtomicU64::new(0),
             waker_target: Mutex::new(None),
         }
     }
     pub fn poll(&self, cx: &mut Context) -> Poll<()> {
+        self.poll_count.fetch_add(1, Ordering::Relaxed);
         let mut f = self.future.lock();
         if self.inner.lock().intr_enable {
             crate::arch::intr_on();
@@ -329,11 +336,12 @@ impl TaskCollection {
                 let wt = task.waker_target.lock();
                 let target = wt.as_ref().map(|t| t.debug_target());
                 error!(
-                    "[stuck] key={:#x} id={} state={:?} prio={} notified={} dropped={} borrowed={} wake_count={} finish={} waker_target={:?}",
+                    "[stuck] key={:#x} id={} state={:?} prio={} polls={} notified={} dropped={} borrowed={} wake_count={} finish={} waker_target={:?}",
                     full_key,
                     task.id,
                     ti.state,
                     ti.priority,
+                    task.poll_count.load(Ordering::Relaxed),
                     n,
                     d,
                     b,
@@ -714,25 +722,50 @@ impl TaskCollection {
                 crate::sched::on_yield(&mut sched, yield_key);
             }
         }
-        let key = crate::sched::pick_next(&mut self.sched_state.lock())?;
-        let (priority, page_idx, subpage_idx) = unpack_key(key);
-        let inner = self.get_mut_inner(priority);
-        let task = inner.slab.get(unmask_priority(key))?.clone();
-        // If the task already has a WakerTarget (e.g., from a previous
-        // poll or migration), reuse it so all existing waker clones
-        // share the same target. Otherwise create a fresh one.
-        let waker = if let Some(existing_target) = task.waker_target() {
-            // Redirect the existing target to this page+idx (may have
-            // changed due to migration or slab reuse).
-            existing_target.redirect(inner.pages[page_idx].clone(), subpage_idx);
-            WakerPage::make_waker_with_target(&task.finish, existing_target)
-        } else {
-            let w = inner.pages[page_idx].make_waker(subpage_idx, &task.finish);
-            task.set_waker_target(w.waker_target().clone());
-            w
-        };
-        let droper = waker.clone();
-        Some((key, task, waker, droper))
+        // #943: a key popped off the scheduler queue whose slab entry
+        // is gone (task dropped while queued, or a stale pending_yield
+        // key whose slot was recycled) must not consume the whole call
+        // — the remaining queued tasks would wait for the next scan,
+        // and a re-queued dead key every round would wedge the
+        // executor. Skip dead keys and keep picking.
+        let mut dead_keys = 0;
+        loop {
+            let key = crate::sched::pick_next(&mut self.sched_state.lock())?;
+            let (priority, page_idx, subpage_idx) = unpack_key(key);
+            let inner = self.get_mut_inner(priority);
+            let task = match inner.slab.get(unmask_priority(key)) {
+                Some(task) if page_idx < inner.pages.len() => task.clone(),
+                _ => {
+                    dead_keys += 1;
+                    if dead_keys == 1 {
+                        warn!(
+                            "[take_task] cpu={} key={:#x} popped from queue but absent \
+                             from slab (dropped while queued?); skipping",
+                            self.cpu_id, key
+                        );
+                    }
+                    if dead_keys >= 16 {
+                        return None;
+                    }
+                    continue;
+                }
+            };
+            // If the task already has a WakerTarget (e.g., from a previous
+            // poll or migration), reuse it so all existing waker clones
+            // share the same target. Otherwise create a fresh one.
+            let waker = if let Some(existing_target) = task.waker_target() {
+                // Redirect the existing target to this page+idx (may have
+                // changed due to migration or slab reuse).
+                existing_target.redirect(inner.pages[page_idx].clone(), subpage_idx);
+                WakerPage::make_waker_with_target(&task.finish, existing_target)
+            } else {
+                let w = inner.pages[page_idx].make_waker(subpage_idx, &task.finish);
+                task.set_waker_target(w.waker_target().clone());
+                w
+            };
+            let droper = waker.clone();
+            return Some((key, task, waker, droper));
+        }
     }
 }
 

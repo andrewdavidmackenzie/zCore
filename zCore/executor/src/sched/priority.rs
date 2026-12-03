@@ -69,9 +69,16 @@ pub fn on_task_notified(state: &mut SchedState, key: Key) {
         Some(p) => p,
         None => return,
     };
+    // #943: set the bitmap even when the key is already queued. A
+    // queue/bitmap mismatch (key queued, bit clear) makes pick_next
+    // return None forever while the queued task never runs — observed
+    // as the core-tests hang with RUNNABLE tasks and an empty
+    // ready_bitmap. Setting the bit unconditionally heals any stale
+    // clear; the queue push below keeps the bit⟹non-empty-queue
+    // invariant intact.
+    state.ready_bitmap |= 1 << p;
     if !state.queues[p].contains(&key) {
         state.queues[p].push_back(key);
-        state.ready_bitmap |= 1 << p;
     }
 }
 
@@ -82,7 +89,17 @@ pub fn pick_next(state: &mut SchedState) -> Option<Key> {
     }
     // Highest set bit = highest priority with ready tasks.
     let p = 31 - state.ready_bitmap.leading_zeros() as usize;
-    let key = state.queues[p].pop_front()?;
+    // #943: a set bit over an empty queue would shadow every lower
+    // priority forever (pop returns None without clearing the bit, so
+    // pick_next can never move past this level). Clear the stale bit
+    // and report empty.
+    let key = match state.queues[p].pop_front() {
+        Some(key) => key,
+        None => {
+            state.ready_bitmap &= !(1 << p);
+            return None;
+        }
+    };
     if state.queues[p].is_empty() {
         state.ready_bitmap &= !(1 << p);
     }
@@ -92,9 +109,10 @@ pub fn pick_next(state: &mut SchedState) -> Option<Key> {
 /// Called when the current task voluntarily yields.
 pub fn on_yield(state: &mut SchedState, key: Key) {
     let p = state.task_priorities.get(&key).copied().unwrap_or(4);
+    // #943: unconditional bitmap set — see on_task_notified.
+    state.ready_bitmap |= 1 << p;
     if !state.queues[p].contains(&key) {
         state.queues[p].push_back(key);
-        state.ready_bitmap |= 1 << p;
     }
 }
 
@@ -143,7 +161,14 @@ pub fn pick_lowest(state: &mut SchedState) -> Option<Key> {
     }
     // Lowest set bit = lowest priority with ready tasks.
     let p = state.ready_bitmap.trailing_zeros() as usize;
-    let key = state.queues[p].pop_front()?;
+    // #943: clear a stale bit over an empty queue — see pick_next.
+    let key = match state.queues[p].pop_front() {
+        Some(key) => key,
+        None => {
+            state.ready_bitmap &= !(1 << p);
+            return None;
+        }
+    };
     if state.queues[p].is_empty() {
         state.ready_bitmap &= !(1 << p);
     }
@@ -156,6 +181,71 @@ pub fn set_deadline(_state: &mut SchedState, _key: Key, _relative_deadline_ns: u
 
 /// Stub: set a task as fair (no-op in priority scheduler).
 pub fn set_fair(_state: &mut SchedState, _key: Key) {}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pick_next_clears_stale_bit_over_empty_queue() {
+        // #943: a set ready_bitmap bit over an empty queue made
+        // pick_next return None forever (the pop failed without
+        // clearing the bit), shadowing every lower priority.
+        let mut s = new(0);
+        on_task_added(&mut s, 1, 4);
+        s.ready_bitmap |= 1 << 4; // simulate the desync: bit set, queue empty
+        assert_eq!(pick_next(&mut s), None);
+        assert_eq!(s.ready_bitmap, 0, "stale bit must be cleared");
+        // And the scheduler must keep working afterwards.
+        on_task_notified(&mut s, 1);
+        assert_eq!(pick_next(&mut s), Some(1));
+    }
+
+    #[test]
+    fn pick_lowest_clears_stale_bit_over_empty_queue() {
+        let mut s = new(0);
+        on_task_added(&mut s, 5, 2);
+        s.ready_bitmap |= 1 << 2; // bit set, queue empty
+        assert_eq!(pick_lowest(&mut s), None);
+        assert_eq!(s.ready_bitmap, 0, "stale bit must be cleared");
+    }
+
+    #[test]
+    fn on_task_notified_heals_lost_bitmap_bit() {
+        // #943: a task queued while its bitmap bit was lost stays
+        // runnable-but-never-picked; a later notify must restore the
+        // bit even though the key is already queued.
+        let mut s = new(0);
+        on_task_added(&mut s, 7, 4);
+        s.queues[4].push_back(7); // simulate: queued...
+                                  // ...but ready_bitmap bit for p=4 was never set (lost).
+        assert_eq!(s.ready_bitmap, 0);
+        on_task_notified(&mut s, 7);
+        assert_ne!(s.ready_bitmap & (1 << 4), 0, "bit must be healed");
+        assert_eq!(pick_next(&mut s), Some(7));
+        assert_eq!(pick_next(&mut s), None);
+    }
+
+    #[test]
+    fn on_task_notified_is_idempotent() {
+        let mut s = new(0);
+        on_task_added(&mut s, 3, 4);
+        on_task_notified(&mut s, 3);
+        on_task_notified(&mut s, 3);
+        assert_eq!(pick_next(&mut s), Some(3));
+        assert_eq!(pick_next(&mut s), None);
+    }
+
+    #[test]
+    fn on_yield_heals_lost_bitmap_bit() {
+        let mut s = new(0);
+        on_task_added(&mut s, 9, 6);
+        s.queues[6].push_back(9); // queued but bit lost
+        on_yield(&mut s, 9);
+        assert_ne!(s.ready_bitmap & (1 << 6), 0);
+        assert_eq!(pick_next(&mut s), Some(9));
+    }
+}
 
 /// #862/#829 diagnostics: human-readable scheduler state for the
 /// stuck-task dumper.
