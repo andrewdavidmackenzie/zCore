@@ -364,6 +364,10 @@ fn run_builtin_tests() -> ! {
     hal_impl::console::console_write_fmt(format_args!(
         "=== Running built-in Rust zircon-tests ===\n"
     ));
+    // The deferred-interrupt drain task (#943/#C5): interrupt tests
+    // exercise EventInterrupt port delivery, which the IRQ-context
+    // handler defers — without the drain task the packets never land.
+    handler::spawn_interrupt_drain();
     let future = async {
         zircon_tests::run_all().await;
         0i32
