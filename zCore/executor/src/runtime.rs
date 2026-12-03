@@ -339,7 +339,17 @@ pub fn run_until_idle() -> bool {
         // Re-acquire runtime lock (still under intr_off).
         runtime = get_current_runtime();
         runtime.current_executor = None;
-        if runtime.task_num() == 0 {
+        // #943 liveness: a demoted (weak) executor may be parked
+        // mid-poll holding a KernelMutex — spin-yield contention or a
+        // preemption at syscall return demoted it, and only the
+        // weak-executor loop below can resume it. Returning "idle"
+        // while any exist strands the holder forever: every contender
+        // on that lock then spins at timer-tick rate while the
+        // executor's take_task loop never runs again (the frozen-scan
+        // mode-A Fuchsia-boot wedge and the core-tests hang family).
+        // Only declare this CPU idle once every demoted executor has
+        // run to completion and released its locks.
+        if runtime.task_num() == 0 && runtime.weak_executors.is_empty() {
             drop(runtime);
             crate::arch::intr_on();
             return false;
