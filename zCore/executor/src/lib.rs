@@ -61,6 +61,14 @@ pub struct CpuSchedStats {
     pub yields: AtomicU64,
     /// Number of tasks stolen from other CPUs.
     pub stolen_tasks: AtomicU64,
+    /// #943 watchdog: the task id currently being polled on this CPU
+    /// (0 = none). Mirrored from `Executor::run` so the timer-path
+    /// watchdog can read it lock-free from IRQ context.
+    pub last_polled_task: AtomicU64,
+    /// #943 watchdog: this CPU's runtime weak-executor count —
+    /// demoted executors may hold kernel locks, so a frozen CPU with
+    /// weak executors parked is the mode-A signature.
+    pub weak_executors: AtomicU64,
 }
 
 impl CpuSchedStats {
@@ -71,6 +79,8 @@ impl CpuSchedStats {
             preempts: AtomicU64::new(0),
             yields: AtomicU64::new(0),
             stolen_tasks: AtomicU64::new(0),
+            last_polled_task: AtomicU64::new(0),
+            weak_executors: AtomicU64::new(0),
         }
     }
 }
@@ -156,7 +166,7 @@ pub fn take_preempt_pending() -> bool {
 pub use runtime::{
     abandon_current_poll, change_task_priority, force_wake_task, handle_timeout, init_runtimes,
     mark_cpu_online, request_shutdown, run_until_idle, sched_yield, set_deferred_drain_fn,
-    shutdown_requested, spawn, spawn_with_priority,
+    shutdown_requested, spawn, spawn_with_priority, watchdog_tick,
 };
 
 /// Save the kernel page table address for executor context creation.

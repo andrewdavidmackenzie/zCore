@@ -237,6 +237,13 @@ pub struct TaskCollection {
     last_dump_scan: AtomicU64,
 }
 
+/// #862 / #943: global cumulative found-notification count across all
+/// collections' scans. Read by the timer-path watchdog
+/// (`runtime::watchdog_tick`) for the wake-progress context in
+/// `[frozen]` lines.
+pub(crate) static FOUND_COUNT: core::sync::atomic::AtomicU64 =
+    core::sync::atomic::AtomicU64::new(0);
+
 impl TaskCollection {
     pub fn new(cpu_id: u8) -> Arc<Self> {
         let mut task_collection = Arc::new(TaskCollection {
@@ -309,6 +316,12 @@ impl TaskCollection {
         self.task_num.load(Ordering::Relaxed)
     }
 
+    /// #943 watchdog: this collection's scan count (lock-free read;
+    /// the timer-path watchdog snapshots it from IRQ context).
+    pub fn scan_count(&self) -> u64 {
+        self.scan_count.load(Ordering::Relaxed)
+    }
+
     /// #862/#829 diagnostics: dump every task slot in this collection
     /// and the scheduler queues. Triggered by the quiescent or storm
     /// detectors in `scan_notifications`. Rate-limited to one dump
@@ -370,7 +383,6 @@ impl TaskCollection {
     /// Feeds notified tasks into the scheduler and removes dropped ones.
     fn scan_notifications(&self) {
         use core::sync::atomic::{AtomicU64, Ordering as AtOrd};
-        static FOUND_COUNT: AtomicU64 = AtomicU64::new(0);
         // #862: per-collection scan count. A global counter
         // interleaves all CPUs' scans, so a hung CPU sampled its own
         // state only every ~10k*ncpus of ITS scans — far too rarely

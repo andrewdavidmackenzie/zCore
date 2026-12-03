@@ -312,6 +312,55 @@ pub(crate) fn local_task_collection() -> Option<&'static Arc<TaskCollection>> {
     tc_map.get(&crate::arch::cpu_id())
 }
 
+/// #943: executor-liveness watchdog, called from the timer path.
+///
+/// Every scan-path diagnostic (the `[stuck]` dumps, the `scan:` prints)
+/// lives inside `scan_notifications` — exactly what freezes in the
+/// silent post-#950/#952 wedge. The timer IRQ demonstrably keeps
+/// firing on a wedged CPU (the `[timer]` prints continue for the
+/// whole hang), so this check runs from there and survives the freeze.
+///
+/// Lock-free by necessity: it runs in IRQ context. It snapshots each
+/// CPU's collection `scan_count` (an atomic) and reports CPUs whose
+/// scan made no progress since the previous check while tasks or
+/// weak executors remain — with the executor diagnostics mirrored
+/// into `CpuSchedStats` (last task polled, weak-executor count) so
+/// the line names the frozen executor's state.
+pub fn watchdog_tick() {
+    use core::sync::atomic::Ordering as AtOrd;
+    static LAST_SNAPSHOT: [core::sync::atomic::AtomicU64; 64] = {
+        const ZERO: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
+        [ZERO; 64]
+    };
+    let Some(map) = CPU_TASK_COLLECTIONS.get() else {
+        return;
+    };
+    let found = crate::task_collection::FOUND_COUNT.load(AtOrd::Relaxed);
+    for (&cpu, tc) in map.iter() {
+        let idx = (cpu as usize).min(63);
+        let scan_now = tc.scan_count();
+        let prev = LAST_SNAPSHOT[idx].swap(scan_now, AtOrd::Relaxed);
+        if prev == scan_now {
+            // No scan progress since the last check on this CPU.
+            let tasks = tc.task_num.load(AtOrd::Relaxed);
+            let stats = crate::cpu_stats(cpu as usize);
+            let weak = stats.weak_executors.load(AtOrd::Relaxed);
+            if tasks == 0 && weak == 0 {
+                continue; // legitimately idle
+            }
+            error!(
+                "[frozen] cpu={} scan#{} tasks={} last_polled_task={} weak={} found={}",
+                cpu,
+                scan_now,
+                tasks,
+                stats.last_polled_task.load(AtOrd::Relaxed),
+                weak,
+                found
+            );
+        }
+    }
+}
+
 // per-cpu scheduler.
 pub fn run_until_idle() -> bool {
     debug!("run_until_idle");
@@ -393,6 +442,14 @@ pub fn run_until_idle() -> bool {
         runtime
             .weak_executors
             .retain(|executor| executor.is_some() && !executor.as_ref().unwrap().killed());
+        // #943 watchdog mirror: the weak count is read lock-free from
+        // the timer path — demoted executors may hold kernel locks.
+        crate::cpu_stats(crate::arch::cpu_id() as usize)
+            .weak_executors
+            .store(
+                runtime.weak_executors.len() as u64,
+                core::sync::atomic::Ordering::Relaxed,
+            );
         if !runtime.weak_executors.is_empty() {
             debug!("run weak executor");
             for idx in 0..runtime.weak_executors.len() {
