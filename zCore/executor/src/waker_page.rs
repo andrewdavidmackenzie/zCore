@@ -87,7 +87,10 @@ impl WakerPage {
             // completed: AtomicU64SC::new(0),
             dropped: AtomicU64SC::new(0),
             borrowed: AtomicU64SC::new(0),
-            cpu_id: AtomicU8::new(crate::arch::cpu_id()),
+            // Host tests cannot read the per-CPU id (bare-metal GS
+            // access); the field is only used for IPI targeting,
+            // which tests never exercise.
+            cpu_id: AtomicU8::new(if cfg!(test) { 0 } else { crate::arch::cpu_id() }),
         }
     }
 
@@ -162,16 +165,24 @@ impl WakerPage {
     /// while a future is borrowed would be lost by the `swap(0)`, so we restore
     /// those masked-out bits back into `notified` to ensure they are seen on the
     /// next call.
+    ///
+    /// #943 mode-B: a notification on a DROPPED slot is NOT restored.
+    /// The task is gone — the wake is stale by definition — and the
+    /// old restore loop pinned such bits in `notified` forever (each
+    /// scan took and re-set them), tripping the storm detector on
+    /// every scan and racing the per-slot wake counters. Discard
+    /// them; slot reuse (`initialize`) re-arms the slot cleanly.
     pub fn take_notified(&self) -> u64 {
         let raw = self.notified.swap(0);
-        let mask = !self.dropped.load() & !self.borrowed.load();
-        let actionable = raw & mask;
-        // Restore notifications we couldn't act on so they aren't lost.
-        let deferred = raw & !mask;
+        let borrowed = self.borrowed.load();
+        let dropped = self.dropped.load();
+        // Restore notifications we couldn't act on because the slot
+        // is mid-poll; they must survive until the poll finishes.
+        let deferred = raw & borrowed;
         if deferred != 0 {
             self.notified.fetch_or(deferred);
         }
-        actionable
+        raw & !borrowed & !dropped
     }
 
     /// Peek at notified bits without clearing them.
@@ -379,5 +390,41 @@ impl Clone for WakerRef {
             target: self.target.clone(),
             dropped: self.dropped.clone(),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn take_notified_discards_dropped_slot_wakes() {
+        // #943 mode-B: a stale wake on a completed (dropped) slot must
+        // be discarded, not restored — the old take-and-restore loop
+        // pinned such bits in `notified` forever.
+        let page = WakerPage::new();
+        page.initialize(3);
+        page.mark_dropped(3);
+        page.notify(3);
+        assert_eq!(page.take_notified(), 0);
+        assert_eq!(page.peek_notified(), 0, "stale wake must not be restored");
+    }
+
+    #[test]
+    fn take_notified_defers_borrowed_slot_wakes() {
+        // A wake arriving mid-poll must survive until the poll ends.
+        let page = WakerPage::new();
+        page.initialize(5);
+        page.mark_borrowed(5, true);
+        page.notify(5);
+        assert_eq!(page.take_notified(), 0);
+        assert_ne!(
+            page.peek_notified() & (1 << 5),
+            0,
+            "mid-poll wake must be deferred"
+        );
+        page.mark_borrowed(5, false);
+        assert_ne!(page.take_notified() & (1 << 5), 0);
+        assert_eq!(page.peek_notified(), 0);
     }
 }

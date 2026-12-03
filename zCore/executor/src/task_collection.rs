@@ -79,6 +79,19 @@ impl Task {
         }
     }
     pub fn poll(&self, cx: &mut Context) -> Poll<()> {
+        // #943 mode-B defense: this task's future already completed (a
+        // previous poll returned Ready and ran the completion path).
+        // A racing re-dispatch — a notification that landed in the
+        // window between `mark_borrowed(false)` and `drop_by_ref` and
+        // was taken before the dropped mask, or a slot-reuse race —
+        // must not poll the completed async fn: that traps with
+        // "async fn resumed after completion" in the driver-host
+        // worker and, through the crash handler, wedges the whole
+        // boot. Return Ready; the completion path is idempotent
+        // (`drop_by_ref` no-ops on the second run).
+        if self.finish.load(Ordering::SeqCst) {
+            return Poll::Ready(());
+        }
         self.poll_count.fetch_add(1, Ordering::Relaxed);
         let mut f = self.future.lock();
         if self.inner.lock().intr_enable {
@@ -826,6 +839,32 @@ pub mod key {
                 let slab_key = unmask_priority(key);
                 assert_eq!(slab_key, (42 << PAGE_INDEX_SHIFT) | 7);
             }
+        }
+
+        /// #943 mode-B regression: a completed task that is re-polled
+        /// by a racing re-dispatch must return Ready instead of
+        /// resuming the completed async fn (which traps with "async
+        /// fn resumed after completion" — the driver-host worker
+        /// crash that wedges the boot through the crash handler).
+        /// The guard short-circuits before any poll machinery (and
+        /// before the host-illegal intr_on/off), so this runs on the
+        /// host with the finish flag set directly.
+        #[test]
+        fn poll_after_completion_returns_ready() {
+            use crate::task_collection::Task;
+            use crate::waker_page::WakerPage;
+            let task = Task::new(async {}, DEFAULT_PRIORITY);
+            // The completion path (droper.drop_by_ref) sets the shared
+            // finish flag:
+            task.finish
+                .store(true, core::sync::atomic::Ordering::SeqCst);
+            // A racing re-dispatch polls again: must return Ready (the
+            // guard), never resume the completed future.
+            let page = WakerPage::new();
+            let waker_ref = alloc::sync::Arc::new(page.make_waker(0, &task.finish));
+            let waker = woke::waker_ref(&waker_ref);
+            let mut cx = core::task::Context::from_waker(&waker);
+            assert!(matches!(task.poll(&mut cx), core::task::Poll::Ready(())));
         }
     }
 }
