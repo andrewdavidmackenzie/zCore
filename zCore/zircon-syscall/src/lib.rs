@@ -1639,21 +1639,35 @@ impl Syscall<'_> {
         // for THREAD_SIGNAL_POLICY_EXCEPTION.
         self.thread.deliver_pending_policy_exception().await;
 
-        // Log debug I/O syscalls at trace level to avoid flooding the
-        // serial console during interactive shell sessions.
-        // Log errors at error level, success at info/trace.
+        // Log results matching Zircon's model: the console carries
+        // events, not syscall traffic (ktrace owns that on Zircon).
+        // Success results are not events; routine "expected" errors
+        // of polling/probing patterns are not events either. Only
+        // genuine anomalies surface at error level. At the previous
+        // settings — every result at info, every Err at error — a
+        // single virtcon render loop flooded ~60 lines/sec forever
+        // (SHOULD_WAIT is the EAGAIN of every port/channel poll),
+        // throttling the system (each line is a busy-waited 16550
+        // write) and burying real errors (#957).
         match (&ret, &sys_type) {
-            (_, Sys::DEBUG_WRITE | Sys::DEBUG_READ) => {
+            (
+                Err(ZxError::SHOULD_WAIT)
+                | Err(ZxError::BUFFER_TOO_SMALL)
+                | Err(ZxError::PEER_CLOSED)
+                | Err(ZxError::TIMED_OUT)
+                | Err(ZxError::NOT_FOUND)
+                | Err(ZxError::ALREADY_EXISTS),
+                _,
+            )
+            | (_, Sys::DEBUG_WRITE | Sys::DEBUG_READ) => {
                 trace!("{}|{} {:?} <= {:?}", proc_name, thread_name, sys_type, ret);
             }
-            (Err(ZxError::BAD_STATE) | Err(ZxError::TIMED_OUT), Sys::FUTEX_WAIT) => {
+            (Err(ZxError::BAD_STATE), Sys::FUTEX_WAIT) => {
                 // Contended futex wait (value changed between the
-                // userspace read and the wait) and timeouts are the
-                // NORMAL pthread-mutex retry path — under contention
-                // they fire thousands of times. Each error-level line
-                // costs ~350µs of guest time on the emulated UART, so
-                // logging them at error level floods the console and
-                // throttles the whole system (#862 log-flood livelock).
+                // userspace read and the wait) is the NORMAL
+                // pthread-mutex retry path — under contention it
+                // fires thousands of times (#862 log-flood livelock).
+                // (FUTEX_WAIT timeouts are covered by the routine arm.)
                 trace!("{}|{} {:?} <= {:?}", proc_name, thread_name, sys_type, ret);
             }
             (Err(e), Sys::VMAR_MAP) => {
@@ -1666,7 +1680,7 @@ impl Syscall<'_> {
                 error!("{}|{} {:?} <= {:?}", proc_name, thread_name, sys_type, ret);
             }
             _ => {
-                info!("{}|{} {:?} <= {:?}", proc_name, thread_name, sys_type, ret);
+                trace!("{}|{} {:?} <= {:?}", proc_name, thread_name, sys_type, ret);
             }
         }
         match ret {
