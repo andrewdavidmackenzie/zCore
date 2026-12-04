@@ -3,7 +3,7 @@ use {
     self::virtual_interrupt::*,
     crate::object::*,
     crate::signal::*,
-    alloc::{boxed::Box, sync::Arc, vec::Vec},
+    alloc::{boxed::Box, sync::Arc, sync::Weak, vec::Vec},
     bitflags::bitflags,
     core::{
         future::Future,
@@ -327,6 +327,14 @@ pub struct Interrupt {
     /// Optional callback invoked when the last handle is closed.
     /// Used by MSI interrupts to release the vector in the MsiAllocation.
     on_close: IrqLock<Option<Box<dyn FnOnce() + Send + Sync>>>,
+    /// #523/#943/#C5: weak self-reference for the deferred delivery
+    /// drain — the IRQ-context handler defers port pushes and signal
+    /// wakes to task context; the drain re-acquires the interrupt via
+    /// this weak ref (dropping the packet if destroyed meanwhile).
+    /// IrqLock for interior mutability: the weak ref is set right
+    /// after construction (Arc::get_mut is unavailable once a Weak
+    /// exists — the weak count blocks it).
+    weak_self: IrqLock<Weak<Interrupt>>,
 }
 
 #[derive(Default)]
@@ -383,7 +391,7 @@ impl Interrupt {
         if is_wake {
             flags |= InterruptFlags::WAKE_VECTOR;
         }
-        Arc::new(Interrupt {
+        let interrupt = Arc::new(Interrupt {
             base,
             has_vcpu: false,
             flags,
@@ -391,7 +399,12 @@ impl Interrupt {
             trait_: VirtualInterrupt::new(),
             wait_event: KObjectBase::new(),
             on_close: IrqLock::new(None),
-        })
+            weak_self: IrqLock::new(Weak::new()),
+        });
+        // Set the weak self-ref now that the Arc exists (interior
+        // mutability — Arc::get_mut is blocked by the weak count).
+        *interrupt.weak_self.lock() = Arc::downgrade(&interrupt);
+        interrupt
     }
 
     /// Create a new physical interrupt.
@@ -437,7 +450,11 @@ impl Interrupt {
             trait_: EventInterrupt::new(vector),
             wait_event: KObjectBase::new(),
             on_close: IrqLock::new(None),
+            weak_self: IrqLock::new(Weak::new()),
         });
+        // Weak self-ref for the deferred delivery drain (interior
+        // mutability — Arc::get_mut is blocked by the weak count).
+        *interrupt.weak_self.lock() = Arc::downgrade(&interrupt);
         let interrupt_clone = interrupt.clone();
         // Program the trigger mode/polarity BEFORE registering and
         // unmasking: the line must never fire in the wrong mode (e.g.
@@ -761,6 +778,26 @@ impl Interrupt {
     }
 
     fn handle_interrupt(&self) {
+        // #523/#943/#C5: this runs in IRQ context (the hardware IRQ
+        // dispatch chain). The port push + signal_set + wake chain
+        // below walks SIX locks with heap allocations (Port IrqLock →
+        // KObjectBase IrqLock → callbacks → WakerTarget spin::Mutex →
+        // IPI → LOCAL_APIC) — the audit's "chain A". Two hazards:
+        // (a) any same-CPU contention on the non-IRQ-disabling
+        // spin::Mutex wedges this CPU forever; (b) the wake chain
+        // (signal → waker → IPI) is exactly the path #523 found
+        // unreliable from IRQ context for the timer — packets queue
+        // but the parked waiter's wake never lands (the observed
+        // dead-keyboard signature: the EventInterrupt closure fires
+        // 1:1 with scancodes, port packets are queued, and the
+        // driver's PORT_WAIT never returns).
+        //
+        // Deferral (the #523 timer pattern, generalized): IRQ context
+        // only masks the line and records the timestamp; the port
+        // push + signal run from the executor loop's deferred drain
+        // in TASK context, where the wake chain works. Latency: the
+        // drain runs every executor iteration or within one timer
+        // tick (10ms) on an idle CPU.
         let mut inner = self.inner.lock();
         if self.flags.contains(InterruptFlags::MASK_POSTWAIT) {
             // #538: IRQ-context callback — no syscall boundary to
@@ -770,32 +807,94 @@ impl Interrupt {
             }
         }
         if inner.timestamp == 0 {
-            // Not sure ZX_CLOCK_MONOTONIC or ZX_CLOCK_UTC
             inner.timestamp = hal_impl::timer::timer_now().as_nanos() as i64;
         }
-        // Save trigger_timestamp so it survives unbind/rebind
-        // (physical interrupts never go through trigger()).
         inner.trigger_timestamp = inner.timestamp;
         match &inner.port {
             Some(port) => {
                 if inner.state != InterruptState::NeedAck {
-                    inner.packet_id = port.as_ref().push_interrupt(inner.timestamp, inner.key);
-                    if self.flags.contains(InterruptFlags::MASK_POSTWAIT) {
-                        if let Err(e) = self.trait_.mask() {
-                            error!("[interrupt] mask failed in IRQ context: {:?}", e);
-                        }
-                    }
-                    inner.timestamp = 0;
-
-                    inner.state = InterruptState::NeedAck;
+                    // Defer the port push + state transition to task
+                    // context. The strong port Arc keeps the port
+                    // alive across the drain; the weak interrupt ref
+                    // drops the packet if destroyed meanwhile.
+                    defer_interrupt_delivery(
+                        port.clone(),
+                        self.weak_self.lock().clone(),
+                        inner.timestamp,
+                        inner.key,
+                    );
                 }
             }
             None => {
-                // Wake wait() via the internal event.
-                self.wait_event.signal_set(Signal::SIGNALED);
+                // Wake wait() via the internal event — also deferred
+                // (the signal chain is the same IRQ-context hazard).
+                defer_interrupt_signal(self.weak_self.lock().clone());
                 inner.state = InterruptState::Triggered;
             }
         }
+    }
+}
+
+// ── Deferred interrupt delivery (#523/#943/#C5) ────────────────────
+
+/// A deferred port delivery: the packet push + state transition that
+/// must run in task context (see handle_interrupt).
+struct DeferredDelivery {
+    port: Arc<Port>,
+    interrupt: Weak<Interrupt>,
+    timestamp: i64,
+    key: u64,
+}
+
+/// A deferred internal-event signal (the wait() wake path).
+struct DeferredSignal {
+    interrupt: Weak<Interrupt>,
+}
+
+static DEFERRED_DELIVERIES: IrqLock<Vec<DeferredDelivery>> = IrqLock::new(Vec::new());
+static DEFERRED_SIGNALS: IrqLock<Vec<DeferredSignal>> = IrqLock::new(Vec::new());
+
+fn defer_interrupt_delivery(port: Arc<Port>, interrupt: Weak<Interrupt>, timestamp: i64, key: u64) {
+    DEFERRED_DELIVERIES.lock().push(DeferredDelivery {
+        port,
+        interrupt,
+        timestamp,
+        key,
+    });
+}
+
+fn defer_interrupt_signal(interrupt: Weak<Interrupt>) {
+    DEFERRED_SIGNALS.lock().push(DeferredSignal { interrupt });
+}
+
+/// Drain the deferred interrupt deliveries. Runs in task context
+/// (the executor loop's deferred-drain hook — see the kernel's
+/// `set_deferred_drain_fn`). Applies the port push + state
+/// transition + signal that IRQ context deferred.
+pub fn drain_deferred_interrupts() {
+    let deliveries: Vec<_> = core::mem::take(&mut *DEFERRED_DELIVERIES.lock());
+    let signals: Vec<_> = core::mem::take(&mut *DEFERRED_SIGNALS.lock());
+    for d in deliveries {
+        let Some(interrupt) = d.interrupt.upgrade() else {
+            continue; // the interrupt was destroyed — drop the packet
+        };
+        let mut inner = interrupt.inner.lock();
+        // Re-check: a destroy or a re-trigger racing the deferral.
+        if inner.state == InterruptState::NeedAck {
+            continue;
+        }
+        inner.packet_id = d.port.push_interrupt(d.timestamp, d.key);
+        if interrupt.flags.contains(InterruptFlags::MASK_POSTWAIT) {
+            let _ = interrupt.trait_.mask();
+        }
+        inner.timestamp = 0;
+        inner.state = InterruptState::NeedAck;
+    }
+    for s in signals {
+        let Some(interrupt) = s.interrupt.upgrade() else {
+            continue;
+        };
+        interrupt.wait_event.signal_set(Signal::SIGNALED);
     }
 }
 

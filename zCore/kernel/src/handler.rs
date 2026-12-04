@@ -243,3 +243,27 @@ async fn reaper_loop() {
 pub fn spawn_reaper() {
     hal_impl::thread::spawn(reaper_loop());
 }
+
+/// #943/#C5: the deferred-interrupt drain task. IRQ context defers
+/// EventInterrupt port pushes + signal wakes (audit chain A); this
+/// task applies them. A dedicated task rather than the executor-loop
+/// drain because the port push can contend the port IrqLock with a
+/// task parked inside the port's signal callbacks (audit #13) — the
+/// executor loop must never block on it; this task parks safely.
+pub fn spawn_interrupt_drain() {
+    hal_impl::thread::spawn(interrupt_drain_loop());
+}
+
+async fn interrupt_drain_loop() {
+    loop {
+        zircon_object::dev::drain_deferred_interrupts();
+        // Poll at 1ms: keyboard-class latency budget. (A futex/event
+        // wake on deferral would tighten this, but the poll keeps the
+        // task self-contained — no wake path can be lost if the
+        // deferral itself is what's being fixed.)
+        hal_impl::thread::sleep_until(
+            hal_impl::timer::timer_now() + core::time::Duration::from_millis(1),
+        )
+        .await;
+    }
+}

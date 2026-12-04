@@ -65,6 +65,13 @@ pub extern "Rust" fn primary_core_init(config: hal_impl::KernelConfig) -> ! {
         // drain itself may run under a caller's VMO lock and must not
         // drop them inline.
         zircon_object::vm::release_orphaned_mappings();
+        // NOTE: deferred interrupt deliveries (#943/#C5) are NOT
+        // drained here — the port push can contend the port IrqLock
+        // with a task parked inside the port's signal callbacks
+        // (audit #13), and blocking the executor loop on it froze
+        // the scheduler (the PortStressTest regression). They drain
+        // from a dedicated kernel task that can park safely — see
+        // spawn_interrupt_drain below.
     });
 
     #[cfg(feature = "baremetal-test")]
@@ -80,6 +87,14 @@ pub extern "Rust" fn primary_core_init(config: hal_impl::KernelConfig) -> ! {
         // a faulted CPU. Must be spawned after the executor runtimes
         // exist (primary_init → smp::boot_application_processors).
         handler::spawn_reaper();
+        // Deferred-interrupt drain task (#943/#C5): applies the port
+        // pushes + signal wakes that IRQ context deferred. A dedicated
+        // task, NOT the executor-loop drain: the port push can contend
+        // the port IrqLock with a task parked inside the port's signal
+        // callbacks (audit #13) — blocking the executor loop on it
+        // froze the scheduler (the PortStressTest regression); a task
+        // just parks and resumes.
+        handler::spawn_interrupt_drain();
         let options = boot_options();
         info!("Boot options: {:#?}", options);
         let (proc, fuchsia_userboot) = boot_init(options);
@@ -349,6 +364,10 @@ fn run_builtin_tests() -> ! {
     hal_impl::console::console_write_fmt(format_args!(
         "=== Running built-in Rust zircon-tests ===\n"
     ));
+    // The deferred-interrupt drain task (#943/#C5): interrupt tests
+    // exercise EventInterrupt port delivery, which the IRQ-context
+    // handler defers — without the drain task the packets never land.
+    handler::spawn_interrupt_drain();
     let future = async {
         zircon_tests::run_all().await;
         0i32
