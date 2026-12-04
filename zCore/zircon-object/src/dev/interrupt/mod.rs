@@ -456,23 +456,52 @@ impl Interrupt {
         // mutability — Arc::get_mut is blocked by the weak count).
         *interrupt.weak_self.lock() = Arc::downgrade(&interrupt);
         let interrupt_clone = interrupt.clone();
-        // Program the trigger mode/polarity BEFORE registering and
-        // unmasking: the line must never fire in the wrong mode (e.g.
-        // a level-low PCI GSI treated as edge-high latches the IOAPIC
-        // input — the acpi_bus "Couldn't create irq for legacy
-        // vector" NOT_SUPPORTED errors for vectors 0x10-0x17, which
-        // are all level-low PCI interrupts). Configuring first also
-        // means a configure failure leaves NOTHING registered to
-        // unwind (#949 review): the old register-then-unregister
-        // unwind could, for a vector-0 allocation request
-        // (IrqManager::register_handler treats 0 as "allocate a
-        // slot"), unregister the unrelated handler occupying slot 0.
-        if let Some((tm, pol)) = hw_mode {
-            interrupt.trait_.configure(tm, pol)?;
-        }
+        // Register FIRST, configure AFTER (#943/#C5): a registration
+        // on a line already owned by a kernel device (the boot UART
+        // on IRQ4, the APIC timer vector, …) fails here with ZERO
+        // side effects on the interrupt controller. The previous
+        // order configured the line BEFORE discovering the
+        // registration would fail — leaving a kernel-owned line
+        // reprogrammed to the REQUESTER's trigger mode. Concretely:
+        // the userspace uart16550 driver's failed
+        // zx_interrupt_create(COM1, EDGE_LOW) reprogrammed the
+        // kernel's edge-HIGH UART line to edge-low, after which the
+        // UART's interrupts never fired again — the kernel console's
+        // RX (console.cm's serial console stdin) died silently.
+        // Real Zircon rejects the create without touching the line.
         interrupt
             .trait_
             .register_handler(Box::new(move || interrupt_clone.handle_interrupt()))?;
+        // The line is ours now. Quiesce it before reprogramming the
+        // mode so it cannot fire between configure and unmask with
+        // the old mode's semantics (#949: a level-low PCI GSI
+        // briefly treated as edge-high can latch the IOAPIC input).
+        if let Err(e) = interrupt.trait_.mask() {
+            // Mask failed (kernel-internal per #538(b)) — unwind the
+            // registration this call just made before returning.
+            // (Vector-0 allocate caveat below also applies.)
+            if vector != 0 {
+                interrupt.trait_.unregister_handler()?;
+            }
+            return Err(e);
+        }
+        if let Some((tm, pol)) = hw_mode {
+            if let Err(e) = interrupt.trait_.configure(tm, pol) {
+                // Configure failed: unwind OUR registration. For an
+                // explicitly-requested vector the slot is provably
+                // ours. For the vector-0 "allocate" form, the
+                // allocated number is not written back to the
+                // interrupt's vector field — unregistering by the
+                // stale 0 could hit an unrelated handler (#949
+                // pattern) — so leak the slot instead (a rare error
+                // path; a leaked slot is recoverable, corruption is
+                // not).
+                if vector != 0 {
+                    interrupt.trait_.unregister_handler()?;
+                }
+                return Err(e);
+            }
+        }
         interrupt.trait_.unmask()?;
         Ok(interrupt)
     }
