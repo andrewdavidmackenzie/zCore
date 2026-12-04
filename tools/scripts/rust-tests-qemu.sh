@@ -37,7 +37,7 @@ case "$ARCH" in
     # distros AND macOS homebrew), falling back to common paths.
     OVMF=""
     if [ -f "tools/scripts/find-ovmf.sh" ]; then
-        OVMF=$(. tools/scripts/find-ovmf.sh && find_ovmf 2>/dev/null)
+        OVMF=$(. tools/scripts/find-ovmf.sh && find_ovmf 2>/dev/null || true)
     fi
     for candidate in \
       /usr/share/ovmf/OVMF.fd \
