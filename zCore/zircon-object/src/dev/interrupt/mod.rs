@@ -479,17 +479,26 @@ impl Interrupt {
         if let Err(e) = interrupt.trait_.mask() {
             // Mask failed (kernel-internal per #538(b)) — unwind the
             // registration this call just made before returning.
-            interrupt.trait_.unregister_handler()?;
+            // (Vector-0 allocate caveat below also applies.)
+            if vector != 0 {
+                interrupt.trait_.unregister_handler()?;
+            }
             return Err(e);
         }
         if let Some((tm, pol)) = hw_mode {
             if let Err(e) = interrupt.trait_.configure(tm, pol) {
-                // Configure failed: unwind OUR registration (the slot
-                // is ours — this register call allocated it — so
-                // unregistering cannot touch an unrelated handler;
-                // that vector-0 ambiguity was the hazard the old
-                // register-then-unregister order tripped over).
-                interrupt.trait_.unregister_handler()?;
+                // Configure failed: unwind OUR registration. For an
+                // explicitly-requested vector the slot is provably
+                // ours. For the vector-0 "allocate" form, the
+                // allocated number is not written back to the
+                // interrupt's vector field — unregistering by the
+                // stale 0 could hit an unrelated handler (#949
+                // pattern) — so leak the slot instead (a rare error
+                // path; a leaked slot is recoverable, corruption is
+                // not).
+                if vector != 0 {
+                    interrupt.trait_.unregister_handler()?;
+                }
                 return Err(e);
             }
         }
