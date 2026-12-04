@@ -257,12 +257,15 @@ pub fn spawn_interrupt_drain() {
 async fn interrupt_drain_loop() {
     loop {
         zircon_object::dev::drain_deferred_interrupts();
-        // Poll at 1ms: keyboard-class latency budget. (A futex/event
-        // wake on deferral would tighten this, but the poll keeps the
-        // task self-contained — no wake path can be lost if the
-        // deferral itself is what's being fixed.)
+        // Poll at the natural timer-tick rate (10ms): keyboard-class
+        // latency budget, and — critically — no EXTRA timer pressure.
+        // A 1ms poll made the naive timer fire at 1kHz (100× the
+        // tick rate), churning the NAIVE_TIMER IrqLock and the
+        // scheduler; the petal avx-test (xsave context switching
+        // under preemption) hung under that pressure. 10ms adds zero
+        // timers beyond the tick the system already takes.
         hal_impl::thread::sleep_until(
-            hal_impl::timer::timer_now() + core::time::Duration::from_millis(1),
+            hal_impl::timer::timer_now() + core::time::Duration::from_millis(10),
         )
         .await;
     }

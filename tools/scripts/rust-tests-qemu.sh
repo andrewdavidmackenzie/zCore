@@ -33,8 +33,12 @@ case "$ARCH" in
     ;;
   x86_64)
     KERNEL="target/${CONFIG}/release/boot.img"
-    # Find OVMF firmware — location varies by distro
+    # Find OVMF firmware — use the repo's finder (handles Linux
+    # distros AND macOS homebrew), falling back to common paths.
     OVMF=""
+    if [ -f "tools/scripts/find-ovmf.sh" ]; then
+        OVMF=$(. tools/scripts/find-ovmf.sh && find_ovmf 2>/dev/null)
+    fi
     for candidate in \
       /usr/share/ovmf/OVMF.fd \
       /usr/share/OVMF/OVMF_CODE.fd \
@@ -55,7 +59,7 @@ case "$ARCH" in
       -machine q35 -cpu qemu64,+fsgsbase -smp "$CORES"
       -drive "format=raw,file=$KERNEL"
       -serial mon:stdio
-      -bios "$OVMF"
+      -drive if=pflash,format=raw,readonly=on,file="$OVMF"
     )
     ;;
   riscv64)
