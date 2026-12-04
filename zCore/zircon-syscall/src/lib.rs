@@ -1659,7 +1659,7 @@ impl Syscall<'_> {
                 | Err(ZxError::ALREADY_EXISTS),
                 _,
             )
-            | (_, Sys::DEBUG_WRITE | Sys::DEBUG_READ) => {
+            | (Ok(_), Sys::DEBUG_WRITE | Sys::DEBUG_READ) => {
                 trace!("{}|{} {:?} <= {:?}", proc_name, thread_name, sys_type, ret);
             }
             (Err(ZxError::BAD_STATE), Sys::FUTEX_WAIT) => {
