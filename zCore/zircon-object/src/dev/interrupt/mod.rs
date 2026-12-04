@@ -476,7 +476,12 @@ impl Interrupt {
         // mode so it cannot fire between configure and unmask with
         // the old mode's semantics (#949: a level-low PCI GSI
         // briefly treated as edge-high can latch the IOAPIC input).
-        interrupt.trait_.mask()?;
+        if let Err(e) = interrupt.trait_.mask() {
+            // Mask failed (kernel-internal per #538(b)) — unwind the
+            // registration this call just made before returning.
+            interrupt.trait_.unregister_handler()?;
+            return Err(e);
+        }
         if let Some((tm, pol)) = hw_mode {
             if let Err(e) = interrupt.trait_.configure(tm, pol) {
                 // Configure failed: unwind OUR registration (the slot
