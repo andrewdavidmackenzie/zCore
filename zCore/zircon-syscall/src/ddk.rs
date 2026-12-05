@@ -543,6 +543,15 @@ impl Syscall<'_> {
         if len == 0 {
             return Err(ZxError::INVALID_ARGS);
         }
+        // The x86 I/O port space ends at 0x10000. The bootstrap ioport
+        // resource is a ranged root (accepts any sub-range), so the
+        // syscall itself must reject requests that extend past the
+        // hardware end — `ioports_allow` silently truncates them
+        // otherwise, "succeeding" while granting only part of the
+        // request.
+        if io_addr as u64 + len as u64 > 0x1_0000 {
+            return Err(ZxError::OUT_OF_RANGE);
+        }
         #[cfg(not(all(target_arch = "x86_64", target_os = "none")))]
         {
             Err(ZxError::NOT_SUPPORTED)
@@ -568,6 +577,11 @@ impl Syscall<'_> {
         )?;
         if len == 0 {
             return Err(ZxError::INVALID_ARGS);
+        }
+        // Mirror the request-side bound: a range past the hardware end
+        // was never grantable as a whole.
+        if io_addr as u64 + len as u64 > 0x1_0000 {
+            return Err(ZxError::OUT_OF_RANGE);
         }
         #[cfg(not(all(target_arch = "x86_64", target_os = "none")))]
         {
@@ -758,6 +772,13 @@ impl Syscall<'_> {
             })
         };
         if let Err(e) = setup_result {
+            // new_msi registered a vector handler whose closure retains
+            // the interrupt (interrupt → trait_ → handler → interrupt):
+            // no handle exists to break the cycle via last-close, and
+            // the vector's handler slot would keep firing into a dead
+            // object. Destroy first (unregisters the handler), then
+            // return the vector to the allocation.
+            let _ = interrupt.destroy();
             alloc.release_vector(msi_id);
             return Err(e);
         }

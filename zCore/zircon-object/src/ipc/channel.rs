@@ -204,7 +204,13 @@ impl Channel {
             return Err(e);
         }
         drop(peer);
-        let result = receiver.await.unwrap();
+        // The receiver wrapper closes a buffered-but-unread reply on
+        // drop: if the caller abandons the call (timeout, kill, cancel)
+        // after the reply was sent but before it was read, the oneshot
+        // buffer holds a message whose handles carry transfer credits —
+        // dropping it bare would leak them.
+        let mut receiver = CallReplyReceiver(receiver);
+        let result = (&mut receiver.0).await.unwrap();
         // Reply received successfully — disarm the guard.
         guard.disarm();
         result
@@ -304,6 +310,36 @@ impl Drop for CallReplyGuard {
     fn drop(&mut self) {
         if self.armed {
             self.channel.call_reply.lock().remove(&self.txid);
+        }
+    }
+}
+
+/// A call-reply oneshot receiver that releases a buffered-but-unread
+/// reply's in-transit handle credits on drop.
+///
+/// `Channel::call` parks at `receiver.await`. If the caller abandons
+/// the call (timeout, kill, cancel) AFTER the peer's `write` delivered
+/// the reply into the oneshot but BEFORE it was read, the buffer holds
+/// a message whose handles carry transfer count credits — dropping the
+/// receiver bare discards it and leaks them. This wrapper closes the
+/// message so an abandoned reply behaves like a closed handle,
+/// matching Fuchsia's MessagePacket destruction on call teardown.
+///
+/// The complementary window (reply sent AFTER the receiver dropped) is
+/// handled by `write`'s failed-send branch, which closes the
+/// undelivered reply. The guard removes the `call_reply` entry first
+/// (declaration order), so at most one of the two paths sees any
+/// given reply.
+struct CallReplyReceiver(oneshot::Receiver<ZxResult<T>>);
+
+impl Drop for CallReplyReceiver {
+    fn drop(&mut self) {
+        // Ok(Some(reply)): a reply was buffered but never read — close it.
+        // Ok(None) / Err(Canceled): nothing was delivered. An Err reply
+        // carries no handles (the peer's write() failed the call), so
+        // only the Ok arm needs cleanup.
+        if let Ok(Some(Ok(mut msg))) = self.0.try_recv() {
+            msg.close_in_transit_handles();
         }
     }
 }

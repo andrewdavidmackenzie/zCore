@@ -65,14 +65,24 @@ impl Syscall<'_> {
             channel.read()?
         };
 
-        actual_bytes.write_if_not_null(msg.data.len() as u32)?;
-        actual_handles.write_if_not_null(msg.handles.len() as u32)?;
+        actual_bytes
+            .write_if_not_null(msg.data.len() as u32)
+            .inspect_err(|_| msg.close_in_transit_handles())?;
+        actual_handles
+            .write_if_not_null(msg.handles.len() as u32)
+            .inspect_err(|_| msg.close_in_transit_handles())?;
         if num_bytes < msg.data.len() as u32 || num_handles < msg.handles.len() as u32 {
             // Message is being discarded — close in-transit handles.
             msg.close_in_transit_handles();
             return Err(ZxError::BUFFER_TOO_SMALL);
         }
-        bytes.write_array(msg.data.as_slice())?;
+        bytes.write_array(msg.data.as_slice()).map_err(|e| {
+            // The message was already consumed from the channel; a
+            // failed user copy must not leak its in-transit count
+            // credits (close them like a discarded message).
+            msg.close_in_transit_handles();
+            user_buffer_write_error(e)
+        })?;
         // Fire cancel tokens from the sender's process, matching
         // Fuchsia's dispatcher->Cancel(handle) in msg_get_handles
         // before adding handles to the receiver's table.
@@ -276,7 +286,18 @@ impl Syscall<'_> {
             cancel_senders: wr_cancel_senders,
         };
 
-        let cancel_token = proc.get_cancel_token(handle_value)?;
+        let cancel_token = match proc.get_cancel_token(handle_value) {
+            Ok(token) => token,
+            Err(e) => {
+                // The write-side handles were already consumed from the
+                // table; a failed token lookup must release their
+                // in-transit credits.
+                let mut wr_handles = wr_msg.handles;
+                let mut wr_senders = wr_msg.cancel_senders;
+                ipc::close_transferred_handles(&mut wr_handles, &mut wr_senders);
+                return Err(e);
+            }
+        };
         let future = channel.call(wr_msg);
         pin_mut!(future);
         self.thread.set_blocking_state(ThreadState::BlockedChannel);
@@ -290,8 +311,12 @@ impl Syscall<'_> {
             )
             .await?;
 
-        actual_bytes.write(rd_msg.data.len() as u32)?;
-        actual_handles.write(rd_msg.handles.len() as u32)?;
+        actual_bytes
+            .write(rd_msg.data.len() as u32)
+            .inspect_err(|_| rd_msg.close_in_transit_handles())?;
+        actual_handles
+            .write(rd_msg.handles.len() as u32)
+            .inspect_err(|_| rd_msg.close_in_transit_handles())?;
         if args.rd_num_bytes < rd_msg.data.len() as u32
             || args.rd_num_handles < rd_msg.handles.len() as u32
         {
@@ -300,13 +325,28 @@ impl Syscall<'_> {
             rd_msg.close_in_transit_handles();
             return Err(ZxError::BUFFER_TOO_SMALL);
         }
-        args.rd_bytes.write_array(rd_msg.data.as_slice())?;
+        args.rd_bytes
+            .write_array(rd_msg.data.as_slice())
+            .map_err(|e| {
+                // The reply was already consumed from the channel; a
+                // failed user copy must not leak its in-transit count
+                // credits.
+                rd_msg.close_in_transit_handles();
+                user_buffer_write_error(e)
+            })?;
         // Fire cancel tokens from the sender's process.
         for sender in rd_msg.cancel_senders {
             let _ = sender.send(());
         }
-        args.rd_handles
-            .write_array(&proc.add_handles_for_transfer(rd_msg.handles))?;
+        let rd_values = proc.add_handles_for_transfer(rd_msg.handles);
+        if let Err(e) = args.rd_handles.write_array(&rd_values) {
+            // Copy-out failed after the handles entered the table:
+            // remove them so their credits are released.
+            for &v in &rd_values {
+                let _ = proc.remove_handle(v);
+            }
+            return Err(user_buffer_write_error(e));
+        }
         Ok(())
     }
 
@@ -498,7 +538,18 @@ impl Syscall<'_> {
             ipc::close_transferred_handles(&mut handles, &mut cancel_senders);
             return Err(e);
         }
-        let channel = proc.get_object_with_rights::<Channel>(handle, Rights::WRITE)?;
+        // The dispositions were processed before this lookup (Fuchsia
+        // consumes MOVE handles regardless of other errors), so a
+        // failed lookup must close the collected in-transit handles —
+        // release their count credits, matching a closed-handle
+        // teardown. Returning with `?` here would leak the credits.
+        let channel = match proc.get_object_with_rights::<Channel>(handle, Rights::WRITE) {
+            Ok(channel) => channel,
+            Err(e) => {
+                ipc::close_transferred_handles(&mut handles, &mut cancel_senders);
+                return Err(e);
+            }
+        };
         let result = channel.write(MessagePacket {
             data,
             handles,
@@ -639,7 +690,16 @@ impl Syscall<'_> {
             ipc::close_transferred_handles(&mut handles, &mut wr_cancel_senders);
             return Err(ZxError::OUT_OF_RANGE);
         }
-        let cancel_token = proc.get_cancel_token(handle_value)?;
+        let cancel_token = match proc.get_cancel_token(handle_value) {
+            Ok(token) => token,
+            Err(e) => {
+                // Another thread closed the channel between the lookup
+                // above and here: the collected MOVE handles must not
+                // keep their transfer credits.
+                ipc::close_transferred_handles(&mut handles, &mut wr_cancel_senders);
+                return Err(e);
+            }
+        };
         let wr_msg = MessagePacket {
             data,
             handles,
@@ -657,8 +717,12 @@ impl Syscall<'_> {
                 Some(cancel_token),
             )
             .await?;
-        actual_bytes.write(rd_msg.data.len() as u32)?;
-        actual_handles.write(rd_msg.handles.len() as u32)?;
+        actual_bytes
+            .write(rd_msg.data.len() as u32)
+            .inspect_err(|_| rd_msg.close_in_transit_handles())?;
+        actual_handles
+            .write(rd_msg.handles.len() as u32)
+            .inspect_err(|_| rd_msg.close_in_transit_handles())?;
         if args.rd_num_bytes < rd_msg.data.len() as u32
             || args.rd_num_handles < rd_msg.handles.len() as u32
         {
@@ -667,7 +731,15 @@ impl Syscall<'_> {
             rd_msg.close_in_transit_handles();
             return Err(ZxError::BUFFER_TOO_SMALL);
         }
-        args.rd_bytes.write_array(rd_msg.data.as_slice())?;
+        args.rd_bytes
+            .write_array(rd_msg.data.as_slice())
+            .map_err(|e| {
+                // The reply was already consumed from the channel; a
+                // failed user copy must not leak its in-transit count
+                // credits.
+                rd_msg.close_in_transit_handles();
+                user_buffer_write_error(e)
+            })?;
         let handle_infos: Vec<HandleInfo> = rd_msg
             .handles
             .into_iter()
@@ -680,7 +752,15 @@ impl Syscall<'_> {
                 info
             })
             .collect();
-        args.rd_handles.write_array(&handle_infos)?;
+        if let Err(e) = args.rd_handles.write_array(&handle_infos) {
+            // Copy-out failed after the handles entered the table:
+            // remove them (releasing their credits) like the read
+            // path's copy-out failure does.
+            for info in &handle_infos {
+                let _ = proc.remove_handle(info.handle);
+            }
+            return Err(user_buffer_write_error(e));
+        }
         Ok(())
     }
 

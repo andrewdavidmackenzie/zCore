@@ -51,7 +51,8 @@ Boot the **real Fuchsia kernel** with the byte-identical image zCore uses:
 - Boot shim: `kernel.phys32/linux-x86-boot-shim.bin` from the
   fuchsia-legacy build tree (`../fuchsia-legacy/.../out/bringup.x64-balanced`)
 - QEMU: `-kernel <shim> -initrd <zbi>` + the same machine flags zCore uses
-- Script: `/tmp/opencode/pci-baseline.sh` (recreate from git history if gone)
+- Script: `tools/scripts/fuchsia-pci-baseline.sh` (same boot + `info pci` dump,
+  with the full QEMU command line; needs `../fuchsia-legacy` or FUCHSIA_LEGACY)
 
 Then diff behavior: `ps` over both serial consoles, `info pci` via QEMU
 monitor (`/tmp/opencode/pci-boot.sh`), FIDL decodes. This methodology cracked
