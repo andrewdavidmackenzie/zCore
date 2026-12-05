@@ -140,10 +140,12 @@ impl KernelHandler for ZcoreKernelHandler {
                     // thread's death, and abandons the faulted poll
                     // (the CPU keeps scheduling; the reaper completes
                     // the teardown in task context).
-                    error!(
-                        "[pf] unresolvable kernel page fault: {:?} vaddr(0x{:x}) flags({:?})",
-                        err, fault_vaddr, access_flags
-                    );
+                    // #965 review: no logging here — the faulting
+                    // code may hold CONSOLE_WRITER on this CPU, and a
+                    // lock-taking write would spin forever before the
+                    // lock-free fatal dump could run. The dispatcher
+                    // prints the fault context via the early console
+                    // alongside the dump.
                     false
                 }
             }
