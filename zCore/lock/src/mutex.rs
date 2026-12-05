@@ -126,6 +126,11 @@ pub struct KernelMutex<T: ?Sized> {
     /// (see `lock`) to name the holder in the serial log.
     holder_cpu: core::sync::atomic::AtomicUsize,
     holder_loc: core::sync::atomic::AtomicUsize,
+    /// #943: acquisition generation. The release path clears the
+    /// holder fields only when the generation still matches its own
+    /// acquisition — a new holder that acquired in between keeps its
+    /// attribution (see `Drop for KernelMutexGuard`).
+    holder_gen: core::sync::atomic::AtomicUsize,
     /// #862/#523 diagnostics: total do_yield() calls from contended
     /// acquisitions on this mutex (drives the stuck-holder report).
     stuck_yields: core::sync::atomic::AtomicUsize,
@@ -142,6 +147,7 @@ impl<T> KernelMutex<T> {
             locked: AtomicBool::new(false),
             holder_cpu: core::sync::atomic::AtomicUsize::new(0),
             holder_loc: core::sync::atomic::AtomicUsize::new(0),
+            holder_gen: core::sync::atomic::AtomicUsize::new(0),
             stuck_yields: core::sync::atomic::AtomicUsize::new(0),
             data: UnsafeCell::new(val),
         }
@@ -158,10 +164,12 @@ impl<T: ?Sized> KernelMutex<T> {
     /// `loc` is the caller's `Location::caller()` captured under
     /// `#[track_caller]` at the acquisition site.
     #[inline]
-    fn record_holder(&self, loc: &'static core::panic::Location<'static>) {
+    fn record_holder(&self, loc: &'static core::panic::Location<'static>) -> usize {
+        let gen = self.holder_gen.fetch_add(1, Ordering::Relaxed) + 1;
         self.holder_cpu.store(current_cpu(), Ordering::Relaxed);
         self.holder_loc
             .store(loc as *const _ as usize, Ordering::Relaxed);
+        gen
     }
 
     /// Format the holder's acquisition site for the stuck-lock report.
@@ -218,8 +226,8 @@ impl<T: ?Sized> KernelMutex<T> {
                 .compare_exchange_weak(false, true, Ordering::Acquire, Ordering::Relaxed)
                 .is_ok()
             {
-                self.record_holder(core::panic::Location::caller());
-                return KernelMutexGuard { mutex: self };
+                let gen = self.record_holder(core::panic::Location::caller());
+                return KernelMutexGuard { mutex: self, gen };
             }
 
             #[cfg(target_os = "none")]
@@ -284,8 +292,8 @@ impl<T: ?Sized> KernelMutex<T> {
                             )
                             .is_ok()
                         {
-                            self.record_holder(core::panic::Location::caller());
-                            return KernelMutexGuard { mutex: self };
+                            let gen = self.record_holder(core::panic::Location::caller());
+                            return KernelMutexGuard { mutex: self, gen };
                         }
                         nested_spins += 1;
                         if nested_spins >= NESTED_SPIN_MAX_ITERS {
@@ -399,8 +407,8 @@ impl<T: ?Sized> KernelMutex<T> {
             .compare_exchange(false, true, Ordering::Acquire, Ordering::Relaxed)
             .is_ok()
         {
-            self.record_holder(core::panic::Location::caller());
-            Some(KernelMutexGuard { mutex: self })
+            let gen = self.record_holder(core::panic::Location::caller());
+            Some(KernelMutexGuard { mutex: self, gen })
         } else {
             None
         }
@@ -423,6 +431,9 @@ impl<T: ?Sized> KernelMutex<T> {
 /// RAII guard that releases the mutex on drop.
 pub struct KernelMutexGuard<'a, T: ?Sized> {
     mutex: &'a KernelMutex<T>,
+    /// #943: the acquisition generation this guard's release must
+    /// match to clear the holder attribution.
+    gen: usize,
 }
 
 impl<T: ?Sized> Deref for KernelMutexGuard<'_, T> {
@@ -444,9 +455,21 @@ impl<T: ?Sized> DerefMut for KernelMutexGuard<'_, T> {
 
 impl<T: ?Sized> Drop for KernelMutexGuard<'_, T> {
     fn drop(&mut self) {
-        self.mutex.holder_cpu.store(0, Ordering::Relaxed);
-        self.mutex.holder_loc.store(0, Ordering::Relaxed);
+        // #943: release the lock FIRST. The old order (clear the
+        // holder attribution, then unlock) left a window where a
+        // spinner's stuck-report saw a LOCKED mutex with cleared
+        // holder fields — misattributing a half-released lock as
+        // "held by cpu=0 at <unknown>" (observed live: a holder
+        // suspended between the two stores during the #943 wedge
+        // forensics). Releasing first closes that window; a stuck
+        // report can now only fire on a genuinely held lock.
         self.mutex.locked.store(false, Ordering::Release);
+        // Clear the attribution only if no new holder acquired in the
+        // meantime — otherwise we would clobber ITS record.
+        if self.mutex.holder_gen.load(Ordering::Relaxed) == self.gen {
+            self.mutex.holder_cpu.store(0, Ordering::Relaxed);
+            self.mutex.holder_loc.store(0, Ordering::Relaxed);
+        }
     }
 }
 
