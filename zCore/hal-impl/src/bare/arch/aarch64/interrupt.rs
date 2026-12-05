@@ -13,17 +13,6 @@ hal_fn_impl! {
         }
 
         fn handle_irq(vector: usize) {
-            // #967: SGI 0 is the IPI vector (send_ipi routes the
-            // wake/shootdown signal here). Apply any in-flight TLB
-            // shootdown and ack — strictly lock-free, so senders may
-            // hold VMO/page-table locks while waiting. Falls through
-            // to the controller dispatch: it performs the GIC EOI (an
-            // un-EOI'd SGI blocks all subsequent equal-or-lower-
-            // priority delivery — the timer dies and the system
-            // freezes).
-            if vector == 0 {
-                crate::common::vm::handle_tlb_ipi();
-            }
             // #538: no registered IRQ controller means no further
             // interrupt delivery either — drop the vector and log
             // rather than panicking in interrupt context.

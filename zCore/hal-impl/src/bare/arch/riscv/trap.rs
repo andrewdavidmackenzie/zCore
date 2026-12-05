@@ -1,5 +1,6 @@
 use crate::thread::{get_current_thread, set_current_thread};
-use crate::MMUFlags;
+use crate::{IpiReason, MMUFlags};
+use alloc::vec::Vec;
 use hal::TrapReason;
 use riscv::register::scause;
 use trapframe::TrapFrame;
@@ -45,12 +46,11 @@ pub(super) fn super_soft() {
     unsafe {
         core::arch::asm!("csrc sip, {}", in(reg) 1 << 1); // bit 1 = SSIP
     }
-    // #967: the soft interrupt is the IPI vector — apply any
-    // in-flight TLB shootdown and ack (strictly lock-free; senders
-    // may hold VMO/page-table locks while waiting). Replaces the old
-    // debug-only drain of the reason queue (the handler keys off
-    // PENDING_ACK and never touches the queue).
-    crate::common::vm::handle_tlb_ipi();
+    let reasons: Vec<IpiReason> = crate::interrupt::ipi_reason()
+        .iter()
+        .map(|x| IpiReason::from(*x))
+        .collect();
+    debug!("Interrupt::SupervisorSoft, reason = {:?}", reasons);
 }
 
 #[no_mangle]
