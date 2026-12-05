@@ -53,7 +53,7 @@ export PATH=$(shell printenv PATH):$(CURDIR)/.build-cache/target/$(ARCH)/$(ARCH)
 	list-products list-boards flash petal-test petal-tests \
 	debug-qemu debug-lldb debug-x86-qemu debug-x86-gdb \
 	pre-push pre-push-quick core-tests core-tests-build \
-	fuchsia-check fuchsia-run fuchsia-test fuchsia-display-test fuchsia-import \
+	fuchsia-check fuchsia-run fuchsia-test fuchsia-display-test fuchsia-boot-loop fuchsia-import \
 	boot-logo uefi-firmware
 
 # List available products and boards (like fx list-products / list-boards).
@@ -1085,3 +1085,11 @@ fuchsia-test:
 # fuchsia-bringup headlessly; screendumps in target/fuchsia/display/.
 fuchsia-display-test:
 	@tools/scripts/fuchsia-display-test.sh
+
+# Boot-loop measurement (#523 D1): boot fuchsia-bringup RUNS times and
+# report each outcome plus the guest/wall time to 'Bootup completed'.
+# Serves #943 reliability (the boot freeze shows as reason=frozen) and
+# #956 perf (MODE=baseline boots real Fuchsia with the same image for
+# the 1:1 comparison). Usage: make fuchsia-boot-loop [RUNS=10] [MODE=baseline]
+fuchsia-boot-loop:
+	@tools/scripts/fuchsia-boot-loop.sh $(or $(MODE),zcore) $(or $(RUNS),5)
