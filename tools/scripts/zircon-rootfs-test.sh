@@ -65,7 +65,7 @@ ZBI="target/petal/${ARCH}/petal.zbi"
 
 # Build the kernel with rootfs ROOTPROC set to /bin/hello
 USERSTART_ELF="$(pwd)/$USERSTART" \
-  PETAL_ZBI="$(pwd)/$ZBI" \
+  USERSPACE_ZBI="$(pwd)/$ZBI" \
   ZCORE_CMDLINE="LOG=${LOG:-info} ROOTPROC=/bin/hello" \
   cargo zcore-build -m "$CONFIG"
 

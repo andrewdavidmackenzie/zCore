@@ -122,7 +122,7 @@ stdlib `compression.zstd`, falling back to the `zstd(1)` CLI.
 
 The **`fuchsia-bringup` product** (`configs/products/fuchsia-bringup.toml`)
 builds a Zircon-only kernel that embeds these artifacts at build time
-(`USERSTART_ELF` → userboot, `PETAL_ZBI` → fuchsia.zbi, `VDSO_BIN` →
+(`USERSTART_ELF` → userboot, `USERSPACE_ZBI` → fuchsia.zbi, `VDSO_BIN` →
 vdso — the same prebuilt-binary pattern as `core-tests`):
 
 ```bash

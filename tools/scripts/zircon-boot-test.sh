@@ -90,7 +90,7 @@ if [ "$ARCH" = "aarch64" ]; then
 
   # Build kernel with default ROOTPROC
   USERSTART_ELF="$(pwd)/$USERSTART" \
-    PETAL_ZBI="$(pwd)/$ZBI" \
+    USERSPACE_ZBI="$(pwd)/$ZBI" \
     ZCORE_CMDLINE="LOG=${LOG:-info} ROOTPROC=/bin/hello" \
     cargo zcore-build -m "$CONFIG"
 
@@ -160,7 +160,7 @@ run_test() {
     local ZBI="target/petal/${ARCH}/petal.zbi"
 
     if ! USERSTART_ELF="$(pwd)/$USERSTART" \
-      PETAL_ZBI="$(pwd)/$ZBI" \
+      USERSPACE_ZBI="$(pwd)/$ZBI" \
       ZCORE_CMDLINE="LOG=${LOG:-info}" \
       cargo zcore-build -m "$CONFIG"; then
       echo "FAIL: kernel build failed for '$bin_name'"
