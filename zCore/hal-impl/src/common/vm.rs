@@ -131,6 +131,24 @@ const KERNEL_HALF_BASE: usize = 0xFFFF_8000_0000_0000;
 static SHOOTDOWN_LOCK: spin::Mutex<()> = spin::Mutex::new(());
 static PENDING_ACK: AtomicU64 = AtomicU64::new(0);
 
+/// Whether cross-CPU shootdowns can complete on this machine: set
+/// once, by the arch driver init that wires the IPI handler
+/// (`handle_tlb_ipi`). On arches without the wiring (aarch64/riscv64
+/// today — they also do not record tables in ACTIVE_PAGE_TABLE), the
+/// shootdown is a no-op: sending IPIs nobody acks would stall every
+/// caller for the full ack timeout (observed as a deterministic
+/// aarch64 petal freeze — each >16-page unmap_cont broadcast burned
+/// the timeout). The latent stale-remote-TLB window remains on those
+/// arches, documented here, until their table tracking lands.
+static TLB_SHOOTDOWN_SUPPORTED: core::sync::atomic::AtomicBool =
+    core::sync::atomic::AtomicBool::new(false);
+
+/// Enable cross-CPU TLB shootdowns (arch driver init, after the IPI
+/// handler is wired). Call once during boot.
+pub fn enable_tlb_shootdown() {
+    TLB_SHOOTDOWN_SUPPORTED.store(true, core::sync::atomic::Ordering::Release);
+}
+
 /// The ack-wait budget, in spin iterations. Generous: targets ack
 /// from their IPI handlers within microseconds unless wedged in a
 /// long interrupt-disabled section; exceeding this indicates a
@@ -140,6 +158,9 @@ const SHOOTDOWN_WAIT_LIMIT: u64 = 200_000_000;
 #[cfg(not(feature = "libos"))]
 pub fn tlb_shootdown(table_phys: PhysAddr, vaddr: Option<usize>) {
     use core::sync::atomic::Ordering;
+    if !TLB_SHOOTDOWN_SUPPORTED.load(Ordering::Acquire) {
+        return;
+    }
     let broadcast = match vaddr {
         None => true,
         Some(v) => v >= KERNEL_HALF_BASE,

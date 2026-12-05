@@ -104,6 +104,9 @@ pub(super) fn init() -> DeviceResult {
         trap::X86_INT_IPI_WAKEUP,
         Box::new(crate::common::vm::handle_tlb_ipi),
     )?;
+    // #967: with the IPI handler wired, cross-CPU TLB shootdowns can
+    // complete — enable them (a no-op gate on arches without wiring).
+    crate::common::vm::enable_tlb_shootdown();
 
     warn!("Measuring CPU frequency...");
     use x2apic::lapic::{TimerDivide, TimerMode};
