@@ -213,8 +213,17 @@ fn kernel_trap_fatal(reason: &'static str, tf: &TrapFrame) -> ! {
     // but an instruction at the very end of a mapped page may be
     // followed by an unmapped one — clamp the read to the page
     // boundary instead of assuming 8 readable bytes (#523 review).
+    // #965 review: unresolvable kernel PAGE faults now also route
+    // here, including instruction-fetch faults whose RIP is itself
+    // unmapped — reading code bytes there would take a nested fault
+    // and lose the original dump. Skip the read for those.
+    let insn_fetch_fault = tf.trap_num == 0x0e && (tf.error_code & 0x10) != 0;
     let page_avail = 4096 - (tf.rip & 0xfff);
-    let n = page_avail.min(8);
+    let n = if insn_fetch_fault {
+        0
+    } else {
+        page_avail.min(8)
+    };
     let mut code = [0u8; 8];
     unsafe { core::ptr::copy_nonoverlapping(tf.rip as *const u8, code.as_mut_ptr(), n) };
     let cpu = super::cpu::cpu_id();
@@ -371,7 +380,22 @@ pub extern "C" fn trap_handler(tf: &mut TrapFrame) {
                 }
                 return;
             }
-            crate::KHANDLER.handle_page_fault(vaddr, flags);
+            // #943: an unresolvable KERNEL-mode page fault must not
+            // panic (the panic handler's loop froze the CPU and leaked
+            // its locks, cascading system-wide). Take the kernel-trap-
+            // fatal path: full frame dump, staged thread death, and
+            // abandon the faulted poll — the CPU keeps scheduling.
+            if !crate::KHANDLER.handle_page_fault(vaddr, flags) {
+                // Fault context via the LOCK-FREE early console — the
+                // faulting code may hold CONSOLE_WRITER, and a
+                // lock-taking write would spin here forever (#965
+                // review). The dump prints rip/regs but not the fault
+                // address, so the context goes on this line.
+                crate::hal_fn::console::console_write_early(
+                    "[ktrap] kernel page fault: not resolvable by any VMAR\n",
+                );
+                kernel_trap_fatal("unresolvable kernel page fault", tf);
+            }
         }
         TrapReason::Interrupt(vector) => {
             crate::interrupt::handle_irq(vector);

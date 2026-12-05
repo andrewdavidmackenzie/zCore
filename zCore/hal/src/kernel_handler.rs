@@ -63,9 +63,22 @@ pub trait KernelHandler: Send + Sync + 'static {
         // unoverridden dealloc is degraded but alive.
     }
 
-    /// Handle kernel mode page fault.
-    fn handle_page_fault(&self, _fault_vaddr: VirtAddr, _access_flags: MMUFlags) {
-        // do nothing
+    /// Handle a page fault (kernel or user mode).
+    ///
+    /// Returns `true` when the fault was resolved, deferred (a
+    /// user-mode fault is re-processed by the loader's trap handling),
+    /// or otherwise handled — and `false` when it is an UNRESOLVABLE
+    /// KERNEL-mode fault. The caller (the arch trap dispatcher) routes
+    /// `false` to its kernel-trap-fatal path: dump the trap frame,
+    /// stage the current thread's death, and abandon the faulted poll
+    /// so the CPU keeps scheduling. Returning `false` must NOT panic:
+    /// #943 — a `panic!` here froze the CPU in the panic handler's
+    /// infinite loop, leaking every lock the faulted poll held and
+    /// cascading system-wide (the frames-BTreeMap corruption's
+    /// observed failure mode).
+    fn handle_page_fault(&self, _fault_vaddr: VirtAddr, _access_flags: MMUFlags) -> bool {
+        // do nothing — treated as handled
+        true
     }
 
     /// Try to handle a page fault, returning true if resolved.

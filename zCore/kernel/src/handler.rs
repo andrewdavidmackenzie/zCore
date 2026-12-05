@@ -102,11 +102,17 @@ impl KernelHandler for ZcoreKernelHandler {
         hal_impl::memory::frame_dealloc(paddr);
     }
 
-    fn handle_page_fault(&self, fault_vaddr: usize, access_flags: MMUFlags) {
-        if let Some(thread) = hal_impl::thread::get_current_thread() {
-            let thread = thread.downcast::<Thread>().unwrap();
-            let vmar = thread.proc().vmar();
-            if let Err(err) = vmar.handle_page_fault(fault_vaddr, access_flags) {
+    fn handle_page_fault(&self, fault_vaddr: usize, access_flags: MMUFlags) -> bool {
+        let Some(thread) = hal_impl::thread::get_current_thread() else {
+            // No current thread (kernel-private context): unresolvable —
+            // let the dispatcher take the kernel-trap-fatal path.
+            return false;
+        };
+        let thread = thread.downcast::<Thread>().unwrap();
+        let vmar = thread.proc().vmar();
+        match vmar.handle_page_fault(fault_vaddr, access_flags) {
+            Ok(()) => true,
+            Err(err) => {
                 use zircon_object::ZxError;
                 if access_flags.contains(MMUFlags::USER) {
                     // User-mode page faults: do NOT kill the process here.
@@ -115,23 +121,34 @@ impl KernelHandler for ZcoreKernelHandler {
                     // returns, call handle_page_fault again, and properly
                     // deliver a FatalPageFault exception through the
                     // exception channel. This gives user-space exception
-                    // handlers (e.g., WaitForCrash in tests) a chance to
+                    // handlers (e.g. WaitForCrash in tests) a chance to
                     // intercept the fault before the process is killed.
                     //
                     // SHOULD_WAIT means a pager-backed page needs to be
                     // supplied — also handled at the loader level.
-                } else if err != ZxError::SHOULD_WAIT {
-                    panic!(
-                        "handle kernel page fault error: {:?} vaddr(0x{:x}) flags({:?})",
-                        err, fault_vaddr, access_flags
-                    );
+                    true
+                } else if err == ZxError::SHOULD_WAIT {
+                    // Kernel-mode fault on a pager-backed page: the
+                    // loader-level retry path supplies it.
+                    true
+                } else {
+                    // Unresolvable kernel-mode fault. #943: do NOT panic
+                    // — the panic handler's infinite loop froze this CPU,
+                    // leaked every lock the faulted poll held, and
+                    // cascaded system-wide. Return false so the trap
+                    // dispatcher dumps the full frame, stages the
+                    // thread's death, and abandons the faulted poll
+                    // (the CPU keeps scheduling; the reaper completes
+                    // the teardown in task context).
+                    // #965 review: no logging here — the faulting
+                    // code may hold CONSOLE_WRITER on this CPU, and a
+                    // lock-taking write would spin forever before the
+                    // lock-free fatal dump could run. The dispatcher
+                    // prints the fault context via the early console
+                    // alongside the dump.
+                    false
                 }
             }
-        } else {
-            panic!(
-                "page fault from kernel private address 0x{:x}, flags = {:?}",
-                fault_vaddr, access_flags
-            );
         }
     }
 
