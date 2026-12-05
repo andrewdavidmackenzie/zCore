@@ -75,10 +75,15 @@ OVMF="$(find_ovmf)"
 # setsid isolates QEMU from terminal signals where available (util-linux
 # on Linux); macOS has no setsid, so fall back to a plain background
 # launch — the PID recorded below is killed by the cleanup trap either way.
-SETSID=()
-command -v setsid >/dev/null 2>&1 && SETSID=(setsid)
+# Build the launch prefix as a never-empty array: macOS ships bash 3.2,
+# where expanding an empty array under `set -u` is an unbound-variable error.
+if command -v setsid >/dev/null 2>&1; then
+    LAUNCH=(setsid nohup)
+else
+    LAUNCH=(nohup)
+fi
 
-"${SETSID[@]}" nohup qemu-system-x86_64 -m 2G -no-reboot \
+"${LAUNCH[@]}" qemu-system-x86_64 -m 2G -no-reboot \
     -display none -nographic -smp 8 -machine q35 -cpu Skylake-Client,-check \
     -serial "file:$LOG" \
     -monitor "unix:$MON,server,nowait" \
