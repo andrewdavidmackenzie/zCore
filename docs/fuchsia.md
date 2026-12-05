@@ -136,3 +136,55 @@ yet apply its `REL`/`RELR` relocations or resolve its `libzircon.so`
 references (RODSO-style loading), and still sends the old processargs
 bootstrap instead of the handles-only two-message protocol. That is
 Phase C (`run_userboot()` launcher).
+
+## Phase C / C5 — the virtual text terminal on zCore
+
+Phase C boots the bringup userspace on zCore (real userboot →
+component_manager → bootstrap components). C1–C4 landed in #919 (+ the
+#924 boot-reliability fix); **C5 — the virtual text terminal in the QEMU
+display window — is verified working** (rendering + keyboard), not the
+GUI stack (no scenic/flutter/vulkan).
+
+### Seeing it interactively
+
+```bash
+cargo xtask qemu -m fuchsia-bringup.qemu-x86_64 --display gtk   # or sdl
+```
+
+Once `driver_manager` prints `Bootup completed`, the display window shows
+virtcon's tab strip and the Fuchsia logo. Alt+F<n> switches terminals
+(the index is the tab number):
+
+| Keys | Terminal |
+|------|----------|
+| Alt+F1 | `<0>` debuglog |
+| Alt+F2 | `<1>` logo |
+| Alt+F3 | `<2>` shell (a real `sh` session) |
+| Alt+Tab / Alt+Shift+Tab | next / previous terminal |
+
+Alt+F3 gives an interactive shell: typing goes PS/2 → i8042 → input
+driver → virtcon pty → `sh`, and the output is rendered back into the
+framebuffer. The serial console (via `zx_debug_read`/`zx_debug_write`)
+stays available as the debug fallback alongside the display.
+
+### Automated verification
+
+```bash
+make fuchsia-display-test
+```
+
+This boots `fuchsia-bringup` headlessly with a QEMU monitor socket,
+waits for `Bootup completed`, then asserts against `screendump` frames
+(saved as PPM in `target/fuchsia/display/`):
+
+1. the framebuffer is non-black — virtcon rendered the logo tab;
+2. an injected `Alt+F3` switches to the shell tab (logo content gone,
+   prompt drawn) — the PS/2 keyboard path works;
+3. typed keys echo into the terminal and `echo c5-ok` + Enter renders
+   the command output — the full input/output round-trip works.
+
+The rendering is 1:1 with the real-Fuchsia baseline: booting the
+byte-identical bringup ZBI on the real Zircon kernel and on zCore, the
+`<1> logo` frame differs only in the `<0> debuglog` tab's "has new
+output" highlight (a timing-dependent indicator), pixel-identical
+otherwise.
