@@ -312,6 +312,93 @@ pub(crate) fn local_task_collection() -> Option<&'static Arc<TaskCollection>> {
     tc_map.get(&crate::arch::cpu_id())
 }
 
+/// #943: throttled, capped demote for kernel-work parks of the
+/// strong executor.
+///
+/// Kernel work that yields outside a task poll — the deferred-callback
+/// drain at `Executor::run`'s idle branch, trap-resumed paths — parks
+/// the strong executor mid-work with `task_id == 0`. The #950 liveness
+/// check (`is_running_future` == `task_id != 0`) misreads such a park
+/// as the halt dance's idle park: no demote, an empty `weak_executors`
+/// list, and the runtime ping-pongs loop-top ↔ the suspended poll
+/// forever — `take_task` never runs again on that CPU, every other
+/// task starves (including whichever task holds the lock the parked
+/// work is spinning on), and the CPU freezes with the
+/// `[frozen] scan#K ... weak=0` signature (the ~30% boot flake; a
+/// holder was even observed suspended mid-release, between the
+/// guard's holder-field clears and the `locked = false` store).
+///
+/// Demoting such parks restores liveness (a fresh strong executor runs
+/// `take_task`; the weak-resume loop returns to the parked work AND
+/// the starved holder), but an unconditioned demote is its own failure
+/// mode: when the contended lock never releases, every fresh strong
+/// executor re-enters the same work, parks, and is demoted again — an
+/// unbounded demote→park cycle that exhausts the executor stack pool
+/// (`Alloction Stack Failed`) and cascades system-wide.
+///
+/// Guard rails:
+/// - Halt-dance parks carry `is_cpu_halted() == true` (set before
+///   their `sched_yield`): exempt — an idle CPU must not spawn
+///   executors.
+/// - A kernel-work park (`task_id == 0`, not halted) demotes only
+///   after `DEMOTE_THROTTLE` consecutive parks with no task dispatch
+///   in between (the ping-pong signature), so healthy systems never
+///   demote and wedged ones demote at a bounded rate.
+/// - No demote once `weak_executors` reaches `WEAK_CAP`: the CPU
+///   degrades to the pre-#943 ping-pong instead of exhausting the
+///   stack pool machine-wide.
+static NO_DISPATCH_PARKS: [core::sync::atomic::AtomicU64; 64] = {
+    const ZERO: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
+    [ZERO; 64]
+};
+
+/// Per-CPU count of task-poll dispatches (incremented by
+/// `Executor::run` after every `task.poll`). `run_until_idle` compares
+/// it across strong-executor switch returns to detect the ping-pong:
+/// parks piling up with no dispatch in between.
+pub(crate) static DISPATCH_COUNT: [core::sync::atomic::AtomicU64; 64] = {
+    const ZERO: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
+    [ZERO; 64]
+};
+
+/// Consecutive no-dispatch parks before a kernel-work park may demote.
+const DEMOTE_THROTTLE: u64 = 20;
+/// Hard cap on weak executors per CPU: beyond this, no further demotes
+/// (the CPU degrades to the ping-pong wedge rather than exhausting the
+/// executor stack pool system-wide).
+const WEAK_CAP: usize = 64;
+
+/// Record a task-poll dispatch on the current CPU (resets the
+/// no-dispatch park streak).
+pub(crate) fn note_dispatch() {
+    let cpu = crate::arch::cpu_id() as usize;
+    if cpu < 64 {
+        DISPATCH_COUNT[cpu].fetch_add(1, core::sync::atomic::Ordering::Relaxed);
+        NO_DISPATCH_PARKS[cpu].store(0, core::sync::atomic::Ordering::Relaxed);
+    }
+}
+
+/// #943: whether the strong executor's just-returned park should
+/// demote it. Called once per strong-executor switch return.
+/// `dispatched_last_round` is whether a task poll ran since the
+/// previous return (the ping-pong detector's input).
+fn should_demote_kernel_work_park(dispatched_last_round: bool, weak_len: usize) -> bool {
+    let cpu = crate::arch::cpu_id() as usize;
+    if cpu >= 64 {
+        return false;
+    }
+    if dispatched_last_round {
+        NO_DISPATCH_PARKS[cpu].store(0, core::sync::atomic::Ordering::Relaxed);
+        return false;
+    }
+    // The halt dance parks with the halted flag set: an idle park.
+    if crate::is_cpu_halted(cpu as u8) {
+        return false;
+    }
+    let n = NO_DISPATCH_PARKS[cpu].fetch_add(1, core::sync::atomic::Ordering::Relaxed) + 1;
+    n >= DEMOTE_THROTTLE && weak_len < WEAK_CAP
+}
+
 /// #943: executor-liveness watchdog, called from the timer path.
 ///
 /// Every scan-path diagnostic (the `[stuck]` dumps, the `scan:` prints)
@@ -364,6 +451,9 @@ pub fn watchdog_tick() {
 // per-cpu scheduler.
 pub fn run_until_idle() -> bool {
     debug!("run_until_idle");
+    // #943: the previous strong-executor switch return's dispatch
+    // count (the ping-pong detector's baseline).
+    let mut last_dispatch_count = 0u64;
     loop {
         // Disable interrupts before locking the runtime. The timer
         // interrupt handler calls sched_yield → get_current_runtime,
@@ -388,6 +478,12 @@ pub fn run_until_idle() -> bool {
         // Re-acquire runtime lock (still under intr_off).
         runtime = get_current_runtime();
         runtime.current_executor = None;
+        // #943 ping-pong detector input: did a task poll run since the
+        // previous strong-executor switch return?
+        let dispatch_now = DISPATCH_COUNT[(crate::arch::cpu_id() as usize).min(63)]
+            .load(core::sync::atomic::Ordering::Relaxed);
+        let dispatched_last_round = dispatch_now != last_dispatch_count;
+        last_dispatch_count = dispatch_now;
         // #943 liveness: a demoted (weak) executor may be parked
         // mid-poll holding a KernelMutex — spin-yield contention or a
         // preemption at syscall return demoted it, and only the
@@ -416,7 +512,15 @@ pub fn run_until_idle() -> bool {
         // kernel locks, etc.), demote it to a weak executor and create
         // a fresh strong executor. Fall through to run all weak
         // executors so the preempted one can finish and release locks.
-        if runtime.strong_executor.is_running_future() {
+        // #943: besides mid-poll parks (`is_running_future`), demote a
+        // THROTTLED, CAPPED class of kernel-work parks: `task_id == 0`,
+        // not the halt dance (not halted), part of a no-dispatch
+        // ping-pong — the signature of the deferred-callback drain (or
+        // any kernel work) spinning on a lock held by a task this CPU
+        // can no longer dispatch. See should_demote_kernel_work_park.
+        if runtime.strong_executor.is_running_future()
+            || should_demote_kernel_work_park(dispatched_last_round, runtime.weak_executors.len())
+        {
             if runtime.strong_executor.is_abandoned() {
                 // #909: the poll was abandoned by a kernel-trap fatal
                 // path (abandon_current_poll) — its saved context
