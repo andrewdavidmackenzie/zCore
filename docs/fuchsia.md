@@ -129,10 +129,70 @@ vdso — the same prebuilt-binary pattern as `core-tests`):
 cargo xtask qemu -m fuchsia-bringup.qemu-x86_64
 ```
 
-**Current state (end of Phase B):** the kernel boots, loads Fuchsia's
-userboot as the first process, maps the vDSO and ZBI VMO, and starts
-the thread. userboot then faults (`#UD`) because the kernel does not
-yet apply its `REL`/`RELR` relocations or resolve its `libzircon.so`
-references (RODSO-style loading), and still sends the old processargs
-bootstrap instead of the handles-only two-message protocol. That is
-Phase C (`run_userboot()` launcher).
+**State at the end of Phase B (historical — superseded by Phase C):** the
+kernel boots, loads Fuchsia's userboot as the first process, maps the vDSO
+and ZBI VMO, and starts the thread. At that point userboot faulted (`#UD`)
+because the kernel did not yet apply its `REL`/`RELR` relocations or resolve
+its `libzircon.so` references (RODSO-style loading), and still sent the old
+processargs bootstrap instead of the handles-only two-message protocol. That
+was the Phase C (`run_userboot()` launcher) work, now complete.
+
+## Phase C / C5 — the virtual text terminal on zCore
+
+Phase C boots the bringup userspace on zCore (real userboot →
+component_manager → bootstrap components). C1–C4 landed in #919 (+ the
+#924 boot-reliability fix); **C5 — the virtual text terminal in the QEMU
+display window — is verified working** (rendering + keyboard), not the
+GUI stack (no scenic/flutter/vulkan).
+
+### Seeing it interactively
+
+```bash
+cargo xtask qemu -m fuchsia-bringup.qemu-x86_64 --display gtk   # or sdl
+```
+
+Once `driver_manager` prints `Bootup completed`, the display window shows
+virtcon's tab strip and the Fuchsia logo. Alt+F<n> switches terminals
+(the index is the tab number):
+
+| Keys | Terminal |
+|------|----------|
+| Alt+F1 | `<0>` debuglog |
+| Alt+F2 | `<1>` logo |
+| Alt+F3 | `<2>` shell (a real `sh` session) |
+| Alt+Tab / Alt+Shift+Tab | next / previous terminal |
+
+Alt+F3 gives an interactive shell: typing goes PS/2 → i8042 → input
+driver → virtcon pty → `sh`, and the output is rendered back into the
+framebuffer. Note that with `--display` xtask redirects the serial port to
+the output-only log `qemu-serial.log` (`tools/xtask/src/build.rs`), so
+serial input is not available on that invocation; for an interactive
+serial console instead, run without `--display` (headless, serial on
+stdio).
+
+### Automated verification
+
+```bash
+make fuchsia-display-test
+```
+
+This boots `fuchsia-bringup` headlessly with a QEMU monitor socket,
+waits for `Bootup completed`, then asserts against `screendump` frames
+(saved as PPM in `target/fuchsia/display/`):
+
+1. the framebuffer is non-black — virtcon rendered the logo tab;
+2. an injected `Alt+F3` switches to the shell tab (logo content gone,
+   prompt drawn) — the PS/2 keyboard path works;
+3. typed keys echo into the terminal, and after Enter the output row is
+   **content-checked**: the rendered glyph cells must be bit-identical to
+   the same `c5-ok` glyphs echoed on the command row (an error line or a
+   dropped keystroke fails the check — pixel counts alone would not).
+
+The test also reports the known `#943` `[frozen]` boot freeze explicitly
+instead of masking it.
+
+The rendering is 1:1 with the real-Fuchsia baseline: booting the
+byte-identical bringup ZBI on the real Zircon kernel and on zCore, the
+`<1> logo` frame differs only in the `<0> debuglog` tab's "has new
+output" highlight (a timing-dependent indicator), pixel-identical
+otherwise.

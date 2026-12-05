@@ -53,7 +53,7 @@ export PATH=$(shell printenv PATH):$(CURDIR)/.build-cache/target/$(ARCH)/$(ARCH)
 	list-products list-boards flash petal-test petal-tests \
 	debug-qemu debug-lldb debug-x86-qemu debug-x86-gdb \
 	pre-push pre-push-quick core-tests core-tests-build \
-	fuchsia-check fuchsia-run fuchsia-test fuchsia-import \
+	fuchsia-check fuchsia-run fuchsia-test fuchsia-display-test fuchsia-import \
 	boot-logo uefi-firmware
 
 # List available products and boards (like fx list-products / list-boards).
@@ -1078,3 +1078,10 @@ fuchsia-run:
 # Log saved to target/fuchsia/serial.log.
 fuchsia-test:
 	@tools/scripts/fuchsia-test.sh
+
+# Automated: verify the #523 C5 virtual terminal on zCore — virtcon
+# renders to the framebuffer AND accepts PS/2 keyboard input (Alt+F3
+# tab switch, typed command echo, executed output). Boots
+# fuchsia-bringup headlessly; screendumps in target/fuchsia/display/.
+fuchsia-display-test:
+	@tools/scripts/fuchsia-display-test.sh
