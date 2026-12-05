@@ -191,6 +191,17 @@ impl Executor {
                 // while idle — the #955 interrupt-drain task's own
                 // sleep wake arrives this way).
                 crate::runtime::run_deferred_drain();
+                // #943 review: a drain-context park demoted this
+                // executor; after the (resumed) drain returns, a WEAK
+                // executor must retire like the poll paths do —
+                // otherwise it loops the halt dance forever, staying
+                // in weak_executors (the idle-CPU spin + retained
+                // stack: only a completed poll or this check kills a
+                // weak executor).
+                if let ExecutorState::WEAK = self.state {
+                    self.state = ExecutorState::KILLED;
+                    return;
+                }
             } else {
                 // #523/#829 deferred-wake drain, idle-path position:
                 // with the queue empty, drain before the halt dance so
@@ -203,6 +214,13 @@ impl Executor {
                 // gets polled), and the weak-resume loop returns to
                 // the parked drain.
                 crate::runtime::run_deferred_drain();
+                // #943 review: same retirement as the poll-path drain
+                // above — a resumed drain-owner that was demoted must
+                // not re-enter the halt dance.
+                if let ExecutorState::WEAK = self.state {
+                    self.state = ExecutorState::KILLED;
+                    return;
+                }
                 // #523 lost-wake-safe halt dance: mark this CPU
                 // halted BEFORE the final pre-halt scan. A wake
                 // racing this window either sees halted=true and
@@ -256,8 +274,15 @@ impl Executor {
                 drop(runtime);
                 if task_num == 0 {
                     crate::runtime::sched_yield();
+                    // #943 review: the halt-dance flag must not
+                    // outlive the yield exit — a stale `halted` on the
+                    // next idle iteration would misclassify that
+                    // iteration's drain park as an idle halt park and
+                    // hide it from the demote throttle.
+                    crate::set_cpu_halted(self.task_collection_cpu(), false);
                 } else if weak_executor != 0 {
                     crate::runtime::sched_yield();
+                    crate::set_cpu_halted(self.task_collection_cpu(), false);
                 } else {
                     // Work stealing: steal a task from another CPU's
                     // collection. The migration is atomic with respect
@@ -269,6 +294,10 @@ impl Executor {
                             crate::cpu_stats(crate::arch::cpu_id() as usize)
                                 .stolen_tasks
                                 .fetch_add(1, core::sync::atomic::Ordering::Relaxed);
+                            // #943 review: leaving the halt dance via
+                            // the steal exit — clear the flag (same
+                            // rationale as the yield exits above).
+                            crate::set_cpu_halted(self.task_collection_cpu(), false);
                             continue;
                         }
                     }
