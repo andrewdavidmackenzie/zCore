@@ -2933,46 +2933,77 @@ impl Drop for VmObject {
                 }
             }
         }
-        let mut inner = self.inner.lock();
-        let parent = match inner.parent.upgrade() {
-            Some(parent) => parent,
-            None => return,
+        // #943: the reparent path runs with ONE wrapper lock held at a
+        // time (collect-then-act). The previous shape held
+        // `self.inner` across the children's locks (re-pointing) and
+        // `parent.inner` across the children's locks and signal
+        // callbacks (adoption) — a same-type ABBA between two
+        // concurrent drops (one dropping the parent, one dropping the
+        // child: parent-across-child vs child-across-parent) that
+        // deadlocked both holders, stalling the boot with
+        // `[mutex-stuck] ... vmo/mod.rs:2953` while the system
+        // otherwise stayed alive (2/12 boots post-executor-fix).
+        let self_koid = self.base.id;
+        // Phase 1 (under `self.inner` only): collect the children and
+        // the parent.
+        let (parent, mut my_children) = {
+            let mut inner = self.inner.lock();
+            let parent = match inner.parent.upgrade() {
+                Some(parent) => parent,
+                None => return,
+            };
+            let children: Vec<_> = core::mem::take(&mut inner.children);
+            (parent, children)
         };
-        for child in inner.children.iter() {
+        // `self.inner` is released here.
+        // Phase 2 (under each child's lock only): re-point the
+        // surviving children at the grandparent. A concurrent
+        // `add_child` to one of these children serializes on that
+        // child's own lock, exactly as before.
+        let mut kids: Vec<Arc<VmObject>> = Vec::new();
+        for child in my_children.drain(..) {
             if let Some(child) = child.upgrade() {
                 child.inner.lock().parent = Arc::downgrade(&parent);
+                kids.push(child);
             }
         }
-        // Save our children and koid, then drop our lock before
-        // acquiring parent's lock. This avoids self-deadlock when
-        // the parent's children list includes us: we'd try to
-        // re-lock ourselves when iterating the parent's children.
-        let self_koid = self.base.id;
-        let my_children: Vec<_> = core::mem::take(&mut inner.children);
-        drop(inner);
-        let mut parent_inner = parent.inner.lock();
-        let children = &mut parent_inner.children;
-        // Move our children to the parent.
-        children.extend(my_children);
-        // Remove ourselves and dead entries from the parent's children list.
-        children.retain(|c| c.upgrade().is_some_and(|c| c.base.id != self_koid));
-        // Check remaining children for ZERO_CHILDREN signal.
-        for child in children.iter() {
-            if let Some(child) = child.upgrade() {
-                // Don't lock children that might be us (already filtered
-                // out above, but be safe). Skip locking the parent too.
-                if child.base.id == parent.base.id {
-                    continue;
-                }
+        // Phase 3 (under `parent.inner` only): adopt the children,
+        // drop ourselves and dead entries, and collect the survivors
+        // plus the parent's zero-children decision.
+        let (survivors, parent_now_empty) = {
+            let mut parent_inner = parent.inner.lock();
+            let children = &mut parent_inner.children;
+            // Move our children to the parent.
+            children.extend(kids.iter().map(Arc::downgrade));
+            // Remove ourselves and dead entries from the parent's children list.
+            children.retain(|c| c.upgrade().is_some_and(|c| c.base.id != self_koid));
+            let survivors: Vec<Arc<VmObject>> = children
+                .iter()
+                .filter_map(|c| c.upgrade())
+                .filter(|c| c.base.id != parent.base.id)
+                .collect();
+            let now_empty = children.is_empty();
+            (survivors, now_empty)
+        };
+        // `parent.inner` is released here.
+        // Phase 4 (under each child's lock only): prune dead entries
+        // and fire ZERO_CHILDREN. The child's emptiness decision is
+        // atomic w.r.t. `add_child` on that child (which takes the
+        // child's own lock to push), so firing outside the parent's
+        // lock preserves the original semantics without the ABBA.
+        for child in &survivors {
+            let is_empty = {
                 let mut child_inner = child.inner.lock();
                 child_inner.children.retain(|c| c.strong_count() != 0);
-                if child_inner.children.is_empty() {
-                    child.base.signal_set(Signal::VMO_ZERO_CHILDREN);
-                }
+                child_inner.children.is_empty()
+            };
+            if is_empty {
+                child.base.signal_set(Signal::VMO_ZERO_CHILDREN);
             }
         }
-        // Non-zero to zero?
-        if children.is_empty() {
+        // Non-zero to zero? (decided under the parent's lock above;
+        // fired after release — same edge as before for waiters.)
+        if parent_now_empty {
             parent.base.signal_set(Signal::VMO_ZERO_CHILDREN);
         }
     }
