@@ -678,7 +678,23 @@ impl Syscall<'_> {
             }
         }
         alloc.use_vector(msi_id)?;
-        let interrupt = Interrupt::new_virtual();
+        // Back the interrupt with its MSI vector when the allocation
+        // has a real platform backend: the device's MSI/MSI-X entry
+        // (written below) targets `base_irq + msi_id`, which is the
+        // Local APIC vector the block allocated. Registering the
+        // handler there connects the hardware delivery — previously
+        // every MSI interrupt was a pure virtual object that never
+        // fired, hanging drivers that wait for their first device
+        // interrupt in Start() (ahci) or servicing none afterwards.
+        // base_irq == 0 means msi_alloc_block had no backend (the
+        // allocation is software-only) — keep the old virtual
+        // behavior there.
+        let msi_range = alloc.base_irq()..alloc.base_irq() + alloc.count() as usize;
+        let interrupt = if msi_range.start != 0 {
+            Interrupt::new_msi(msi_range, msi_id as usize)?
+        } else {
+            Interrupt::new_virtual()
+        };
         // Set up the capability structure and on-close callback.
         // If any VMO operation fails, release the vector before returning.
         let setup_result = if is_msix {

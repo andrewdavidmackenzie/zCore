@@ -1,5 +1,6 @@
 use {
     self::event_interrupt::*,
+    self::msi_interrupt::*,
     self::virtual_interrupt::*,
     crate::object::*,
     crate::signal::*,
@@ -270,6 +271,7 @@ impl Future for WaitEventFuture<'_> {
 }
 
 mod event_interrupt;
+mod msi_interrupt;
 mod virtual_interrupt;
 
 trait InterruptTrait: Sync + Send {
@@ -405,6 +407,38 @@ impl Interrupt {
         // mutability — Arc::get_mut is blocked by the weak count).
         *interrupt.weak_self.lock() = Arc::downgrade(&interrupt);
         interrupt
+    }
+
+    /// Create a new MSI interrupt backed by a vector from an
+    /// allocated MSI block (`zx_msi_allocate` → `zx_msi_create`).
+    ///
+    /// The device delivers MSIs straight to a Local APIC vector, so
+    /// the handler is registered at the block's vector
+    /// (`block.start + msi_id`) rather than through an IOAPIC GSI.
+    /// Delivery runs through `handle_interrupt` — the deferred-drain
+    /// path — so both port-bound and `zx_interrupt_wait` consumers
+    /// work, exactly like physical line interrupts.
+    pub fn new_msi(block: core::ops::Range<usize>, msi_id: usize) -> ZxResult<Arc<Self>> {
+        let interrupt = Arc::new(Interrupt {
+            base: KObjectBase::new(),
+            has_vcpu: false,
+            flags: InterruptFlags::empty(),
+            inner: Default::default(),
+            trait_: MsiInterrupt::new(block, msi_id),
+            wait_event: KObjectBase::new(),
+            on_close: IrqLock::new(None),
+            weak_self: IrqLock::new(Weak::new()),
+        });
+        *interrupt.weak_self.lock() = Arc::downgrade(&interrupt);
+        // Register FIRST (an unregistered vector would silently drop
+        // every MSI the device sends). The closure runs in IRQ
+        // context — handle_interrupt defers the port push / wake to
+        // task context (#523/#943/#C5).
+        let interrupt_clone = interrupt.clone();
+        interrupt
+            .trait_
+            .register_handler(Box::new(move || interrupt_clone.handle_interrupt()))?;
+        Ok(interrupt)
     }
 
     /// Create a new physical interrupt.
