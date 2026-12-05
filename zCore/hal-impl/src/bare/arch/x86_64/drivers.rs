@@ -102,7 +102,7 @@ pub(super) fn init() -> DeviceResult {
     // must stay below the timer's priority class.)
     irq.register_fixed_vector_handler(
         trap::X86_INT_IPI_WAKEUP,
-        Box::new(|| crate::common::vm::handle_tlb_ipi()),
+        Box::new(crate::common::vm::handle_tlb_ipi),
     )?;
 
     warn!("Measuring CPU frequency...");
