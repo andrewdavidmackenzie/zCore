@@ -27,10 +27,11 @@ source "$(dirname "$0")/fuchsia-env.sh"
 fuchsia_resolve_images
 fuchsia_qemu_args
 
-# TCG (no KVM) is ~10x slower than KVM; scale the timeout.
-if [ "$FUCHSIA_KVM" != 1 ]; then
+# TCG (no KVM/HVF) is ~10x slower than accelerated runs; scale the
+# timeout. HVF on macOS and KVM on Linux both run at full speed.
+if [ "$FUCHSIA_KVM" != 1 ] && [ "$FUCHSIA_HVF" != 1 ]; then
     TIMEOUT=$((TIMEOUT * 8))
-    echo "fuchsia-test: no KVM, timeout scaled to ${TIMEOUT}s"
+    echo "fuchsia-test: no KVM/HVF, timeout scaled to ${TIMEOUT}s"
 fi
 
 LOG_DIR="$ZCORE_ROOT/target/fuchsia"
