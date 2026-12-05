@@ -1,6 +1,8 @@
 use {
     super::*,
     alloc::vec::Vec,
+    futures::channel::oneshot,
+    zircon_object::ipc,
     zircon_object::{
         ipc::{Channel, MessagePacket},
         object::{obj_type, HandleInfo},
@@ -144,20 +146,33 @@ impl Syscall<'_> {
         // always consumed by channel_write regardless of subsequent errors.
         // Use remove_handles_for_transfer: does NOT fire cancel tokens
         // or decrement handle counts. The handles are "in transit".
-        let (handles, cancel_senders) = if !handle_values.is_empty() {
+        let (mut handles, mut cancel_senders) = if !handle_values.is_empty() {
             proc.remove_handles_for_transfer(&handle_values)?
         } else {
             (alloc::vec::Vec::new(), alloc::vec::Vec::new())
         };
+        // From here on, failure paths must close the in-transit
+        // handles (release their count credits) — MOVE semantics
+        // consumed them from the table and a failed write closes
+        // handles.
         if handles.len() > 64 {
+            ipc::close_transferred_handles(&mut handles, &mut cancel_senders);
             return Err(ZxError::OUT_OF_RANGE);
         }
         if transfer_self {
+            ipc::close_transferred_handles(&mut handles, &mut cancel_senders);
             return Err(ZxError::NOT_SUPPORTED);
         }
-        let channel = channel?;
+        let channel = match channel {
+            Ok(c) => c,
+            Err(e) => {
+                ipc::close_transferred_handles(&mut handles, &mut cancel_senders);
+                return Err(e);
+            }
+        };
         for handle in handles.iter() {
             if !handle.rights.contains(Rights::TRANSFER) {
+                ipc::close_transferred_handles(&mut handles, &mut cancel_senders);
                 return Err(ZxError::ACCESS_DENIED);
             }
         }
@@ -239,12 +254,17 @@ impl Syscall<'_> {
         }
         let (wr_handles, wr_cancel_senders) = {
             let handles = args.wr_handles.read_array(args.wr_num_handles as usize)?;
-            let (handles, senders) = proc.remove_handles_for_transfer(&handles)?;
+            let (mut handles, mut senders) = proc.remove_handles_for_transfer(&handles)?;
+            // Failure paths here must close the in-transit handles
+            // (release their count credits) — they were consumed from
+            // the table.
             if handles.len() > 64 {
+                ipc::close_transferred_handles(&mut handles, &mut senders);
                 return Err(ZxError::OUT_OF_RANGE);
             }
             for handle in handles.iter() {
                 if !handle.rights.contains(Rights::TRANSFER) {
+                    ipc::close_transferred_handles(&mut handles, &mut senders);
                     return Err(ZxError::ACCESS_DENIED);
                 }
             }
@@ -260,7 +280,7 @@ impl Syscall<'_> {
         let future = channel.call(wr_msg);
         pin_mut!(future);
         self.thread.set_blocking_state(ThreadState::BlockedChannel);
-        let rd_msg: MessagePacket = self
+        let mut rd_msg: MessagePacket = self
             .thread
             .blocking_run_uninterruptible(
                 future,
@@ -275,6 +295,9 @@ impl Syscall<'_> {
         if args.rd_num_bytes < rd_msg.data.len() as u32
             || args.rd_num_handles < rd_msg.handles.len() as u32
         {
+            // The reply message is discarded — close its in-transit
+            // handles instead of leaking their count credits.
+            rd_msg.close_in_transit_handles();
             return Err(ZxError::BUFFER_TOO_SMALL);
         }
         args.rd_bytes.write_array(rd_msg.data.as_slice())?;
@@ -335,6 +358,9 @@ impl Syscall<'_> {
         // MOVE handles are always consumed regardless of other errors.
         let mut dispositions = user_handles.read_array(num_handles as usize)?;
         let mut handles: Vec<Handle> = Vec::new();
+        // Cancel tokens from the senders' tables for the transferred
+        // handles; fired on channel_read, dropped with the packet.
+        let mut cancel_senders: Vec<oneshot::Sender<()>> = Vec::new();
         let mut ret: ZxResult = Ok(());
         for disposition in dispositions.iter_mut() {
             if let Ok((object, src_rights)) = proc.get_dyn_object_and_rights(disposition.handle) {
@@ -360,9 +386,21 @@ impl Syscall<'_> {
                                 ret = Err(ZxError::INVALID_ARGS);
                             }
                             // MOVE semantics: the source handle is
-                            // consumed even when the disposition fails.
+                            // consumed even when the disposition fails —
+                            // consumed-and-discarded, so close it
+                            // transit-style (release its count credit,
+                            // fire its cancel tokens).
                             if disposition.op != ZX_HANDLE_OP_DUP {
-                                let _ = proc.remove_handle(disposition.handle);
+                                if let Ok((removed, senders)) =
+                                    proc.remove_handle_for_transfer(disposition.handle)
+                                {
+                                    let mut removed_handles = alloc::vec![removed];
+                                    let mut senders = senders;
+                                    ipc::close_transferred_handles(
+                                        &mut removed_handles,
+                                        &mut senders,
+                                    );
+                                }
                             }
                             continue;
                         }
@@ -370,6 +408,13 @@ impl Syscall<'_> {
                 } else {
                     src_rights
                 };
+                if disposition.op == ZX_HANDLE_OP_DUP {
+                    // DUP: the source handle stays in its table; the
+                    // duplicated handle carries its OWN count credit
+                    // (the receiver's add_handle_for_transfer does not
+                    // increment), so the count tracks both copies.
+                    object.inc_handle_count();
+                }
                 let new_handle = Handle::new(object, new_rights);
                 if disposition.op != ZX_HANDLE_OP_DUP {
                     // #913: guarded by the get_dyn_object_and_rights
@@ -377,12 +422,27 @@ impl Syscall<'_> {
                     // in the same array fails the get after the first
                     // MOVE consumed it) — degrade defensively instead
                     // of unwrapping.
-                    if proc.remove_handle(disposition.handle).is_err() {
-                        disposition.result = ZxError::BAD_HANDLE as _;
-                        if ret.is_ok() {
-                            ret = Err(ZxError::BAD_HANDLE);
+                    //
+                    // In-transit removal (no count decrement, no
+                    // zero-handle hooks): the handle moves into the
+                    // message, keeping its count credit until the
+                    // receiver reads it or the message is discarded.
+                    // The close-path `remove_handle` here transiently
+                    // drove the count to zero mid-transfer, spuriously
+                    // firing `on_zero_handles` — destroying Interrupt
+                    // objects (MSI interrupts transferred in FIDL
+                    // replies died with INTERRUPT_BIND/WAIT
+                    // ZX_ERR_CANCELED, killing the e1000/ahci drivers)
+                    // and unregistering Resource regions.
+                    match proc.remove_handle_for_transfer(disposition.handle) {
+                        Ok((_, senders)) => cancel_senders.extend(senders),
+                        Err(_) => {
+                            disposition.result = ZxError::BAD_HANDLE as _;
+                            if ret.is_ok() {
+                                ret = Err(ZxError::BAD_HANDLE);
+                            }
+                            continue;
                         }
-                        continue;
                     }
                 }
                 handles.push(new_handle);
@@ -393,30 +453,56 @@ impl Syscall<'_> {
                 }
             }
         }
-        user_handles
+        // From here on, every failure path must close the collected
+        // in-transit handles (release their count credits, run
+        // zero-handle hooks): MOVE semantics consumed them from the
+        // table, and a failed write closes handles.
+        if let Err(e) = user_handles
             .write_array(&dispositions)
-            .map_err(user_buffer_write_error)?;
+            .map_err(user_buffer_write_error)
+        {
+            ipc::close_transferred_handles(&mut handles, &mut cancel_senders);
+            return Err(e);
+        }
         // Check options after processing dispositions.
         if options != 0 && !use_iovec {
+            ipc::close_transferred_handles(&mut handles, &mut cancel_senders);
             return Err(ZxError::INVALID_ARGS);
         }
         let data = if use_iovec {
-            read_iovec_data(user_bytes, num_bytes)?
+            match read_iovec_data(user_bytes, num_bytes) {
+                Ok(data) => data,
+                Err(e) => {
+                    ipc::close_transferred_handles(&mut handles, &mut cancel_senders);
+                    return Err(e);
+                }
+            }
         } else {
             if num_bytes as usize > ZX_CHANNEL_MAX_MSG_BYTES {
+                ipc::close_transferred_handles(&mut handles, &mut cancel_senders);
                 return Err(ZxError::OUT_OF_RANGE);
             }
-            user_bytes.read_array(num_bytes as usize)?
+            match user_bytes.read_array(num_bytes as usize) {
+                Ok(data) => data,
+                Err(e) => {
+                    ipc::close_transferred_handles(&mut handles, &mut cancel_senders);
+                    return Err(e.into());
+                }
+            }
         };
         if num_handles > 64 || data.len() > ZX_CHANNEL_MAX_MSG_BYTES {
+            ipc::close_transferred_handles(&mut handles, &mut cancel_senders);
             return Err(ZxError::OUT_OF_RANGE);
         }
-        ret?;
+        if let Err(e) = ret {
+            ipc::close_transferred_handles(&mut handles, &mut cancel_senders);
+            return Err(e);
+        }
         let channel = proc.get_object_with_rights::<Channel>(handle, Rights::WRITE)?;
         let result = channel.write(MessagePacket {
             data,
             handles,
-            cancel_senders: alloc::vec::Vec::new(),
+            cancel_senders,
         });
         if let Err(ZxError::SHOULD_WAIT) = &result {
             // Channel message queue is full — signal a deferred policy
@@ -472,13 +558,14 @@ impl Syscall<'_> {
         if args.rd_num_bytes < 4 {
             return Err(ZxError::INVALID_ARGS);
         }
-        let handles = if args.wr_num_handles > 0 {
+        let (mut handles, mut wr_cancel_senders) = if args.wr_num_handles > 0 {
             // Process dispositions with per-handle result tracking,
             // matching the Fuchsia ABI: each disposition's result field
             // is set to OK or the specific error, and the entire array
             // is written back to userspace.
             let mut dispositions = args.wr_handles.read_array(args.wr_num_handles as usize)?;
             let mut handles: Vec<Handle> = Vec::new();
+            let mut cancel_senders: Vec<oneshot::Sender<()>> = Vec::new();
             let mut first_err: ZxResult = Ok(());
             for disposition in dispositions.iter_mut() {
                 if let Ok((object, src_rights)) = proc.get_dyn_object_and_rights(disposition.handle)
@@ -503,9 +590,30 @@ impl Syscall<'_> {
                     } else {
                         src_rights
                     };
+                    if disposition.op == ZX_HANDLE_OP_DUP {
+                        // DUP carries its own count credit (the
+                        // receiver's add_handle_for_transfer does not
+                        // increment).
+                        object.inc_handle_count();
+                    }
                     let new_handle = Handle::new(object, new_rights);
                     if disposition.op != ZX_HANDLE_OP_DUP {
-                        proc.remove_handle(disposition.handle).ok();
+                        // In-transit removal (see sys_channel_write_etc):
+                        // the handle keeps its count credit while in the
+                        // message; the close-path removal here spuriously
+                        // fired on_zero_handles mid-transfer (destroying
+                        // Interrupt objects transferred in FIDL
+                        // messages).
+                        match proc.remove_handle_for_transfer(disposition.handle) {
+                            Ok((_, senders)) => cancel_senders.extend(senders),
+                            Err(_) => {
+                                disposition.result = ZxError::BAD_HANDLE as _;
+                                if first_err.is_ok() {
+                                    first_err = Err(ZxError::BAD_HANDLE);
+                                }
+                                continue;
+                            }
+                        }
                     }
                     handles.push(new_handle);
                 } else {
@@ -515,25 +623,32 @@ impl Syscall<'_> {
                     }
                 }
             }
-            args.wr_handles.write_array(&dispositions)?;
-            first_err?;
-            handles
+            if let Err(e) = args.wr_handles.write_array(&dispositions) {
+                ipc::close_transferred_handles(&mut handles, &mut cancel_senders);
+                return Err(e.into());
+            }
+            if let Err(e) = first_err {
+                ipc::close_transferred_handles(&mut handles, &mut cancel_senders);
+                return Err(e);
+            }
+            (handles, cancel_senders)
         } else {
-            Vec::new()
+            (Vec::new(), Vec::new())
         };
         if handles.len() > 64 {
+            ipc::close_transferred_handles(&mut handles, &mut wr_cancel_senders);
             return Err(ZxError::OUT_OF_RANGE);
         }
+        let cancel_token = proc.get_cancel_token(handle_value)?;
         let wr_msg = MessagePacket {
             data,
             handles,
-            cancel_senders: Vec::new(),
+            cancel_senders: wr_cancel_senders,
         };
-        let cancel_token = proc.get_cancel_token(handle_value)?;
         let future = channel.call(wr_msg);
         pin_mut!(future);
         self.thread.set_blocking_state(ThreadState::BlockedChannel);
-        let rd_msg: MessagePacket = self
+        let mut rd_msg: MessagePacket = self
             .thread
             .blocking_run_uninterruptible(
                 future,
@@ -547,6 +662,9 @@ impl Syscall<'_> {
         if args.rd_num_bytes < rd_msg.data.len() as u32
             || args.rd_num_handles < rd_msg.handles.len() as u32
         {
+            // The reply message is discarded — close its in-transit
+            // handles instead of leaking their count credits.
+            rd_msg.close_in_transit_handles();
             return Err(ZxError::BUFFER_TOO_SMALL);
         }
         args.rd_bytes.write_array(rd_msg.data.as_slice())?;
@@ -555,7 +673,10 @@ impl Syscall<'_> {
             .into_iter()
             .map(|h| {
                 let mut info = h.get_handle_info();
-                info.handle = proc.add_handle(h);
+                // Reply handles arrive via transfer: preserve their
+                // in-transit count credit (add_handle would
+                // double-count them, leaking the object forever).
+                info.handle = proc.add_handle_for_transfer(h);
                 info
             })
             .collect();
