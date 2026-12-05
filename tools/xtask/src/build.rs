@@ -211,7 +211,7 @@ impl BuildConfig {
                     }
                 };
                 let userboot = select("USERSTART_ELF", "userboot.elf");
-                let zbi = select("PETAL_ZBI", "fuchsia.zbi");
+                let zbi = select("USERSPACE_ZBI", "fuchsia.zbi");
                 let vdso = select("VDSO_BIN", "vdso.elf");
                 for path in [&userboot, &zbi, &vdso] {
                     assert!(
@@ -222,7 +222,7 @@ impl BuildConfig {
                     );
                 }
                 env.insert("USERSTART_ELF".into(), userboot.into_os_string());
-                env.insert("PETAL_ZBI".into(), zbi.into_os_string());
+                env.insert("USERSPACE_ZBI".into(), zbi.into_os_string());
                 env.insert("VDSO_BIN".into(), vdso.into_os_string());
             } else {
                 if let Ok(val) = std::env::var("USERSTART_ELF") {
@@ -231,14 +231,14 @@ impl BuildConfig {
                     let userstart_path = crate::petal::build_userstart(arch);
                     env.insert("USERSTART_ELF".into(), userstart_path.into_os_string());
                 }
-                if let Ok(val) = std::env::var("PETAL_ZBI") {
-                    env.insert("PETAL_ZBI".into(), val.into());
+                if let Ok(val) = std::env::var("USERSPACE_ZBI") {
+                    env.insert("USERSPACE_ZBI".into(), val.into());
                 } else {
                     // See petal::zbi_bin_for: boards without a rootfs boot
                     // the product's init program from the embedded ZBI.
                     let zbi_bin = crate::petal::zbi_bin_for(&selection.product.root_proc);
                     let zbi_path = crate::petal::build_petal_zbi(arch, zbi_bin);
-                    env.insert("PETAL_ZBI".into(), zbi_path.into_os_string());
+                    env.insert("USERSPACE_ZBI".into(), zbi_path.into_os_string());
                 }
             }
         }
@@ -381,7 +381,7 @@ impl QemuArgs {
 
         // Provide a rootfs for the manifests that use one. The Fuchsia
         // manifest boots from the ZBI embedded in the kernel
-        // (PETAL_ZBI), so it has no ramdisk/initrd rootfs; its
+        // (USERSPACE_ZBI), so it has no ramdisk/initrd rootfs; its
         // build_image() call still validates the imported artifacts.
         let needs_rootfs = !matches!(manifest, crate::rootfs::Manifest::Fuchsia);
         let arch = build_config.arch;

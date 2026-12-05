@@ -41,7 +41,7 @@ run in bare-metal (QEMU and real hardware) and LibOS modes.
 | **Syscall ABI**        | Linux numbers (via `linux-syscall` crate)                                | Zircon numbers (via `zircon-syscall` crate)          | By design -- different OS ABIs                                            |
 | **LibOS rootfs**       | HostFS from `rootfs/linux/{host_arch}/`                                  | HostFS from `rootfs/zircon/{host_arch}/`, ZBI fallback | Unified (#178)                                                         |
 | **CI test**            | Boot smoke test + libc-test                                              | Zircon boot test (hello program)                     |                                                                           |
-| **Build env vars**     | `ZCORE_CMDLINE`                                                          | `USERSTART_ELF` + `PETAL_ZBI` + `ZCORE_CMDLINE`     | Zircon should load at runtime like Linux (#175)                           |
+| **Build env vars**     | `ZCORE_CMDLINE`                                                          | `USERSTART_ELF` + `USERSPACE_ZBI` + `ZCORE_CMDLINE`     | Zircon should load at runtime like Linux (#175)                           |
 
 **Boot orthogonality tracking: #179**
 
@@ -497,7 +497,7 @@ Init program (userspace, petal/)
 Userstart exits -> kernel shuts down
 ```
 
-**ZBI source:** Embedded at compile time via `include_bytes!(env!("PETAL_ZBI"))`.
+**ZBI source:** Embedded at compile time via `include_bytes!(env!("USERSPACE_ZBI"))`.
 
 ### Custom Rootfs Image
 

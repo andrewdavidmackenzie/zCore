@@ -408,9 +408,9 @@ pub fn run_userstart(zbi: impl AsRef<[u8]>, cmdline: &str) -> Arc<Process> {
 
 /// Return the petal ZBI embedded at compile time.
 ///
-/// If `PETAL_ZBI` was not set during the build, returns an empty slice.
+/// If `USERSPACE_ZBI` was not set during the build, returns an empty slice.
 pub fn embedded_zbi() -> &'static [u8] {
-    include_bytes!(env!("PETAL_ZBI"))
+    include_bytes!(env!("USERSPACE_ZBI"))
 }
 
 // ZBI container/item constants (sdk/lib/zbi-format/include/lib/

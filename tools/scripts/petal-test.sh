@@ -72,7 +72,7 @@ esac
 # with ROOTPROC pointing to it.
 cargo petal-zbi --arch "$ARCH" --bin "$BIN"
 cargo clean -p kernel 2>/dev/null || true
-PETAL_ZBI="$(pwd)/target/petal/$ARCH/petal.zbi" \
+USERSPACE_ZBI="$(pwd)/target/petal/$ARCH/petal.zbi" \
   ZCORE_CMDLINE="LOG=warn ROOTPROC=/bin/$BIN" \
   cargo zcore-build -m "$CONFIG"
 
@@ -101,7 +101,7 @@ trap "rm -f $LOG" EXIT
 if [ "$ARCH" = "x86_64" ]; then
   QEMU_CMD+=(-drive "format=raw,file=$KERNEL")
 else
-  # The petal ZBI is embedded in the kernel binary (via PETAL_ZBI env var
+  # The petal ZBI is embedded in the kernel binary (via USERSPACE_ZBI env var
   # during build). No separate initrd needed.
   QEMU_CMD+=(-kernel "$KERNEL")
 fi

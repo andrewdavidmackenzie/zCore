@@ -6,7 +6,7 @@
 # prebuilt-binary pattern as the core-tests product. The kernel embeds
 # them at build time:
 #   USERSTART_ELF -> userboot.elf   (Fuchsia's first process)
-#   PETAL_ZBI     -> fuchsia.zbi    (userboot unpacks its bootfs)
+#   USERSPACE_ZBI     -> fuchsia.zbi    (userboot unpacks its bootfs)
 #   VDSO_BIN      -> vdso.elf       (the matching vDSO)
 #
 # NOTE: boots via the kernel-side userboot launcher (issue #523
