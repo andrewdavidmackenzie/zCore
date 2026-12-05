@@ -2404,11 +2404,12 @@ impl VmMapping {
         // 5E-2: same order as unmap — Mapping → PageTable.
         let mut locked = lock::lockgraph::Locked::new(self);
         let inner = locked.lock_and::<super::lock_order::VmMappingInnerLock>().0;
-        let page_count = inner.size / PAGE_SIZE;
+        // #967: the batched range unmap — one cross-CPU TLB shootdown
+        // for the whole mapping instead of one per page.
+        let size = inner.size;
+        let addr = inner.addr;
         let mut pg_table = self.page_table.lock();
-        for i in 0..page_count {
-            let _ = pg_table.unmap(inner.addr + i * PAGE_SIZE);
-        }
+        let _ = pg_table.unmap_cont(addr, size);
     }
 
     fn fill_in_task_status(&self, task_stats: &mut TaskStatsInfo) {

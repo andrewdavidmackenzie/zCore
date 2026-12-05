@@ -95,6 +95,148 @@ pub fn wait_for_page_table_release(_table_phys: PhysAddr) {
     // No-op in libos mode — no real page tables.
 }
 
+/// #967: cross-CPU TLB shootdown for live address-space PTE changes.
+///
+/// `flush_tlb` (invlpg / flush_all) invalidates only the LOCAL CPU's
+/// translations. For a live address space shared by threads on
+/// multiple CPUs, a PTE edit (unmap, protection change) left remote
+/// CPUs with stale translations to pages whose frames were then freed
+/// and reused — the reads-as-zeros corruption family observed in
+/// component_manager (~12% of boots: `Arguments::serve` reading a
+/// null+8 pointer; `sandbox_construction.rs:892` seeing a duplicated
+/// `use` entry). The active-page-table tracking above was only used
+/// at page-table FREE time; live edits never reached the other CPUs.
+///
+/// `tlb_shootdown` IPIs every CPU that currently has `table_phys`
+/// loaded (kernel-half edits: every CPU) to flush and waits for their
+/// acks before returning — the caller may then release the frames.
+///
+/// Protocol: one shootdown in flight at a time (`SHOOTDOWN_LOCK`
+/// serializes senders; each is microseconds) with a single
+/// `PENDING_ACK` bitmask the targets clear from their IPI handlers.
+/// The handler side is strictly lock-free (queue drain is lock-free,
+/// invlpg, one atomic RMW) — a sender may hold VMO/page-table locks
+/// while waiting, since the targets need none of them to ack.
+use core::sync::atomic::AtomicU64;
+
+/// Sentinel `vpn` in a [`crate::common::ipi::IpiReason::TlbShutdown`]
+/// meaning "flush everything" (range shoots too large to enumerate).
+pub const TLB_FLUSH_ALL: usize = usize::MAX;
+
+/// The base of the kernel half — edits at or above this address are
+/// visible in every address space (the upper-half page-table levels
+/// are shared), so their shootdowns broadcast to all CPUs.
+const KERNEL_HALF_BASE: usize = 0xFFFF_8000_0000_0000;
+
+static SHOOTDOWN_LOCK: spin::Mutex<()> = spin::Mutex::new(());
+static PENDING_ACK: AtomicU64 = AtomicU64::new(0);
+
+/// The ack-wait budget, in spin iterations. Generous: targets ack
+/// from their IPI handlers within microseconds unless wedged in a
+/// long interrupt-disabled section; exceeding this indicates a
+/// pathological CPU (see the timeout warning).
+const SHOOTDOWN_WAIT_LIMIT: u64 = 200_000_000;
+
+#[cfg(not(feature = "libos"))]
+pub fn tlb_shootdown(table_phys: PhysAddr, vaddr: Option<usize>) {
+    use core::sync::atomic::Ordering;
+    let broadcast = match vaddr {
+        None => true,
+        Some(v) => v >= KERNEL_HALF_BASE,
+    };
+    let my_cpu = crate::cpu::cpu_index();
+    let all = if crate::config::MAX_CORE_NUM >= 64 {
+        u64::MAX
+    } else {
+        (1u64 << crate::config::MAX_CORE_NUM) - 1
+    };
+    let mut mask = if broadcast {
+        all
+    } else {
+        active_cpus_for_table(table_phys)
+    };
+    mask &= !(1u64 << my_cpu);
+    if mask == 0 {
+        return;
+    }
+    // Serialize concurrent shooters so PENDING_ACK has exactly one
+    // owner. Held across the wait — safe: targets ack without any
+    // lock, and a would-be shooter interrupted by nothing relevant.
+    let _serial = SHOOTDOWN_LOCK.lock();
+    PENDING_ACK.store(mask, Ordering::SeqCst);
+    let vpn = vaddr.unwrap_or(TLB_FLUSH_ALL);
+    for cpu in 0..crate::config::MAX_CORE_NUM {
+        if mask & (1u64 << cpu) != 0 {
+            let reason = crate::common::ipi::IpiReason::TlbShutdown { vpn };
+            let _ = crate::interrupt::send_ipi(cpu, reason.into());
+        }
+    }
+    let mut spins: u64 = 0;
+    while PENDING_ACK.load(Ordering::SeqCst) != 0 {
+        core::hint::spin_loop();
+        spins += 1;
+        if spins >= SHOOTDOWN_WAIT_LIMIT {
+            log::warn!(
+                "[tlb-shootdown] cpu{} timed out; unacked mask {:#x} —                  a stale translation may persist",
+                my_cpu,
+                PENDING_ACK.load(Ordering::SeqCst)
+            );
+            break;
+        }
+    }
+    PENDING_ACK.store(0, Ordering::SeqCst);
+}
+
+#[cfg(feature = "libos")]
+pub fn tlb_shootdown(_table_phys: PhysAddr, _vaddr: Option<usize>) {}
+
+/// Batched variant for range unmaps: precise per-page invalidations
+/// for small ranges, one full flush for large ones (the IPI reason
+/// queue is bounded; enumerating thousands of pages would overflow
+/// it and a dropped reason is a lost shootdown).
+#[cfg(not(feature = "libos"))]
+pub fn tlb_shootdown_range(table_phys: PhysAddr, start_vaddr: usize, size: usize) {
+    const MAX_PRECISE_PAGES: usize = 16;
+    // 4 KiB granularity: the smallest page size on every supported
+    // arch; larger mappings simply cover more of them.
+    const GRANULE: usize = 4096;
+    if size / GRANULE <= MAX_PRECISE_PAGES {
+        // Precise: shoot each page (each call sends its own IPI round;
+        // small ranges are the common case).
+        let mut vaddr = start_vaddr;
+        while vaddr < start_vaddr + size {
+            tlb_shootdown(table_phys, Some(vaddr));
+            vaddr += GRANULE;
+        }
+    } else {
+        tlb_shootdown(table_phys, None);
+    }
+}
+
+#[cfg(feature = "libos")]
+pub fn tlb_shootdown_range(_table_phys: PhysAddr, _start_vaddr: usize, _size: usize) {}
+
+/// The IPI-received side: apply every queued TlbShutdown flush and
+/// ack. Called from the arch IPI handler with interrupts disabled.
+/// Strictly lock-free (queue drain, invlpg, one atomic RMW) — senders
+/// may hold VMO/page-table locks while waiting on the ack.
+pub fn handle_tlb_ipi() {
+    use core::sync::atomic::Ordering;
+    let my_cpu = crate::cpu::cpu_index();
+    for reason in crate::interrupt::ipi_reason() {
+        if let crate::common::ipi::IpiReason::TlbShutdown { vpn } =
+            crate::common::ipi::IpiReason::from(reason)
+        {
+            if vpn == TLB_FLUSH_ALL {
+                crate::vm::flush_tlb(None);
+            } else {
+                crate::vm::flush_tlb(Some(vpn));
+            }
+        }
+    }
+    PENDING_ACK.fetch_and(!(1u64 << my_cpu), Ordering::SeqCst);
+}
+
 /// Switch this CPU to the kernel page table and clear active tracking.
 /// Called from ThreadSwitchFuture::poll after the inner future returns,
 /// ensuring the user page table can be safely freed by another CPU.
