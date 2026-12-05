@@ -543,6 +543,15 @@ impl Syscall<'_> {
         if len == 0 {
             return Err(ZxError::INVALID_ARGS);
         }
+        // The x86 I/O port space ends at 0x10000. The bootstrap ioport
+        // resource is a ranged root (accepts any sub-range), so the
+        // syscall itself must reject requests that extend past the
+        // hardware end — `ioports_allow` silently truncates them
+        // otherwise, "succeeding" while granting only part of the
+        // request.
+        if io_addr as u64 + len as u64 > 0x1_0000 {
+            return Err(ZxError::OUT_OF_RANGE);
+        }
         #[cfg(not(all(target_arch = "x86_64", target_os = "none")))]
         {
             Err(ZxError::NOT_SUPPORTED)
@@ -568,6 +577,11 @@ impl Syscall<'_> {
         )?;
         if len == 0 {
             return Err(ZxError::INVALID_ARGS);
+        }
+        // Mirror the request-side bound: a range past the hardware end
+        // was never grantable as a whole.
+        if io_addr as u64 + len as u64 > 0x1_0000 {
+            return Err(ZxError::OUT_OF_RANGE);
         }
         #[cfg(not(all(target_arch = "x86_64", target_os = "none")))]
         {
@@ -678,7 +692,23 @@ impl Syscall<'_> {
             }
         }
         alloc.use_vector(msi_id)?;
-        let interrupt = Interrupt::new_virtual();
+        // Back the interrupt with its MSI vector when the allocation
+        // has a real platform backend: the device's MSI/MSI-X entry
+        // (written below) targets `base_irq + msi_id`, which is the
+        // Local APIC vector the block allocated. Registering the
+        // handler there connects the hardware delivery — previously
+        // every MSI interrupt was a pure virtual object that never
+        // fired, hanging drivers that wait for their first device
+        // interrupt in Start() (ahci) or servicing none afterwards.
+        // base_irq == 0 means msi_alloc_block had no backend (the
+        // allocation is software-only) — keep the old virtual
+        // behavior there.
+        let msi_range = alloc.base_irq()..alloc.base_irq() + alloc.count() as usize;
+        let interrupt = if msi_range.start != 0 {
+            Interrupt::new_msi(msi_range, msi_id as usize)?
+        } else {
+            Interrupt::new_virtual()
+        };
         // Set up the capability structure and on-close callback.
         // If any VMO operation fails, release the vector before returning.
         let setup_result = if is_msix {
@@ -742,6 +772,13 @@ impl Syscall<'_> {
             })
         };
         if let Err(e) = setup_result {
+            // new_msi registered a vector handler whose closure retains
+            // the interrupt (interrupt → trait_ → handler → interrupt):
+            // no handle exists to break the cycle via last-close, and
+            // the vector's handler slot would keep firing into a dead
+            // object. Destroy first (unregisters the handler), then
+            // return the vector to the allocation.
+            let _ = interrupt.destroy();
             alloc.release_vector(msi_id);
             return Err(e);
         }

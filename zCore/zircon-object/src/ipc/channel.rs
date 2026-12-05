@@ -131,8 +131,19 @@ impl Channel {
         // check first 4 bytes: whether it is a call reply?
         let txid = msg.get_txid();
         if txid != 0 {
-            if let Some(sender) = peer.call_reply.lock().remove(&txid) {
-                let _ = sender.send(Ok(msg));
+            // Bind the lookup to a local so the call_reply lock is
+            // released before the (possibly closing) send below.
+            let sender = peer.call_reply.lock().remove(&txid);
+            if let Some(sender) = sender {
+                if let Err(Ok(mut undelivered)) = sender.send(Ok(msg)) {
+                    // The caller vanished (killed / timed out / canceled)
+                    // before the reply arrived: the reply message is
+                    // discarded — close its in-transit handles instead of
+                    // leaking their count credits. (oneshot::send hands
+                    // the undelivered payload back on failure.) Runs
+                    // outside the call_reply lock — see push_general.
+                    undelivered.close_in_transit_handles();
+                }
                 return Ok(());
             }
         }
@@ -149,7 +160,16 @@ impl Channel {
     /// `msg.data` must have at lease a length of 4 bytes.
     pub async fn call(self: &Arc<Self>, mut msg: T) -> ZxResult<T> {
         assert!(msg.data.len() >= 4);
-        let peer = self.peer.read().0.upgrade().ok_or(ZxError::PEER_CLOSED)?;
+        let peer = match self.peer.read().0.upgrade() {
+            Some(peer) => peer,
+            None => {
+                // The message (and its in-transit handles) is discarded:
+                // release the handle-count credits so a failed call
+                // behaves like a close.
+                msg.close_in_transit_handles();
+                return Err(ZxError::PEER_CLOSED);
+            }
+        };
         let txid = self.new_txid();
         msg.set_txid(txid);
         // Register the reply handler BEFORE pushing the message.
@@ -184,7 +204,13 @@ impl Channel {
             return Err(e);
         }
         drop(peer);
-        let result = receiver.await.unwrap();
+        // The receiver wrapper closes a buffered-but-unread reply on
+        // drop: if the caller abandons the call (timeout, kill, cancel)
+        // after the reply was sent but before it was read, the oneshot
+        // buffer holds a message whose handles carry transfer credits —
+        // dropping it bare would leak them.
+        let mut receiver = CallReplyReceiver(receiver);
+        let result = (&mut receiver.0).await.unwrap();
         // Reply received successfully — disarm the guard.
         guard.disarm();
         result
@@ -197,37 +223,55 @@ impl Channel {
     /// Push a message to general queue, called from peer.
     /// Returns `SHOULD_WAIT` if the queue is full.
     fn push_general(&self, msg: T) -> ZxResult {
-        let mut send_queue = self.recv_queue.lock();
-        if send_queue.len() >= Self::MAX_PENDING_MSG_COUNT {
-            return Err(ZxError::SHOULD_WAIT);
+        let mut msg = Some(msg);
+        let queued = {
+            let mut send_queue = self.recv_queue.lock();
+            if send_queue.len() < Self::MAX_PENDING_MSG_COUNT {
+                send_queue.push_back(msg.take().unwrap());
+                // INV-CHANNEL-1: the queue never exceeds the pending-message
+                // budget.
+                inv!(
+                    send_queue.len() <= Self::MAX_PENDING_MSG_COUNT,
+                    "INV-CHANNEL-1: queue over budget ({} > {})",
+                    send_queue.len(),
+                    Self::MAX_PENDING_MSG_COUNT
+                );
+                // Always signal READABLE, matching Fuchsia's WriteSelf which
+                // calls RaiseSignalsLocked(ZX_CHANNEL_READABLE) on every push.
+                // signal_change short-circuits when the signal is already set,
+                // so this is a no-op for back-to-back pushes where the reader
+                // hasn't drained the queue. The critical case is when a new
+                // observer registers via add_signal_callback between the reader
+                // clearing READABLE and the next push — the observer fires
+                // immediately in add_signal_callback, but if push_general
+                // skips signal_set, a subsequent push won't re-notify.
+                self.base.signal_set(Signal::READABLE);
+                // INV-CHANNEL-2: a non-empty queue is always READABLE (the
+                // queue lock freezes the queue; the signal update above is
+                // under the same lock, so no drain can interleave).
+                inv!(
+                    self.base.signal().contains(Signal::READABLE),
+                    "INV-CHANNEL-2: queue non-empty but READABLE unset"
+                );
+                true
+            } else {
+                false
+            }
+        };
+        if queued {
+            return Ok(());
         }
-        send_queue.push_back(msg);
-        // INV-CHANNEL-1: the queue never exceeds the pending-message
-        // budget.
-        inv!(
-            send_queue.len() <= Self::MAX_PENDING_MSG_COUNT,
-            "INV-CHANNEL-1: queue over budget ({} > {})",
-            send_queue.len(),
-            Self::MAX_PENDING_MSG_COUNT
-        );
-        // Always signal READABLE, matching Fuchsia's WriteSelf which
-        // calls RaiseSignalsLocked(ZX_CHANNEL_READABLE) on every push.
-        // signal_change short-circuits when the signal is already set,
-        // so this is a no-op for back-to-back pushes where the reader
-        // hasn't drained the queue. The critical case is when a new
-        // observer registers via add_signal_callback between the reader
-        // clearing READABLE and the next push — the observer fires
-        // immediately in add_signal_callback, but if push_general
-        // skips signal_set, a subsequent push won't re-notify.
-        self.base.signal_set(Signal::READABLE);
-        // INV-CHANNEL-2: a non-empty queue is always READABLE (the
-        // queue lock freezes the queue; the signal update above is
-        // under the same lock, so no drain can interleave).
-        inv!(
-            self.base.signal().contains(Signal::READABLE),
-            "INV-CHANNEL-2: queue non-empty but READABLE unset"
-        );
-        Ok(())
+        // The message is discarded without being queued: close its
+        // in-transit handles (release their count credits, run
+        // zero-handle hooks) so a failed write behaves like a close,
+        // matching Fuchsia's MessagePacket destruction on a failed
+        // Write. This runs OUTSIDE the queue lock: on_zero_handles may
+        // take interrupt-controller locks (an Interrupt destroy masks
+        // and unregisters its line), and holding a channel lock across
+        // it is an ABBA hazard against interrupt-context channel
+        // signal delivery.
+        msg.take().unwrap().close_in_transit_handles();
+        Err(ZxError::SHOULD_WAIT)
     }
 
     /// Generate a new transaction ID for `call`.
@@ -270,6 +314,36 @@ impl Drop for CallReplyGuard {
     }
 }
 
+/// A call-reply oneshot receiver that releases a buffered-but-unread
+/// reply's in-transit handle credits on drop.
+///
+/// `Channel::call` parks at `receiver.await`. If the caller abandons
+/// the call (timeout, kill, cancel) AFTER the peer's `write` delivered
+/// the reply into the oneshot but BEFORE it was read, the buffer holds
+/// a message whose handles carry transfer count credits — dropping the
+/// receiver bare discards it and leaks them. This wrapper closes the
+/// message so an abandoned reply behaves like a closed handle,
+/// matching Fuchsia's MessagePacket destruction on call teardown.
+///
+/// The complementary window (reply sent AFTER the receiver dropped) is
+/// handled by `write`'s failed-send branch, which closes the
+/// undelivered reply. The guard removes the `call_reply` entry first
+/// (declaration order), so at most one of the two paths sees any
+/// given reply.
+struct CallReplyReceiver(oneshot::Receiver<ZxResult<T>>);
+
+impl Drop for CallReplyReceiver {
+    fn drop(&mut self) {
+        // Ok(Some(reply)): a reply was buffered but never read — close it.
+        // Ok(None) / Err(Canceled): nothing was delivered. An Err reply
+        // carries no handles (the peer's write() failed the call), so
+        // only the Ok arm needs cleanup.
+        if let Ok(Some(Ok(mut msg))) = self.0.try_recv() {
+            msg.close_in_transit_handles();
+        }
+    }
+}
+
 impl Drop for Channel {
     fn drop(&mut self) {
         if let Some(peer) = self.peer.read().0.upgrade() {
@@ -302,8 +376,11 @@ impl Drop for Channel {
         // handles (decrement handle count, fire on_zero_handles).
         // This matches Fuchsia's HandleOwner destruction in
         // HandleTableArena::Delete.
-        // Close in-transit handles in unread messages.
-        for mut msg in self.recv_queue.lock().drain(..) {
+        // Drain under the lock, close OUTSIDE it (on_zero_handles may
+        // take interrupt-controller locks — see push_general).
+        let mut unread: alloc::vec::Vec<T> = alloc::vec::Vec::new();
+        unread.extend(self.recv_queue.lock().drain(..));
+        for mut msg in unread {
             msg.close_in_transit_handles();
         }
     }
@@ -342,15 +419,7 @@ impl MessagePacket {
     /// BUFFER_TOO_SMALL with MAY_DISCARD, or channel destruction
     /// with unread messages).
     pub fn close_in_transit_handles(&mut self) {
-        for sender in self.cancel_senders.drain(..) {
-            let _ = sender.send(());
-        }
-        for handle in self.handles.drain(..) {
-            handle.object.dec_handle_count();
-            if handle.object.handle_count() == 0 {
-                handle.object.on_zero_handles();
-            }
-        }
+        close_transferred_handles(&mut self.handles, &mut self.cancel_senders);
     }
     /// Create a new message packet with the given data and handles.
     /// Cancel senders default to empty (used for non-transfer messages).
@@ -375,6 +444,33 @@ impl MessagePacket {
             TxID::from_ne_bytes(self.data[..4].try_into().unwrap())
         } else {
             0
+        }
+    }
+}
+
+/// Close handles (and their cancel tokens) that were removed from a
+/// process's table for a channel transfer which will NOT deliver them
+/// to a receiver — the write failed, or the message carrying them was
+/// discarded.
+///
+/// The in-transit transfer protocol (`remove_handle_for_transfer` →
+/// message → `add_handle_for_transfer`) does NOT change the object's
+/// handle count while the handle is in flight, so discarding an
+/// in-transit handle must release its count credit here (decrement)
+/// and run the zero-handle hooks — making a discarded transfer
+/// behave exactly like a closed handle, matching Fuchsia's
+/// MessagePacket destruction on a failed Write.
+pub fn close_transferred_handles(
+    handles: &mut Vec<Handle>,
+    cancel_senders: &mut Vec<futures::channel::oneshot::Sender<()>>,
+) {
+    for sender in cancel_senders.drain(..) {
+        let _ = sender.send(());
+    }
+    for handle in handles.drain(..) {
+        handle.object.dec_handle_count();
+        if handle.object.handle_count() == 0 {
+            handle.object.on_zero_handles();
         }
     }
 }

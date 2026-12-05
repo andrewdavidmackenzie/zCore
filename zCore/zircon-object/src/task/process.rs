@@ -816,6 +816,16 @@ impl Process {
             .collect()
     }
 
+    /// Add a single handle received via transfer (the one-handle
+    /// variant of [`Process::add_handles_for_transfer`], for the
+    /// per-handle reply paths in the channel call syscalls).
+    ///
+    /// Does not increment the handle count: the in-transit credit
+    /// carried by the transferred handle is preserved.
+    pub fn add_handle_for_transfer(&self, handle: Handle) -> HandleValue {
+        self.inner.lock().add_handle_for_transfer(handle)
+    }
+
     /// Remove a handle from the process
     pub fn remove_handle(&self, handle_value: HandleValue) -> ZxResult<Handle> {
         let handle = self.inner.lock().remove_handle(handle_value)?;
@@ -826,6 +836,29 @@ impl Process {
             handle.object.on_zero_handles();
         }
         Ok(handle)
+    }
+
+    /// Remove a single handle from the process for transfer into a
+    /// channel message (the one-handle variant of
+    /// [`Process::remove_handles_for_transfer`], for the
+    /// per-disposition loops in `zx_channel_write_etc` /
+    /// `zx_channel_call_etc`).
+    ///
+    /// Does NOT decrement the object's handle count and does NOT run
+    /// zero-handle hooks: the handle is in transit, not closed. Using
+    /// the close-path `remove_handle` here instead transiently drives
+    /// the count to zero while the handle is alive in the in-flight
+    /// message — spuriously firing `on_zero_handles` (which destroys
+    /// Interrupt objects and unregisters Resource regions) on every
+    /// etc-write carrying a MOVE handle. The in-transit credit is
+    /// released by `ipc::close_transferred_handles` if the message is
+    /// discarded, and preserved by `add_handle_for_transfer` when the
+    /// receiver reads it.
+    pub fn remove_handle_for_transfer(
+        &self,
+        handle_value: HandleValue,
+    ) -> ZxResult<(Handle, Vec<Sender<()>>)> {
+        self.inner.lock().remove_handle_for_transfer(handle_value)
     }
 
     /// Remove all handles from the process.

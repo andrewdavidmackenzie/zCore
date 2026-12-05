@@ -502,14 +502,21 @@ pub fn spawn_process(
         "ioport",
         crate::dev::ResourceKind::IOPORT,
         0,
-        0x10000, // covers entire x86 I/O port space (0x0000-0xFFFF)
+        0,
+        // Ranged root (base 0, size 0), matching Zircon's
+        // ResourceDispatcher::create_ranged_root semantics for
+        // kernel-minted kind resources: a bounded resource is not a
+        // ranged root, and sys_resource_create only allows
+        // ZX_RSRC_FLAG_EXCLUSIVE children of ranged roots (the PCI
+        // bus driver mints such exclusive I/O-BAR resources).
         crate::dev::ResourceFlags::empty(),
     );
     let system_resource = Resource::create(
         "system",
         crate::dev::ResourceKind::SYSTEM,
         0,
-        16, // covers all ZX_RSRC_SYSTEM_*_BASE values (0..15)
+        0,
+        // Ranged root, same reasoning as ioport above.
         crate::dev::ResourceFlags::empty(),
     );
     // Create a minimal ZBI VMO for standalone test's GetOptions/GetBootOptions.
