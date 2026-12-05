@@ -27,5 +27,8 @@ log = "warn"
 rootfs-contents = "fuchsia"
 extra-cmdline = ["kernel.fuchsia-userboot=true"]
 
-# The imported artifacts are x86_64 (built from bringup.x64-balanced).
-supported-boards = ["qemu-x86_64"]
+# The imported artifacts are per-arch under prebuilt/fuchsia/<arch>/
+# (x86_64 from bringup.x64-balanced, aarch64 from
+# bringup.qemu-arm64-balanced); the xtask resolves the directory from
+# the build's target arch.
+supported-boards = ["qemu-x86_64", "qemu-aarch64"]
