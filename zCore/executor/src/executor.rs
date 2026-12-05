@@ -129,19 +129,15 @@ impl Executor {
             if crate::runtime::shutdown_requested() {
                 return;
             }
-            // Deferred-wake drain (#523/#829): timer callbacks defer
-            // their wakes (they must never wake inline — the IRQ-context
-            // waker/IPI ABBA behind the core-tests system freeze). The
-            // HAL registers a drain function at init; running it here,
-            // once per loop iteration, drains in task context on every
-            // CPU — hot while tasks run, and at timer-tick rate (~100Hz)
-            // while idle in WFI (the tick wakes the loop). This replaces
-            // the old dedicated yield-poll drain task, whose 190k
-            // wakes/sec storm changed scheduler timing enough to expose
-            // latent lost-wake races (the ChannelTest.CallPending*
-            // hangs), and which kept task_num > 0 forever, hanging
-            // shutdown.
-            crate::runtime::run_deferred_drain();
+            // #943: the deferred-callback drain (see the poll path
+            // and the idle branch below) must NOT run here, before the
+            // task pick. Its callbacks contend kernel locks held by
+            // parked tasks; draining before every pick let a contended
+            // drain park each fresh strong executor before it could
+            // dispatch the lock holder — first starving take_task
+            // entirely (the `[frozen] scan#K weak=0` wedges), then,
+            // once kernel-work parks demote, exhausting the executor
+            // stack pool (`Alloction Stack Failed`).
             let task_info = self.task_collection.take_task();
             // Work stealing: idle CPUs steal tasks from busy CPUs.
             // Stolen tasks are re-inserted into the local task collection
@@ -182,7 +178,31 @@ impl Executor {
                     self.state = ExecutorState::KILLED;
                     return;
                 }
+                // #943: count the dispatch for run_until_idle's
+                // ping-pong detector — a dispatched round is progress;
+                // only no-dispatch park streaks may demote.
+                crate::runtime::note_dispatch();
+                // #523/#829 deferred-wake drain, AFTER the dispatch:
+                // timer callbacks defer their wakes (they must never
+                // wake inline — the IRQ-context waker/IPI ABBA behind
+                // the core-tests system freeze); the HAL-registered
+                // drain applies them in task context, once per loop
+                // iteration (hot while tasks run, timer-tick rate
+                // while idle — the #955 interrupt-drain task's own
+                // sleep wake arrives this way).
+                crate::runtime::run_deferred_drain();
             } else {
+                // #523/#829 deferred-wake drain, idle-path position:
+                // with the queue empty, drain before the halt dance so
+                // a tick-woken CPU applies pending wakes. A contended
+                // drain parks here with task_id == 0 and not-yet-
+                // halted — exactly the kernel-work park class that
+                // run_until_idle's throttled demote covers: after a
+                // bounded no-dispatch streak it demotes, the fresh
+                // strong executor dispatches tasks (the lock holder
+                // gets polled), and the weak-resume loop returns to
+                // the parked drain.
+                crate::runtime::run_deferred_drain();
                 // #523 lost-wake-safe halt dance: mark this CPU
                 // halted BEFORE the final pre-halt scan. A wake
                 // racing this window either sees halted=true and
@@ -225,6 +245,8 @@ impl Executor {
                         self.state = ExecutorState::KILLED;
                         return;
                     }
+                    // #943: this round dispatched a task too.
+                    crate::runtime::note_dispatch();
                     continue;
                 }
 
