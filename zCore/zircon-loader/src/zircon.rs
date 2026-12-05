@@ -332,14 +332,31 @@ pub fn run_userstart(zbi: impl AsRef<[u8]>, cmdline: &str) -> Arc<Process> {
         "ioport",
         ResourceKind::IOPORT,
         0,
-        0x10000, // covers entire x86 I/O port space (0x0000-0xFFFF)
+        0,
+        // Ranged root (base 0, size 0), 1:1 with Zircon's userboot
+        // bootstrap: zircon/kernel/lib/userabi/resource.cc
+        // get_resource_handle() mints every kind resource via
+        // ResourceDispatcher::create_ranged_root, which is defined as
+        // base 0 / size 0 (resource_dispatcher.rs
+        // create_ranged_root_locked). A *bounded* ioport resource
+        // (0, 0x10000) is not a ranged root, and sys_resource_create
+        // only allows ZX_RSRC_FLAG_EXCLUSIVE children of ranged roots
+        // — so the PCI bus driver's per-I/O-BAR resource minting
+        // (PciRootHost::Allocate: zx_resource_create(ioport,
+        // IOPORT|EXCLUSIVE, base, size, "PCI Io")) failed with
+        // INVALID_ARGS, killing AllocateBars → Device::Disable() →
+        // e1000/ahci drivers dying at startup (#523 phase D RCA).
         ResourceFlags::empty(),
     );
     let system_resource = Resource::create(
         "system",
         ResourceKind::SYSTEM,
         0,
-        16, // covers all ZX_RSRC_SYSTEM_*_BASE values (0..15)
+        0,
+        // Ranged root, same 1:1 reasoning as ioport above: real
+        // Zircon's userboot system resource is created via
+        // create_ranged_root (base 0, size 0), not bounded to the
+        // 16 known ZX_RSRC_SYSTEM_*_BASE values.
         ResourceFlags::empty(),
     );
     let boot_opts_vmo = VmObject::new_paged(1);
@@ -743,10 +760,20 @@ pub fn run_fuchsia_userboot(zbi: impl AsRef<[u8]>, _cmdline: &str) -> Arc<Proces
     let mkres = |name: &str, kind: ResourceKind, base: usize, size: usize| {
         Resource::create(name, kind, base, size, ResourceFlags::empty())
     };
+    // Ranged roots (base 0, size 0) for every kind, 1:1 with Zircon's
+    // userboot bootstrap (zircon/kernel/lib/userabi/resource.cc
+    // get_resource_handle → ResourceDispatcher::create_ranged_root).
+    // Bounded resources here would not be ranged roots, and
+    // sys_resource_create only permits ZX_RSRC_FLAG_EXCLUSIVE children
+    // of ranged roots — the PCI bus driver mints exactly such
+    // exclusive I/O-BAR resources ("PCI Io") from the io_port resource
+    // (PciRootHost::Allocate), so a bounded io_port resource breaks
+    // all PCI I/O BAR allocation (#523 phase D RCA: e1000/ahci died
+    // at startup via AllocateBars → Device::Disable()).
     let mmio_resource = mkres("mmio", ResourceKind::MMIO, 0, 0);
     let irq_resource = mkres("irq", ResourceKind::IRQ, 0, 0);
-    let ioport_resource = mkres("io_port", ResourceKind::IOPORT, 0, 0x10000);
-    let system_resource = mkres("system", ResourceKind::SYSTEM, 0, 16);
+    let ioport_resource = mkres("io_port", ResourceKind::IOPORT, 0, 0);
+    let system_resource = mkres("system", ResourceKind::SYSTEM, 0, 0);
     let vmex_resource = mkres("vmex", ResourceKind::SYSTEM, 1, 1); // ZX_RSRC_SYSTEM_VMEX_BASE
     let power_resource = mkres("power", ResourceKind::SYSTEM, 5, 1); // ZX_RSRC_SYSTEM_POWER_BASE
 
