@@ -12,7 +12,9 @@
 #      driver -> virtcon) switches to the shell terminal `<2>`; the logo
 #      disappears and a shell prompt is rendered.
 #   3. Input round-trip: typed keys are echoed by the shell, and Enter
-#      executes `echo c5-ok`, whose output is rendered to the grid.
+#      executes `echo c5-ok`; the output row's glyph cells must be
+#      bit-identical to the same glyphs echoed on the command row, so a
+#      dropped keystroke or an error line fails the check.
 #
 # The image is real Fuchsia userspace (the same byte-identical bringup
 # ZBI as the Phase A baseline); only the kernel is zCore.
@@ -70,7 +72,13 @@ trap cleanup EXIT
 source "$REPO_ROOT/tools/scripts/find-ovmf.sh"
 OVMF="$(find_ovmf)"
 
-setsid nohup qemu-system-x86_64 -m 2G -no-reboot \
+# setsid isolates QEMU from terminal signals where available (util-linux
+# on Linux); macOS has no setsid, so fall back to a plain background
+# launch — the PID recorded below is killed by the cleanup trap either way.
+SETSID=()
+command -v setsid >/dev/null 2>&1 && SETSID=(setsid)
+
+"${SETSID[@]}" nohup qemu-system-x86_64 -m 2G -no-reboot \
     -display none -nographic -smp 8 -machine q35 -cpu Skylake-Client,-check \
     -serial "file:$LOG" \
     -monitor "unix:$MON,server,nowait" \
@@ -90,7 +98,9 @@ while [ $((SECONDS - START)) -lt "$MAXWAIT" ]; do
         tail -10 "$LOG" | sed 's/^/  /' >&2
         exit 1
     fi
-    if tr -d '\000' < "$LOG" 2>/dev/null | sed 's/\x1b\[[0-9;]*m//g' | grep -q "Bootup completed"; then
+    # grep reads to EOF (no -q): with pipefail, an early exit would SIGPIPE
+    # sed/tr and turn a match into a pipeline failure.
+    if tr -d '\000' < "$LOG" 2>/dev/null | sed 's/\x1b\[[0-9;]*m//g' | grep "Bootup completed" >/dev/null; then
         FOUND=1
         echo "fuchsia-display-test: boot completed at ~$((SECONDS - START))s"
         break
@@ -113,27 +123,41 @@ import socket, sys, time
 
 mon, tag = sys.argv[1], sys.argv[2]
 
-# The virtcon font is 16px; text rows start just under the 16px tab strip.
-ROW0 = (24, 40)    # first terminal text row (prompt / typed command)
-ROW1 = (40, 56)    # second row (command output)
+# virtcon renders 7px-wide, 12px-tall glyphs on a 16px line pitch; text
+# rows start at y=18, under the 16px tab strip.
+CELL_W = 7
+LINE_H = 16
+ROW0 = 18              # first text row top: "$ <command>"
+ROW1 = ROW0 + LINE_H   # next row: command output
+PROMPT_CELLS = 2       # the shell prompt is "$ "
+CMD = 'echo c5-ok'     # typed command (keep in sync with type_keys below)
+OUT = 'c5-ok'          # expected output (last token of CMD)
 LOGO_BOX = (0, 16, 300, 400)  # logo tab content region (x0,y0,x1,y1)
 
 def read_ppm(path):
     with open(path, 'rb') as f:
         data = f.read()
     # P6 <w> <h> <maxval>\n then RGB bytes (QEMU writes no comments).
+    # Raise on truncated input so shot() retries; never spin at EOF.
     fields, idx = [], 0
     while len(fields) < 4:
-        while data[idx:idx+1].isspace():
+        while idx < len(data) and data[idx:idx+1].isspace():
             idx += 1
+        if idx >= len(data):
+            raise ValueError('truncated PPM header')
         start = idx
-        while not data[idx:idx+1].isspace():
+        while idx < len(data) and not data[idx:idx+1].isspace():
             idx += 1
+        if idx >= len(data):
+            raise ValueError('truncated PPM header')
         fields.append(data[start:idx])
-    assert fields[0] == b'P6', fields[0]
+    if fields[0] != b'P6':
+        raise ValueError(f'not a P6 PPM: {fields[0]!r}')
     w, h, maxval = int(fields[1]), int(fields[2]), int(fields[3])
     idx += 1  # single whitespace byte after maxval
     pix = data[idx:idx + w*h*3]
+    if len(pix) != w*h*3:
+        raise ValueError('truncated PPM payload')
     return w, h, pix
 
 def nonblack(pix, w, box=None):
@@ -146,6 +170,26 @@ def nonblack(pix, w, box=None):
             if pix[o] or pix[o+1] or pix[o+2]:
                 n += 1
     return n
+
+def cell_bits(pix, w, row_top, cell):
+    """Bitmap of one 7x16 glyph cell, as a tuple of 0/1 ink flags."""
+    bits = []
+    for y in range(row_top, row_top + LINE_H):
+        for x in range(cell*CELL_W, (cell+1)*CELL_W):
+            o = (y*w + x) * 3
+            bits.append(1 if (pix[o] or pix[o+1] or pix[o+2]) else 0)
+    return tuple(bits)
+
+def output_glyph_mismatches(pix, w):
+    """Differing bits between the output row's glyphs and the same glyphs
+    as echoed on the command row. 0 = the rendered row is exactly OUT."""
+    start = PROMPT_CELLS + len(CMD) - len(OUT)
+    total = 0
+    for i in range(len(OUT)):
+        a = cell_bits(pix, w, ROW1, i)
+        b = cell_bits(pix, w, ROW0, start + i)
+        total += sum(1 for x, y in zip(a, b) if x != y)
+    return total
 
 s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
 s.settimeout(0.4)
@@ -166,9 +210,9 @@ def shot(name):
     for _ in range(50):
         try:
             return read_ppm(path)
-        except (FileNotFoundError, IndexError):
+        except (FileNotFoundError, ValueError):
             time.sleep(0.1)
-    raise SystemExit(f'missing screendump {path}')
+    raise SystemExit(f'missing or truncated screendump {path}')
 
 def type_keys(text):
     names = {' ': 'spc', '-': 'minus', '\n': 'ret'}
@@ -207,24 +251,28 @@ check(logo_total > 3000, f'virtcon renders to the framebuffer (non-black={logo_t
 hmp('sendkey alt-f3')
 def shell_ready(pix, w):
     return (nonblack(pix, w, LOGO_BOX) < logo_box // 4
-            and nonblack(pix, w, (0, ROW0[0], w, ROW0[1])) > 20)
+            and nonblack(pix, w, (0, ROW0, w, ROW0 + LINE_H)) > 20)
 w, h, pix = shot_until(shell_ready, 'shell', timeout=25)
 logo_box_after = nonblack(pix, w, LOGO_BOX)
-prompt_px = nonblack(pix, w, (0, ROW0[0], w, ROW0[1]))
+prompt_px = nonblack(pix, w, (0, ROW0, w, ROW0 + LINE_H))
 check(logo_box_after < logo_box // 4,
       f'Alt+F3 switched away from the logo tab (logo px {logo_box}->{logo_box_after})')
 check(prompt_px > 20, f'shell prompt rendered on the active terminal (px={prompt_px})')
 
 # 3. Typed keys echo into the terminal (PS/2 -> i8042 -> virtcon -> sh),
-#    then Enter executes and the output line is rendered.
-type_keys('echo c5-ok\n')
+#    then Enter executes and the output row must render exactly OUT.
+type_keys(CMD + '\n')
 def output_ready(pix, w):
-    return nonblack(pix, w, (0, ROW1[0], w, ROW1[1])) > 60
+    return (nonblack(pix, w, (0, ROW1, w, ROW1 + LINE_H)) > 60
+            and output_glyph_mismatches(pix, w) == 0)
 w, h, pix = shot_until(output_ready, 'result', timeout=30)
-row0 = nonblack(pix, w, (0, ROW0[0], w, ROW0[1]))
-row1 = nonblack(pix, w, (0, ROW1[0], w, ROW1[1]))
+row0 = nonblack(pix, w, (0, ROW0, w, ROW0 + LINE_H))
+row1 = nonblack(pix, w, (0, ROW1, w, ROW1 + LINE_H))
+glyphs = output_glyph_mismatches(pix, w)
 check(row0 > prompt_px + 150, f'typed command echoed (row0 px {prompt_px}->{row0})')
-check(row1 > 60, f'command output rendered (row1 px={row1})')
+check(row1 > 60, f'command output row non-empty (row1 px={row1})')
+check(glyphs == 0,
+      f'output renders the same "{OUT}" glyphs as the echoed command (differing bits={glyphs})')
 
 s.close()
 print(f'fuchsia-display-test: screendumps in {tag}-*.ppm')
