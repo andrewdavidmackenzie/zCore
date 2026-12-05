@@ -164,10 +164,18 @@ pub fn tlb_shootdown(table_phys: PhysAddr, vaddr: Option<usize>) {
     // lock, and a would-be shooter interrupted by nothing relevant.
     let _serial = SHOOTDOWN_LOCK.lock();
     PENDING_ACK.store(mask, Ordering::SeqCst);
-    let vpn = vaddr.unwrap_or(TLB_FLUSH_ALL);
+    // The flag must be visible before the IPI can be observed: on
+    // weakly-ordered arches a Normal-memory store can otherwise be
+    // reordered after the device-memory IPI write, and a target could
+    // take the interrupt, read PENDING_ACK == 0, and skip the flush.
+    core::sync::atomic::fence(Ordering::SeqCst);
     for cpu in 0..crate::config::MAX_CORE_NUM {
         if mask & (1u64 << cpu) != 0 {
-            let reason = crate::common::ipi::IpiReason::TlbShutdown { vpn };
+            // The reason entry is diagnostic only — the handler keys
+            // off PENDING_ACK, not the queue (see handle_tlb_ipi).
+            let reason = crate::common::ipi::IpiReason::TlbShutdown {
+                vpn: vaddr.unwrap_or(TLB_FLUSH_ALL),
+            };
             let _ = crate::interrupt::send_ipi(cpu, reason.into());
         }
     }
@@ -216,25 +224,29 @@ pub fn tlb_shootdown_range(table_phys: PhysAddr, start_vaddr: usize, size: usize
 #[cfg(feature = "libos")]
 pub fn tlb_shootdown_range(_table_phys: PhysAddr, _start_vaddr: usize, _size: usize) {}
 
-/// The IPI-received side: apply every queued TlbShutdown flush and
-/// ack. Called from the arch IPI handler with interrupts disabled.
-/// Strictly lock-free (queue drain, invlpg, one atomic RMW) — senders
-/// may hold VMO/page-table locks while waiting on the ack.
+/// The IPI-received side: flush and ack. Called from the arch IPI
+/// handler with interrupts disabled.
+///
+/// Must NOT consume the IPI reason queue: the mock block device (a
+/// rootfs backend on some configurations) delivers its completions as
+/// IpiReason::MockBlock queue entries consumed from TASK context —
+/// draining the queue in IRQ context races that consumer and loses
+/// completions. The PENDING_ACK flag itself is the signal: non-zero
+/// means a shootdown is in flight and this CPU must flush — a full
+/// flush, always sufficient (per-page precision is traded away to
+/// avoid touching shared queues in IRQ context). Plain wake IPIs
+/// (PENDING_ACK == 0, the overwhelmingly common case) do nothing.
+///
+/// Strictly lock-free: one atomic load, the arch TLB flush, one
+/// atomic RMW — senders may hold VMO/page-table locks while waiting
+/// on the ack.
 pub fn handle_tlb_ipi() {
     use core::sync::atomic::Ordering;
-    let my_cpu = crate::cpu::cpu_index();
-    for reason in crate::interrupt::ipi_reason() {
-        if let crate::common::ipi::IpiReason::TlbShutdown { vpn } =
-            crate::common::ipi::IpiReason::from(reason)
-        {
-            if vpn == TLB_FLUSH_ALL {
-                crate::vm::flush_tlb(None);
-            } else {
-                crate::vm::flush_tlb(Some(vpn));
-            }
-        }
+    if PENDING_ACK.load(Ordering::SeqCst) != 0 {
+        crate::vm::flush_tlb(None);
+        let my_cpu = crate::cpu::cpu_index();
+        PENDING_ACK.fetch_and(!(1u64 << my_cpu), Ordering::SeqCst);
     }
-    PENDING_ACK.fetch_and(!(1u64 << my_cpu), Ordering::SeqCst);
 }
 
 /// Switch this CPU to the kernel page table and clear active tracking.
