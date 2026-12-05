@@ -371,7 +371,14 @@ pub extern "C" fn trap_handler(tf: &mut TrapFrame) {
                 }
                 return;
             }
-            crate::KHANDLER.handle_page_fault(vaddr, flags);
+            // #943: an unresolvable KERNEL-mode page fault must not
+            // panic (the panic handler's loop froze the CPU and leaked
+            // its locks, cascading system-wide). Take the kernel-trap-
+            // fatal path: full frame dump, staged thread death, and
+            // abandon the faulted poll — the CPU keeps scheduling.
+            if !crate::KHANDLER.handle_page_fault(vaddr, flags) {
+                kernel_trap_fatal("unresolvable kernel page fault", tf);
+            }
         }
         TrapReason::Interrupt(vector) => {
             crate::interrupt::handle_irq(vector);

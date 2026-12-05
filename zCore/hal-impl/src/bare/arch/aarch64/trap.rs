@@ -108,7 +108,12 @@ fn sync_handler(tf: &mut TrapFrame) {
                 }
                 return;
             }
-            crate::KHANDLER.handle_page_fault(vaddr, flags);
+            // #943: unresolvable kernel-mode fault — this arch has no
+            // abandon machinery yet; keep the terminal panic (the
+            // dispatcher contract still requires handling the false).
+            if !crate::KHANDLER.handle_page_fault(vaddr, flags) {
+                panic!("unresolvable kernel page fault at {:#x}", vaddr);
+            }
         }
         TrapReason::SoftwareBreakpoint => breakpoint(&mut tf.elr),
         other => error!(
