@@ -3098,7 +3098,18 @@ impl VmMapping {
                     vmo_offset,
                     cs
                 );
-                self.page_table.lock().unmap(vaddr).ignore().unwrap();
+                // Guard the rollback under `inner` (which retirement
+                // also takes before clearing the mapping's range): if
+                // this mapping was retired between our install and the
+                // recheck and a DIFFERENT mapping now occupies vaddr,
+                // an unguarded unmap would remove the replacement's
+                // PTE. Lock order: mapping inner → page table (the
+                // documented direction; the install's page-table lock
+                // was already released above).
+                let inner = self.inner.lock();
+                if inner.size != 0 && vaddr >= inner.addr && vaddr < inner.addr + inner.size {
+                    self.page_table.lock().unmap(vaddr).ignore().unwrap();
+                }
                 return Err(ZxError::OUT_OF_RANGE);
             }
         }
