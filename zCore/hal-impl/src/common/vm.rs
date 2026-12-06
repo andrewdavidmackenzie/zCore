@@ -41,7 +41,14 @@ pub fn clear_active_page_table() {
 /// Returns a bitmask of CPUs that have it active.
 pub fn active_cpus_for_table(table_phys: PhysAddr) -> u64 {
     let mut mask = 0u64;
-    for (i, entry) in ACTIVE_PAGE_TABLE.iter().enumerate().take(MAX_CORE_NUM) {
+    // #967 review: the mask is a u64 — only the first 64 logical
+    // indices fit. MAX_CORE_NUM defaults to 256 when a target config
+    // omits `cores`; shifting by >= 64 would overflow.
+    for (i, entry) in ACTIVE_PAGE_TABLE
+        .iter()
+        .enumerate()
+        .take(MAX_CORE_NUM.min(SHOOTDOWN_BITMAP_CPUS))
+    {
         if entry.load(Ordering::Acquire) == table_phys.0 {
             mask |= 1 << i;
         }
@@ -93,6 +100,280 @@ pub fn wait_for_page_table_release(table_phys: PhysAddr) {
 #[cfg(feature = "libos")]
 pub fn wait_for_page_table_release(_table_phys: PhysAddr) {
     // No-op in libos mode — no real page tables.
+}
+
+/// #967: cross-CPU TLB shootdown for live address-space PTE changes.
+///
+/// `flush_tlb` (invlpg / flush_all) invalidates only the LOCAL CPU's
+/// translations. For a live address space shared by threads on
+/// multiple CPUs, a PTE edit (unmap, protection change) left remote
+/// CPUs with stale translations to pages whose frames were then freed
+/// and reused — the reads-as-zeros corruption family observed in
+/// component_manager (~12% of boots: `Arguments::serve` reading a
+/// null+8 pointer; `sandbox_construction.rs:892` seeing a duplicated
+/// `use` entry). The active-page-table tracking above was only used
+/// at page-table FREE time; live edits never reached the other CPUs.
+///
+/// `tlb_shootdown` IPIs every CPU that currently has `table_phys`
+/// loaded (kernel-half edits: every CPU) to flush and waits for their
+/// acks before returning — the caller may then release the frames.
+///
+/// Protocol: one shootdown in flight at a time (`SHOOTDOWN_LOCK`
+/// serializes senders; each is microseconds) with a single
+/// `PENDING_ACK` bitmask the targets clear from their IPI handlers.
+/// The handler side is strictly lock-free (queue drain is lock-free,
+/// invlpg, one atomic RMW) — a sender may hold VMO/page-table locks
+/// while waiting, since the targets need none of them to ack.
+use core::sync::atomic::AtomicU64;
+
+/// Sentinel `vpn` in a [`crate::common::ipi::IpiReason::TlbShutdown`]
+/// meaning "flush everything" (range shoots too large to enumerate).
+pub const TLB_FLUSH_ALL: usize = usize::MAX;
+
+/// The base of the kernel half — edits at or above this address are
+/// visible in every address space (the upper-half page-table levels
+/// are shared), so their shootdowns broadcast to all CPUs.
+const KERNEL_HALF_BASE: usize = 0xFFFF_8000_0000_0000;
+
+static SHOOTDOWN_LOCK: spin::Mutex<()> = spin::Mutex::new(());
+static PENDING_ACK: AtomicU64 = AtomicU64::new(0);
+
+/// Whether cross-CPU shootdowns can complete on this machine: set
+/// once, by the arch driver init that wires the IPI handler
+/// (`handle_tlb_ipi`). On arches without the wiring (aarch64/riscv64
+/// today — they also do not record tables in ACTIVE_PAGE_TABLE), the
+/// shootdown is a no-op: sending IPIs nobody acks would stall every
+/// caller for the full ack timeout (observed as a deterministic
+/// aarch64 petal freeze — each >16-page unmap_cont broadcast burned
+/// the timeout). The latent stale-remote-TLB window remains on those
+/// arches, documented here, until their table tracking lands.
+static TLB_SHOOTDOWN_SUPPORTED: core::sync::atomic::AtomicBool =
+    core::sync::atomic::AtomicBool::new(false);
+
+/// The PENDING_ACK bitmap is a single u64: at most 64 logical CPUs
+/// can be shootdown targets. MAX_CORE_NUM may exceed this (the
+/// build default is 256); every mask built or iterated here is
+/// clamped to this width (#967 review).
+const SHOOTDOWN_BITMAP_CPUS: usize = 64;
+
+/// The started-CPU mask (logical indices are dense in boot order, so
+/// bits 0..started). Broadcasts target ONLY started CPUs — a bit for
+/// an absent CPU could never be acked, and the sender would stall the
+/// full deadline per broadcast (#967 review).
+#[cfg(all(target_arch = "x86_64", not(feature = "libos")))]
+fn started_logical_mask() -> u64 {
+    let n = crate::imp::arch::smp::started_logical_cpus().min(SHOOTDOWN_BITMAP_CPUS);
+    if n >= SHOOTDOWN_BITMAP_CPUS {
+        u64::MAX
+    } else {
+        (1u64 << n) - 1
+    }
+}
+
+/// Non-x86_64 / libos: shootdowns are gated off (no IPI handler
+/// wiring; libos has no `imp::arch`); this only keeps the common code
+/// compiling.
+#[cfg(any(not(target_arch = "x86_64"), feature = "libos"))]
+fn started_logical_mask() -> u64 {
+    let n = crate::config::MAX_CORE_NUM.min(SHOOTDOWN_BITMAP_CPUS);
+    if n >= SHOOTDOWN_BITMAP_CPUS {
+        u64::MAX
+    } else {
+        (1u64 << n) - 1
+    }
+}
+
+/// The APIC ID `send_ipi` expects for a logical index, or None when
+/// that CPU has not started (#967 review: x86_64 send_ipi takes APIC
+/// IDs, which can differ from logical indices on sparse topologies).
+#[cfg(all(target_arch = "x86_64", not(feature = "libos")))]
+fn logical_to_apic_id(logical: usize) -> Option<u8> {
+    crate::imp::arch::smp::logical_to_apic(logical)
+}
+
+#[cfg(any(not(target_arch = "x86_64"), feature = "libos"))]
+fn logical_to_apic_id(_logical: usize) -> Option<u8> {
+    None
+}
+
+/// Enable cross-CPU TLB shootdowns (arch driver init, after the IPI
+/// handler is wired). Call once during boot.
+pub fn enable_tlb_shootdown() {
+    TLB_SHOOTDOWN_SUPPORTED.store(true, core::sync::atomic::Ordering::Release);
+}
+
+/// The ack-wait budget, in wall time (#967 review: a spin-count
+/// budget varies with emulation speed; a guest-clock deadline holds
+/// the frames a bounded, meaningful time regardless). Generous:
+/// targets ack from their IPI handlers within microseconds unless
+/// wedged; a merely slow one acks on a re-send.
+const SHOOTDOWN_DEADLINE_SECS: u64 = 10;
+/// Re-poke interval for un-acked targets while inside the deadline.
+const SHOOTDOWN_RESEND_MS: u64 = 500;
+
+#[cfg(not(feature = "libos"))]
+pub fn tlb_shootdown(table_phys: PhysAddr, vaddr: Option<usize>) {
+    use core::sync::atomic::Ordering;
+    if !TLB_SHOOTDOWN_SUPPORTED.load(Ordering::Acquire) {
+        return;
+    }
+    let broadcast = match vaddr {
+        None => true,
+        Some(v) => v >= KERNEL_HALF_BASE,
+    };
+    let my_cpu = crate::cpu::cpu_index();
+    // Broadcasts go ONLY to started CPUs (#967 review): a bit for an
+    // absent CPU could never be acked.
+    let mut mask = if broadcast {
+        started_logical_mask()
+    } else {
+        active_cpus_for_table(table_phys)
+    };
+    // Bitmap-width clamp for the self-exclusion shift.
+    mask &= !(1u64 << my_cpu.min(63));
+    // Resolve every target to its sendable APIC ID BEFORE touching
+    // PENDING_ACK — un-started bits are dropped here, so the mask is
+    // FINAL when stored.
+    //
+    // #971 review follow-up: the first cut stored the mask, sent the
+    // IPIs, and then RE-stored a refined wait mask — erasing acks
+    // that landed in between and re-arming their bits. Every
+    // shootdown then burned the full deadline (the boot livelocked
+    // at one unmap per deadline). The protocol invariant restored
+    // here: within one shootdown, PENDING_ACK transitions only
+    // mask → (mask & !acked) → 0. A straggler ack arriving after
+    // the next shootdown's store is still correct: the handler's
+    // flush is a FULL flush, which services any shootdown.
+    let mut final_mask = 0u64;
+    for cpu in 0..SHOOTDOWN_BITMAP_CPUS {
+        if mask & (1u64 << cpu) != 0 && logical_to_apic_id(cpu).is_some() {
+            final_mask |= 1u64 << cpu;
+        }
+    }
+    if final_mask == 0 {
+        return;
+    }
+    // Serialize concurrent shooters so PENDING_ACK has exactly one
+    // owner. Held across the wait — safe: targets ack without any
+    // lock, and a would-be shooter parked here is not waiting on
+    // anything the current shooter needs.
+    let _serial = SHOOTDOWN_LOCK.lock();
+    PENDING_ACK.store(final_mask, Ordering::SeqCst);
+    // The flag must be visible before the IPI can be observed: on
+    // weakly-ordered arches a Normal-memory store can otherwise be
+    // reordered after the device-memory IPI write, and a target could
+    // take the interrupt, read PENDING_ACK == 0, and skip the flush.
+    core::sync::atomic::fence(Ordering::SeqCst);
+    // The reason entry is diagnostic only — the handler keys off
+    // PENDING_ACK, not the queue.
+    let reason = crate::common::ipi::IpiReason::TlbShutdown {
+        vpn: vaddr.unwrap_or(TLB_FLUSH_ALL),
+    };
+    for cpu in 0..SHOOTDOWN_BITMAP_CPUS {
+        if final_mask & (1u64 << cpu) != 0 {
+            // unwrap-safe: final_mask only contains translated bits.
+            let apic = logical_to_apic_id(cpu).unwrap();
+            let _ = crate::interrupt::send_ipi(apic as usize, reason.into());
+        }
+    }
+    // Deadline-based wait (#967 review): hold this caller — and
+    // thereby the frames it is about to release — for up to the full
+    // deadline, re-poking un-acked targets periodically. A merely
+    // slow target (long interrupt-disabled section, heavy emulation
+    // backlog) acks on a re-send; only a permanently wedged CPU
+    // exhausts the budget, and stalling the whole machine forever on
+    // one wedged CPU is the worse failure. The timeout warning names
+    // the un-acked CPUs so the (rare, already-pathological) residual
+    // window is attributed, not silent.
+    let now = crate::timer::timer_now();
+    let deadline = now + core::time::Duration::from_secs(SHOOTDOWN_DEADLINE_SECS);
+    let mut last_resent = now;
+    loop {
+        let pending = PENDING_ACK.load(Ordering::SeqCst);
+        if pending == 0 {
+            break;
+        }
+        let now = crate::timer::timer_now();
+        if now >= deadline {
+            log::warn!(
+                "[tlb-shootdown] cpu{} timed out; unacked mask {:#x} — \
+                 a stale translation may persist",
+                my_cpu,
+                pending
+            );
+            break;
+        }
+        if now >= last_resent + core::time::Duration::from_millis(SHOOTDOWN_RESEND_MS) {
+            last_resent = now;
+            for cpu in 0..SHOOTDOWN_BITMAP_CPUS {
+                if pending & (1u64 << cpu) != 0 {
+                    if let Some(apic) = logical_to_apic_id(cpu) {
+                        let _ = crate::interrupt::send_ipi(apic as usize, reason.into());
+                    }
+                }
+            }
+        }
+        core::hint::spin_loop();
+    }
+    PENDING_ACK.store(0, Ordering::SeqCst);
+}
+
+#[cfg(feature = "libos")]
+pub fn tlb_shootdown(_table_phys: PhysAddr, _vaddr: Option<usize>) {}
+
+/// Batched variant for range unmaps: precise per-page invalidations
+/// for small ranges, one full flush for large ones (the IPI reason
+/// queue is bounded; enumerating thousands of pages would overflow
+/// it and a dropped reason is a lost shootdown).
+#[cfg(not(feature = "libos"))]
+pub fn tlb_shootdown_range(table_phys: PhysAddr, start_vaddr: usize, size: usize) {
+    const MAX_PRECISE_PAGES: usize = 16;
+    // 4 KiB granularity: the smallest page size on every supported
+    // arch; larger mappings simply cover more of them.
+    const GRANULE: usize = 4096;
+    if size / GRANULE <= MAX_PRECISE_PAGES {
+        // Precise: shoot each page (each call sends its own IPI round;
+        // small ranges are the common case).
+        let mut vaddr = start_vaddr;
+        while vaddr < start_vaddr + size {
+            tlb_shootdown(table_phys, Some(vaddr));
+            vaddr += GRANULE;
+        }
+    } else {
+        tlb_shootdown(table_phys, None);
+    }
+}
+
+#[cfg(feature = "libos")]
+pub fn tlb_shootdown_range(_table_phys: PhysAddr, _start_vaddr: usize, _size: usize) {}
+
+/// The IPI-received side: flush and ack. Called from the arch IPI
+/// handler with interrupts disabled.
+///
+/// Must NOT consume the IPI reason queue: the mock block device (a
+/// rootfs backend on some configurations) delivers its completions as
+/// IpiReason::MockBlock queue entries consumed from TASK context —
+/// draining the queue in IRQ context races that consumer and loses
+/// completions. The PENDING_ACK flag itself is the signal: non-zero
+/// means a shootdown is in flight and this CPU must flush — a full
+/// flush, always sufficient (per-page precision is traded away to
+/// avoid touching shared queues in IRQ context). Plain wake IPIs
+/// (PENDING_ACK == 0, the overwhelmingly common case) do nothing.
+///
+/// Strictly lock-free: one atomic load, the arch TLB flush, one
+/// atomic RMW — senders may hold VMO/page-table locks while waiting
+/// on the ack.
+pub fn handle_tlb_ipi() {
+    use core::sync::atomic::Ordering;
+    if PENDING_ACK.load(Ordering::SeqCst) != 0 {
+        crate::vm::flush_tlb(None);
+        let my_cpu = crate::cpu::cpu_index();
+        // Bitmap-width guard (#967 review): a CPU with logical index
+        // >= 64 can never be a target, and its ack bit would overflow.
+        if my_cpu < SHOOTDOWN_BITMAP_CPUS {
+            PENDING_ACK.fetch_and(!(1u64 << my_cpu), Ordering::SeqCst);
+        }
+    }
 }
 
 /// Switch this CPU to the kernel page table and clear active tracking.
