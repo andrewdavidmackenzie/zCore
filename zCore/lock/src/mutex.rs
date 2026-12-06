@@ -433,9 +433,15 @@ impl<T: ?Sized> KernelMutex<T> {
     /// positive means some path dropped an object under this lock and
     /// its drop glue is re-entering — the self-deadlock family where
     /// a mutex's recorded holder is also its contender.
+    ///
+    /// Returns `false` when the CPU-id hook is not registered
+    /// (`current_cpu()` == `usize::MAX` — libos/unit-test builds): an
+    /// unknown CPU can never be the holder.
     pub fn held_by_current_cpu(&self) -> bool {
-        self.locked.load(Ordering::Relaxed)
-            && self.holder_cpu.load(Ordering::Relaxed) == current_cpu()
+        let cpu = current_cpu();
+        cpu != usize::MAX
+            && self.locked.load(Ordering::Relaxed)
+            && self.holder_cpu.load(Ordering::Relaxed) == cpu
     }
 }
 
