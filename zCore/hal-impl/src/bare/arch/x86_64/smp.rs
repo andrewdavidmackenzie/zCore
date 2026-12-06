@@ -19,7 +19,37 @@ static APIC_TO_LOGICAL: [AtomicU8; 256] = {
     const UNMAPPED: AtomicU8 = AtomicU8::new(255);
     [UNMAPPED; 256]
 };
+/// Reverse map: logical core index -> APIC ID (255 = unmapped).
+/// Populated alongside APIC_TO_LOGICAL — send_ipi takes APIC IDs
+/// while per-CPU bitmasks use logical indices (#967 review).
+#[allow(clippy::declare_interior_mutable_const)]
+static LOGICAL_TO_APIC: [AtomicU8; 256] = {
+    const UNMAPPED: AtomicU8 = AtomicU8::new(255);
+    [UNMAPPED; 256]
+};
 static NEXT_LOGICAL_ID: AtomicU8 = AtomicU8::new(0);
+
+/// The number of started logical CPUs: the BSP (index 0) plus every
+/// AP that registered via SIPI. Logical indices are dense in boot
+/// order, so `0..started_logical_cpus()` is exactly the started set.
+pub fn started_logical_cpus() -> usize {
+    NEXT_LOGICAL_ID.load(Ordering::SeqCst) as usize
+}
+
+/// The APIC ID for a logical core index, or `None` when that index
+/// has not started (never registered). Callers must not send IPIs to
+/// un-started CPUs — nobody would ack (#967 review).
+pub fn logical_to_apic(logical: usize) -> Option<u8> {
+    if logical >= 256 {
+        return None;
+    }
+    let apic = LOGICAL_TO_APIC[logical].load(Ordering::SeqCst);
+    if apic == 255 {
+        None
+    } else {
+        Some(apic)
+    }
+}
 
 /// Register the BSP's APIC ID as core index 0.
 pub fn register_bsp() {
@@ -28,6 +58,7 @@ pub fn register_bsp() {
         .map(|f| f.initial_local_apic_id())
         .unwrap_or(0) as usize;
     APIC_TO_LOGICAL[apic_id].store(0, Ordering::SeqCst);
+    LOGICAL_TO_APIC[0].store(apic_id as u8, Ordering::SeqCst);
     NEXT_LOGICAL_ID.store(1, Ordering::SeqCst);
 }
 
@@ -35,6 +66,7 @@ pub fn register_bsp() {
 fn register_ap(apic_id: u32) -> u8 {
     let logical = NEXT_LOGICAL_ID.fetch_add(1, Ordering::SeqCst);
     APIC_TO_LOGICAL[apic_id as usize].store(logical, Ordering::SeqCst);
+    LOGICAL_TO_APIC[logical as usize].store(apic_id as u8, Ordering::SeqCst);
     logical
 }
 

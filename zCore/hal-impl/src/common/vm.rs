@@ -41,7 +41,14 @@ pub fn clear_active_page_table() {
 /// Returns a bitmask of CPUs that have it active.
 pub fn active_cpus_for_table(table_phys: PhysAddr) -> u64 {
     let mut mask = 0u64;
-    for (i, entry) in ACTIVE_PAGE_TABLE.iter().enumerate().take(MAX_CORE_NUM) {
+    // #967 review: the mask is a u64 — only the first 64 logical
+    // indices fit. MAX_CORE_NUM defaults to 256 when a target config
+    // omits `cores`; shifting by >= 64 would overflow.
+    for (i, entry) in ACTIVE_PAGE_TABLE
+        .iter()
+        .enumerate()
+        .take(MAX_CORE_NUM.min(SHOOTDOWN_BITMAP_CPUS))
+    {
         if entry.load(Ordering::Acquire) == table_phys.0 {
             mask |= 1 << i;
         }
@@ -143,17 +150,65 @@ static PENDING_ACK: AtomicU64 = AtomicU64::new(0);
 static TLB_SHOOTDOWN_SUPPORTED: core::sync::atomic::AtomicBool =
     core::sync::atomic::AtomicBool::new(false);
 
+/// The PENDING_ACK bitmap is a single u64: at most 64 logical CPUs
+/// can be shootdown targets. MAX_CORE_NUM may exceed this (the
+/// build default is 256); every mask built or iterated here is
+/// clamped to this width (#967 review).
+const SHOOTDOWN_BITMAP_CPUS: usize = 64;
+
+/// The started-CPU mask (logical indices are dense in boot order, so
+/// bits 0..started). Broadcasts target ONLY started CPUs — a bit for
+/// an absent CPU could never be acked, and the sender would stall the
+/// full deadline per broadcast (#967 review).
+#[cfg(target_arch = "x86_64")]
+fn started_logical_mask() -> u64 {
+    let n = crate::imp::arch::smp::started_logical_cpus().min(SHOOTDOWN_BITMAP_CPUS);
+    if n >= SHOOTDOWN_BITMAP_CPUS {
+        u64::MAX
+    } else {
+        (1u64 << n) - 1
+    }
+}
+
+/// Non-x86_64: shootdowns are gated off (no IPI handler wiring); this
+/// only keeps the common code compiling.
+#[cfg(not(target_arch = "x86_64"))]
+fn started_logical_mask() -> u64 {
+    let n = crate::config::MAX_CORE_NUM.min(SHOOTDOWN_BITMAP_CPUS);
+    if n >= SHOOTDOWN_BITMAP_CPUS {
+        u64::MAX
+    } else {
+        (1u64 << n) - 1
+    }
+}
+
+/// The APIC ID `send_ipi` expects for a logical index, or None when
+/// that CPU has not started (#967 review: x86_64 send_ipi takes APIC
+/// IDs, which can differ from logical indices on sparse topologies).
+#[cfg(target_arch = "x86_64")]
+fn logical_to_apic_id(logical: usize) -> Option<u8> {
+    crate::imp::arch::smp::logical_to_apic(logical)
+}
+
+#[cfg(not(target_arch = "x86_64"))]
+fn logical_to_apic_id(_logical: usize) -> Option<u8> {
+    None
+}
+
 /// Enable cross-CPU TLB shootdowns (arch driver init, after the IPI
 /// handler is wired). Call once during boot.
 pub fn enable_tlb_shootdown() {
     TLB_SHOOTDOWN_SUPPORTED.store(true, core::sync::atomic::Ordering::Release);
 }
 
-/// The ack-wait budget, in spin iterations. Generous: targets ack
-/// from their IPI handlers within microseconds unless wedged in a
-/// long interrupt-disabled section; exceeding this indicates a
-/// pathological CPU (see the timeout warning).
-const SHOOTDOWN_WAIT_LIMIT: u64 = 200_000_000;
+/// The ack-wait budget, in wall time (#967 review: a spin-count
+/// budget varies with emulation speed; a guest-clock deadline holds
+/// the frames a bounded, meaningful time regardless). Generous:
+/// targets ack from their IPI handlers within microseconds unless
+/// wedged; a merely slow one acks on a re-send.
+const SHOOTDOWN_DEADLINE_SECS: u64 = 10;
+/// Re-poke interval for un-acked targets while inside the deadline.
+const SHOOTDOWN_RESEND_MS: u64 = 500;
 
 #[cfg(not(feature = "libos"))]
 pub fn tlb_shootdown(table_phys: PhysAddr, vaddr: Option<usize>) {
@@ -166,17 +221,16 @@ pub fn tlb_shootdown(table_phys: PhysAddr, vaddr: Option<usize>) {
         Some(v) => v >= KERNEL_HALF_BASE,
     };
     let my_cpu = crate::cpu::cpu_index();
-    let all = if crate::config::MAX_CORE_NUM >= 64 {
-        u64::MAX
-    } else {
-        (1u64 << crate::config::MAX_CORE_NUM) - 1
-    };
+    // Broadcasts go ONLY to started CPUs (#967 review): a bit for an
+    // absent CPU could never be acked.
     let mut mask = if broadcast {
-        all
+        started_logical_mask()
     } else {
         active_cpus_for_table(table_phys)
     };
-    mask &= !(1u64 << my_cpu);
+    // Tracked-table masks are already within the bitmap width;
+    // broadcasts clamp to started (<= 64). Exclude self.
+    mask &= !(1u64 << my_cpu.min(63));
     if mask == 0 {
         return;
     }
@@ -190,28 +244,73 @@ pub fn tlb_shootdown(table_phys: PhysAddr, vaddr: Option<usize>) {
     // reordered after the device-memory IPI write, and a target could
     // take the interrupt, read PENDING_ACK == 0, and skip the flush.
     core::sync::atomic::fence(Ordering::SeqCst);
-    for cpu in 0..crate::config::MAX_CORE_NUM {
-        if mask & (1u64 << cpu) != 0 {
-            // The reason entry is diagnostic only — the handler keys
-            // off PENDING_ACK, not the queue (see handle_tlb_ipi).
-            let reason = crate::common::ipi::IpiReason::TlbShutdown {
-                vpn: vaddr.unwrap_or(TLB_FLUSH_ALL),
-            };
-            let _ = crate::interrupt::send_ipi(cpu, reason.into());
+    // Send to every target that has started; drop un-started bits
+    // from the wait set (they can never ack — #967 review).
+    let mut wait_mask = mask;
+    for cpu in 0..SHOOTDOWN_BITMAP_CPUS {
+        if mask & (1u64 << cpu) == 0 {
+            continue;
+        }
+        match logical_to_apic_id(cpu) {
+            Some(apic) => {
+                // The reason entry is diagnostic only — the handler
+                // keys off PENDING_ACK, not the queue.
+                let reason = crate::common::ipi::IpiReason::TlbShutdown {
+                    vpn: vaddr.unwrap_or(TLB_FLUSH_ALL),
+                };
+                let _ = crate::interrupt::send_ipi(apic as usize, reason.into());
+            }
+            None => {
+                wait_mask &= !(1u64 << cpu);
+            }
         }
     }
-    let mut spins: u64 = 0;
-    while PENDING_ACK.load(Ordering::SeqCst) != 0 {
-        core::hint::spin_loop();
-        spins += 1;
-        if spins >= SHOOTDOWN_WAIT_LIMIT {
+    if wait_mask == 0 {
+        PENDING_ACK.store(0, Ordering::SeqCst);
+        return;
+    }
+    PENDING_ACK.store(wait_mask, Ordering::SeqCst);
+    // Deadline-based wait (#967 review): hold this caller — and
+    // thereby the frames it is about to release — for up to the full
+    // deadline, re-poking un-acked targets periodically. A merely
+    // slow target (long interrupt-disabled section, heavy emulation
+    // backlog) acks on a re-send; only a permanently wedged CPU
+    // exhausts the budget, and stalling the whole machine forever on
+    // one wedged CPU is the worse failure. The timeout warning names
+    // the un-acked CPUs so the (rare, already-pathological) residual
+    // window is attributed, not silent.
+    let now = crate::timer::timer_now();
+    let deadline = now + core::time::Duration::from_secs(SHOOTDOWN_DEADLINE_SECS);
+    let mut last_resent = now;
+    loop {
+        let pending = PENDING_ACK.load(Ordering::SeqCst);
+        if pending == 0 {
+            break;
+        }
+        let now = crate::timer::timer_now();
+        if now >= deadline {
             log::warn!(
-                "[tlb-shootdown] cpu{} timed out; unacked mask {:#x} —                  a stale translation may persist",
+                "[tlb-shootdown] cpu{} timed out; unacked mask {:#x} — \
+                 a stale translation may persist",
                 my_cpu,
-                PENDING_ACK.load(Ordering::SeqCst)
+                pending
             );
             break;
         }
+        if now >= last_resent + core::time::Duration::from_millis(SHOOTDOWN_RESEND_MS) {
+            last_resent = now;
+            for cpu in 0..SHOOTDOWN_BITMAP_CPUS {
+                if pending & (1u64 << cpu) != 0 {
+                    if let Some(apic) = logical_to_apic_id(cpu) {
+                        let reason = crate::common::ipi::IpiReason::TlbShutdown {
+                            vpn: vaddr.unwrap_or(TLB_FLUSH_ALL),
+                        };
+                        let _ = crate::interrupt::send_ipi(apic as usize, reason.into());
+                    }
+                }
+            }
+        }
+        core::hint::spin_loop();
     }
     PENDING_ACK.store(0, Ordering::SeqCst);
 }
@@ -266,7 +365,11 @@ pub fn handle_tlb_ipi() {
     if PENDING_ACK.load(Ordering::SeqCst) != 0 {
         crate::vm::flush_tlb(None);
         let my_cpu = crate::cpu::cpu_index();
-        PENDING_ACK.fetch_and(!(1u64 << my_cpu), Ordering::SeqCst);
+        // Bitmap-width guard (#967 review): a CPU with logical index
+        // >= 64 can never be a target, and its ack bit would overflow.
+        if my_cpu < SHOOTDOWN_BITMAP_CPUS {
+            PENDING_ACK.fetch_and(!(1u64 << my_cpu), Ordering::SeqCst);
+        }
     }
 }
 
