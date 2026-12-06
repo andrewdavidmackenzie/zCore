@@ -2132,8 +2132,13 @@ impl VmMapping {
     /// executed) and the VMO page cache (what the mapping should
     /// serve) — so an unhandled-exception dump can distinguish:
     ///
-    /// - **PTE != VMO**: the mapping serves a wrong frame (the
-    ///   freed-frame-under-live-PTE family, #940/#941/#971 residual).
+    /// - **PTE != VMO**: the two observations differ — either the
+    ///   mapping serves a wrong frame (the freed-frame-under-live-PTE
+    ///   family, #940/#941/#971 residual) or, benignly, a concurrent
+    ///   write through an alias landed between the two reads (the
+    ///   mapping's lock does not exclude writes through other
+    ///   mappings of the same VMO). Follow-up (frame identity via
+    ///   `query`'s paddr across repeats) distinguishes them.
     /// - **PTE == VMO**: both agree; the fault is either genuine
     ///   userspace state (a corrupted data structure read as
     ///   null/empty) or VMO-level page-cache corruption.

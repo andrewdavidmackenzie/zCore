@@ -606,8 +606,11 @@ impl Exception {
                             .unwrap_or_else(|| "<unreadable>".into())
                         };
                         let verdict = match (&pte, &vmo) {
-                            (Some(p), Some(v)) if p == v => "PTE==VMO (both paths agree)",
-                            (Some(_), Some(_)) => "PTE!=VMO *** MAPPING SERVES A WRONG FRAME ***",
+                            (Some(p), Some(v)) if p == v => "PTE==VMO (both observations agree)",
+                            (Some(_), Some(_)) => {
+                                "PTE!=VMO (observations differ — wrong frame, or a concurrent \
+                                 write through an alias between the two reads)"
+                            }
                             _ => "one path unreadable",
                         };
                         hal_impl::console::console_write_fmt(format_args!(
