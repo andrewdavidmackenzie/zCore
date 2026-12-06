@@ -2984,26 +2984,34 @@ impl Drop for VmObject {
                 parent.base.id
             );
         }
-        let (survivors, parent_now_empty) = {
+        let (survivors, parent_now_empty, _keepalive) = {
             let mut parent_inner = parent.inner.lock();
             let children = &mut parent_inner.children;
             // Move our children to the parent.
             children.extend(kids.iter().map(Arc::downgrade));
             // Remove ourselves and dead entries from the parent's children list.
             //
-            // #967: keep the upgraded Arcs alive for the whole
-            // critical section. The temporary from `upgrade()` used
-            // to drop inside the closure — and when it was the
-            // child's LAST strong reference, that drop ran the
-            // child's own reparent re-entrantly, which takes
-            // `parent.inner` AGAIN: a permanent self-deadlock with
-            // holder == contender at this exact line (the
-            // [mutex-stuck] wedge family, ~1/40 boots, always right
-            // after a process teardown freed a tree-only-Weak child).
-            // With `keepalive`, such a child's reparent (and its
-            // keepalive drop cascade) runs only after the lock is
-            // released below. Phase 4's retain already used the
+            // #967: keep the upgraded Arcs alive past the critical
+            // section. The temporary from `upgrade()` used to drop
+            // inside the retain closure — and when it was the child's
+            // LAST strong reference, that drop ran the child's own
+            // reparent re-entrantly, which takes `parent.inner` AGAIN:
+            // a permanent self-deadlock with holder == contender at
+            // this exact line (the [mutex-stuck] wedge family, ~1/40
+            // boots, always right after a process teardown freed a
+            // tree-only-Weak child). Phase 4's retain already used the
             // drop-safe `strong_count()` form for the same reason.
+            //
+            // `keepalive` is MOVED OUT of this block (returned in the
+            // tuple) so it drops at function end — after `parent.inner`
+            // is released by the block end AND after phase 4's child
+            // locks. Keeping it a block local is NOT equivalent: Rust
+            // drops locals in reverse declaration order, so unless it
+            // is carefully ordered before the guard (and stays that
+            // way through future refactors), its drop could run while
+            // `parent.inner` is still held — the first version of this
+            // fix did exactly that, and core-tests' clone-tree churn
+            // hit the relocated self-deadlock as a hang.
             let mut keepalive: Vec<Arc<VmObject>> = Vec::new();
             children.retain(|c| {
                 if let Some(child) = c.upgrade() {
@@ -3020,11 +3028,12 @@ impl Drop for VmObject {
                 .filter(|c| c.base.id != parent.base.id)
                 .collect();
             let now_empty = children.is_empty();
-            (survivors, now_empty)
+            (survivors, now_empty, keepalive)
         };
-        // `parent.inner` is released here — `keepalive` (and the
-        // survivors' reference count decrements on return) drop only
-        // now, so no nested reparent can ever contend this lock.
+        // `parent.inner` is released here. `keepalive` (and the
+        // survivors' / kids' reference-count decrements) drop at
+        // function end — after phase 4's child locks — so no nested
+        // reparent can ever contend this lock.
         // Phase 4 (under each child's lock only): prune dead entries
         // and fire ZERO_CHILDREN. The child's emptiness decision is
         // atomic w.r.t. `add_child` on that child (which takes the
