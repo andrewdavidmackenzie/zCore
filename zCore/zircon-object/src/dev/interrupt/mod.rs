@@ -365,6 +365,27 @@ impl Drop for Interrupt {
     }
 }
 
+/// Restores `Idle` if a `wait()` future is dropped while it still holds the
+/// `Waiting` state.
+///
+/// A blocking `zx_interrupt_wait` can be aborted before it consumes a
+/// trigger — thread kill (`blocking_run_uninterruptible`'s killer channel),
+/// or a suspension-induced `INTERNAL_INTR_RETRY` that retries the syscall.
+/// The future is then dropped without the state transition that the normal
+/// exit paths perform, leaving the interrupt permanently `Waiting`; every
+/// later wait sees `Waiting` and returns `BAD_STATE`. Observed with the AHCI
+/// driver's IRQ loop on zCore (#523 D2).
+struct ResetWaitingOnDrop(Arc<Interrupt>);
+
+impl Drop for ResetWaitingOnDrop {
+    fn drop(&mut self) {
+        let mut inner = self.0.inner.lock();
+        if inner.state == InterruptState::Waiting {
+            inner.state = InterruptState::Idle;
+        }
+    }
+}
+
 impl Interrupt {
     /// Create a new virtual interrupt.
     ///
@@ -832,6 +853,9 @@ impl Interrupt {
                 // Clear the internal wakeup signal before blocking.
                 self.wait_event.signal_clear(Signal::SIGNALED);
             }
+            // If this future is dropped mid-wait (canceled syscall / retry),
+            // restore Idle instead of leaving the interrupt stuck Waiting.
+            let _reset_on_drop = ResetWaitingOnDrop(self.clone());
             if defer_unmask {
                 self.trait_.unmask()?;
             }
@@ -1041,5 +1065,39 @@ mod tests {
         interrupt.destroy().unwrap();
 
         assert_eq!(interrupt.ack().unwrap_err(), ZxError::CANCELED);
+    }
+
+    #[test]
+    fn dropped_wait_leaves_interrupt_reusable() {
+        // #523 D2: an aborted zx_interrupt_wait (canceled / retried syscall)
+        // used to leave the interrupt in `Waiting`, so the next wait returned
+        // BAD_STATE. Dropping the wait future must restore Idle.
+        let interrupt = Interrupt::new_virtual();
+        let waker = core::task::Waker::noop();
+        let mut cx = core::task::Context::from_waker(waker);
+
+        // Park a wait (enters `Waiting`), then drop it like an aborted syscall.
+        {
+            let mut fut = core::pin::pin!(interrupt.wait());
+            assert!(matches!(
+                fut.as_mut().poll(&mut cx),
+                core::task::Poll::Pending
+            ));
+        }
+
+        // The next wait — before any trigger, as the AHCI IRQ loop does —
+        // must park again, not return BAD_STATE for a stale `Waiting`.
+        let mut fut = core::pin::pin!(interrupt.wait());
+        assert!(
+            matches!(fut.as_mut().poll(&mut cx), core::task::Poll::Pending),
+            "wait after a dropped wait must park, not fail with BAD_STATE"
+        );
+
+        // And it must still receive the trigger.
+        interrupt.trigger(123).unwrap();
+        match fut.as_mut().poll(&mut cx) {
+            core::task::Poll::Ready(Ok(ts)) => assert_eq!(ts, 123),
+            other => panic!("wait after a dropped wait failed: {:?}", other),
+        }
     }
 }
