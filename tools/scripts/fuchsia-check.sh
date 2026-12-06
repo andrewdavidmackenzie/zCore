@@ -29,10 +29,11 @@ fi
 echo "FUCHSIA_OUT: $FUCHSIA_OUT"
 [ -f "$FUCHSIA_OUT/images.json" ] ||
     fuchsia_die "no build output in FUCHSIA_OUT (missing images.json).
-  Build it: cd \$FUCHSIA_ROOT && fx set bringup.x64 && fx build
+  Build it: cd \$FUCHSIA_ROOT && fx set bringup.\$FUCHSIA_ARCH && fx build
   or set FUCHSIA_OUT to an existing out/ directory."
 
 fuchsia_resolve_images
+echo "arch:        $FUCHSIA_ARCH"
 echo "ZBI:         $FUCHSIA_ZBI ($(du -h "$FUCHSIA_ZBI" | cut -f1))"
 if [ -n "$FUCHSIA_QEMU_KERNEL" ]; then
     echo "boot shim:   $FUCHSIA_QEMU_KERNEL"
@@ -42,7 +43,10 @@ fi
 
 fuchsia_resolve_qemu
 echo "QEMU:        $FUCHSIA_QEMU_BIN"
-echo "KVM:         $([ "$FUCHSIA_KVM" = 1 ] && echo available || echo 'NOT available (TCG fallback, slow)')"
+echo "KVM:         $([ "$FUCHSIA_KVM" = 1 ] && echo available || echo 'not available')"
+echo "HVF:         $([ "$FUCHSIA_HVF" = 1 ] && echo available || echo 'not available')"
+[ "$FUCHSIA_KVM" = 1 ] || [ "$FUCHSIA_HVF" = 1 ] ||
+    echo "             (no acceleration: TCG fallback, slow)"
 
 echo
 echo "fuchsia-check: OK"
