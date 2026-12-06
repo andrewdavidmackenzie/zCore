@@ -594,22 +594,29 @@ impl Exception {
                     // without this the PTE is never observed.
                     if let Some(map) = vmar.find_mapping(regs.rip) {
                         let (pte, vmo) = map.fault_page_bytes(regs.rip);
-                        let fmt_buf = |b: &Option<[u8; 32]>| {
-                            b.map(|x| {
+                        let fmt_buf = |b: &Option<(usize, [u8; 32])>| {
+                            b.map(|(len, x)| {
                                 use core::fmt::Write;
                                 let mut s = alloc::string::String::new();
-                                for v in x.iter() {
+                                for v in x.iter().take(len) {
                                     let _ = write!(s, "{:02x}", v);
                                 }
                                 s
                             })
                             .unwrap_or_else(|| "<unreadable>".into())
                         };
+                        // Compare only the overlapping prefix (the two
+                        // paths may report different lengths when the
+                        // VMO ends early).
                         let verdict = match (&pte, &vmo) {
-                            (Some(p), Some(v)) if p == v => "PTE==VMO (both observations agree)",
-                            (Some(_), Some(_)) => {
-                                "PTE!=VMO (observations differ — wrong frame, or a concurrent \
-                                 write through an alias between the two reads)"
+                            (Some((plen, p)), Some((vlen, v))) => {
+                                let n = (*plen).min(*vlen);
+                                if p[..n] == v[..n] {
+                                    "PTE==VMO (both observations agree)"
+                                } else {
+                                    "PTE!=VMO (observations differ — wrong frame, or a concurrent \
+                                     write through an alias between the two reads)"
+                                }
                             }
                             _ => "one path unreadable",
                         };
