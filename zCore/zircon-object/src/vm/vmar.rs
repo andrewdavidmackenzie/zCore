@@ -2126,6 +2126,11 @@ pub struct VmMapping {
     callback_active: core::sync::atomic::AtomicBool,
 }
 
+/// One path's observation for [`VmMapping::fault_page_bytes`]:
+/// `(valid_length, buffer)` — the caller compares only the first
+/// `valid_length` bytes.
+pub type FaultBytes = (usize, [u8; 32]);
+
 impl VmMapping {
     /// #967/#943 mode-C diagnostics: read the faulting page's bytes
     /// through BOTH paths — the page table (what the user actually
@@ -2156,10 +2161,7 @@ impl VmMapping {
     /// Returns `(pte, vmo)` where each is `Some((len, bytes))` — `len`
     /// is the number of valid bytes in the buffer (callers compare
     /// only the overlapping prefix).
-    pub fn fault_page_bytes(
-        &self,
-        vaddr: usize,
-    ) -> (Option<(usize, [u8; 32])>, Option<(usize, [u8; 32])>) {
+    pub fn fault_page_bytes(&self, vaddr: usize) -> (Option<FaultBytes>, Option<FaultBytes>) {
         const N: usize = 32;
         let inner = self.inner.lock();
         let off = vaddr.saturating_sub(inner.addr);

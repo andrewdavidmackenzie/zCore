@@ -594,7 +594,7 @@ impl Exception {
                     // without this the PTE is never observed.
                     if let Some(map) = vmar.find_mapping(regs.rip) {
                         let (pte, vmo) = map.fault_page_bytes(regs.rip);
-                        let fmt_buf = |b: &Option<(usize, [u8; 32])>| {
+                        let fmt_buf = |b: &Option<crate::vm::vmar::FaultBytes>| {
                             b.map(|(len, x)| {
                                 use core::fmt::Write;
                                 let mut s = alloc::string::String::new();
