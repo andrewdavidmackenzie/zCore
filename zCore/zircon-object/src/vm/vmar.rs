@@ -2696,12 +2696,15 @@ impl VmMapping {
     /// writes to bypass dirty tracking (RemoveWrite case). Fixing
     /// this requires either changing the lock ordering or implementing
     /// a deferred retry mechanism. See #711.
+    #[track_caller]
     pub(super) fn range_change(
         self: &Arc<Self>,
         offset: usize,
         len: usize,
         op: RangeChangeOp,
     ) -> bool {
+        // #967: the real caller, for the foreign-skip tripwire below.
+        let rc_caller = core::panic::Location::caller();
         // The mapping inner lock cannot always be acquired blocking:
         // RemoveWrite is called from commit_page_internal DURING
         // VmMapping::map's commit callback, which itself holds the
@@ -2743,6 +2746,32 @@ impl VmMapping {
                     .callback_active
                     .load(core::sync::atomic::Ordering::Acquire)
                 {
+                    // #967 tripwire: this skip is designed for the
+                    // eager-map callback's OWN invalidation (caller in
+                    // paged.rs). A FOREIGN unmap (resize/decommit —
+                    // any other caller) landing here would be LOST —
+                    // the PTE stays installed and later accesses slip
+                    // through. That has not been observed (the
+                    // callback's callers hold the paged tree lock,
+                    // which serializes the fault-path callbacks), but
+                    // if a foreign path ever reaches here it is a bug:
+                    // name it.
+                    if !rc_caller.file().contains("paged.rs") {
+                        log::error!(
+                            "[skip-rc-FOREIGN] mapping={:#x} offset={} len={} op={} SKIPPED \
+                             while callback active: caller {}:{}:{} — UNMAP LOST",
+                            self as *const _ as usize,
+                            offset,
+                            len,
+                            match op {
+                                RangeChangeOp::Unmap => "Unmap",
+                                RangeChangeOp::RemoveWrite => "RemoveWrite",
+                            },
+                            rc_caller.file(),
+                            rc_caller.line(),
+                            rc_caller.column()
+                        );
+                    }
                     // Our own eager-map commit callback holds `inner`
                     // up-stack (range_change ← commit_page_internal ←
                     // the callback) — waiting would self-deadlock.
@@ -2791,6 +2820,26 @@ impl VmMapping {
                     }
                     spins += 1;
                     if spins >= DEFERRED_RANGE_CHANGE_SPINS {
+                        // #967 tripwire: a deferred invalidation
+                        // leaves its PTE installed until the drain
+                        // applies it — rare, and applied before the
+                        // next task dispatch, but worth a line when it
+                        // happens.
+                        log::error!(
+                            "[defer-rc] mapping={:#x} offset={} len={} op={} deferred \
+                             after {} spins (caller {}:{}:{})",
+                            self as *const _ as usize,
+                            offset,
+                            len,
+                            match op {
+                                RangeChangeOp::Unmap => "Unmap",
+                                RangeChangeOp::RemoveWrite => "RemoveWrite",
+                            },
+                            spins,
+                            rc_caller.file(),
+                            rc_caller.line(),
+                            rc_caller.column()
+                        );
                         defer_range_change(self, offset, len, op);
                         // Deferred: the caller must NOT free any
                         // physical frame whose stale PTE this
@@ -3023,6 +3072,35 @@ impl VmMapping {
             //   handle_page_fault:       L4 → L1
             //   invalidate_mappings:     L1 → L4 (via range_change)
             // See #711.
+        }
+        // #967: re-check FAULT_BEYOND_STREAM_SIZE AFTER the install.
+        // The entry check races a concurrent set_stream_size shrink:
+        // this path's commit serializes on the paged tree lock while
+        // the shrink's content_size store and its range_change unmap
+        // run under the VMO node lock — they do not serialize. When
+        // the shrink's unmap passes BETWEEN our entry check and this
+        // install, the install lands on a page the shrink already
+        // invalidated — a live PTE beyond the new stream size, and
+        // later reads serve instead of faulting. That is exactly the
+        // StreamTestCase.FaultBeyondStreamSizeResizeDownRace CI flake
+        // (its fault thread read through the stale PTE and exited
+        // without crashing, ~25% of master's own core-tests runs).
+        // Undo the install and fault.
+        if fault_beyond {
+            let cs = self.vmo.content_size();
+            let vmo_size = self.vmo.len();
+            let stream_size = ((cs + PAGE_SIZE - 1) & !(PAGE_SIZE - 1)).min(vmo_size);
+            if vmo_offset >= stream_size {
+                log::error!(
+                    "[fbss-recheck] vaddr={:#x} vmo_offset={} cs={} — stream shrank \
+                     past the install; unmapping and faulting OUT_OF_RANGE",
+                    vaddr,
+                    vmo_offset,
+                    cs
+                );
+                self.page_table.lock().unmap(vaddr).ignore().unwrap();
+                return Err(ZxError::OUT_OF_RANGE);
+            }
         }
         // After successful WRITE mapping on a pager-backed VMO (or a
         // slice of one), update dirty tracking and modified flag.
