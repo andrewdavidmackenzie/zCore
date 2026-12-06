@@ -2126,6 +2126,92 @@ pub struct VmMapping {
     callback_active: core::sync::atomic::AtomicBool,
 }
 
+impl VmMapping {
+    /// #967/#943 mode-C diagnostics: read the faulting page's bytes
+    /// through BOTH paths — the page table (what the user actually
+    /// executed) and the VMO page cache (what the mapping should
+    /// serve) — so an unhandled-exception dump can distinguish:
+    ///
+    /// - **PTE != VMO**: the two observations differ — either the
+    ///   mapping serves a wrong frame (the freed-frame-under-live-PTE
+    ///   family, #940/#941/#971 residual) or, benignly, a concurrent
+    ///   write through an alias landed between the two reads (the
+    ///   mapping's lock does not exclude writes through other
+    ///   mappings of the same VMO). Follow-up (frame identity via
+    ///   `query`'s paddr across repeats) distinguishes them.
+    /// - **PTE == VMO**: both agree; the fault is either genuine
+    ///   userspace state (a corrupted data structure read as
+    ///   null/empty) or VMO-level page-cache corruption.
+    ///
+    /// Both reads are bounded to the same byte range — `min(32, bytes
+    /// left in the page, bytes left in the VMO)` — so a short-tail
+    /// dump neither crosses into the next physical frame (which can
+    /// legitimately differ per virtual page) nor runs past a physical
+    /// VMO's asserted bounds. The PTE is captured BEFORE the VMO read
+    /// (a materializing pager-backed read can unmap the very PTE this
+    /// diagnostic exists to observe), and the page-table query uses
+    /// the page-aligned address with the in-page offset applied to
+    /// the returned physical frame.
+    ///
+    /// Returns `(pte, vmo)` where each is `Some((len, bytes))` — `len`
+    /// is the number of valid bytes in the buffer (callers compare
+    /// only the overlapping prefix).
+    pub fn fault_page_bytes(
+        &self,
+        vaddr: usize,
+    ) -> (Option<(usize, [u8; 32])>, Option<(usize, [u8; 32])>) {
+        const N: usize = 32;
+        let inner = self.inner.lock();
+        let off = vaddr.saturating_sub(inner.addr);
+        let vmo_off = inner.vmo_offset + off;
+        // Bound the dump to a single page and to the VMO's bounds so
+        // the two reads cover the SAME byte range:
+        // - the PTE copy must not cross the page end into the next
+        //   physical frame (the next virtual page can legitimately
+        //   reference a different one — a cross-frame read would make
+        //   two correct PTEs look like a wrong frame);
+        // - the VMO read must not run past the VMO's end (a physical
+        //   VMO's read asserts its bounds — a short tail would PANIC
+        //   inside the diagnostic instead of reaching Process::exit).
+        let page_left = PAGE_SIZE - (vaddr & (PAGE_SIZE - 1));
+        let vmo_left = self.vmo.len().saturating_sub(vmo_off);
+        let want = page_left.min(vmo_left).min(N);
+        if want == 0 {
+            return (None, None);
+        }
+        // PTE path FIRST: query the page table for the frame the
+        // user's mapping actually references. A materializing VMO
+        // read (pager-backed, `supplying`) can commit a zero frame
+        // and unmap this mapping — reading the VMO first would hide
+        // the stale mapping this diagnostic exists to show. The
+        // query takes the PAGE-ALIGNED address (implementations
+        // key on page bases); the in-page offset is added to the
+        // returned physical frame.
+        let mut pte_buf = [0u8; N];
+        let pte = match self.page_table.lock().query(vaddr & !(PAGE_SIZE - 1)) {
+            Ok((paddr, _, _)) => {
+                let src =
+                    hal_impl::mem::phys_to_virt(paddr + (vaddr & (PAGE_SIZE - 1))) as *const u8;
+                // SAFETY: diagnostic read of `want` (≤ page_left)
+                // bytes at the frame the PTE references. The frame is
+                // live (query succeeded) and the read stays within it.
+                unsafe { core::ptr::copy_nonoverlapping(src, pte_buf.as_mut_ptr(), want) };
+                Some((want, pte_buf))
+            }
+            Err(_) => None,
+        };
+        // VMO (page-cache) path — after the PTE capture (see above).
+        // `read` fills the whole requested slice or errors, so the
+        // valid length is `want` on success.
+        let mut vmo_buf = [0u8; N];
+        let vmo = match self.vmo.read(vmo_off, &mut vmo_buf[..want]) {
+            Ok(()) => Some((want, vmo_buf)),
+            Err(_) => None,
+        };
+        (pte, vmo)
+    }
+}
+
 /// Clears `flag` when dropped. Used by the eager-map callback so the
 /// `callback_active` clear cannot be skipped by an early error return
 /// (`?` inside the page loop) — a stale-true flag would permanently
