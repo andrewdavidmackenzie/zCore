@@ -2126,6 +2126,47 @@ pub struct VmMapping {
     callback_active: core::sync::atomic::AtomicBool,
 }
 
+impl VmMapping {
+    /// #967/#943 mode-C diagnostics: read the faulting page's bytes
+    /// through BOTH paths — the page table (what the user actually
+    /// executed) and the VMO page cache (what the mapping should
+    /// serve) — so an unhandled-exception dump can distinguish:
+    ///
+    /// - **PTE != VMO**: the mapping serves a wrong frame (the
+    ///   freed-frame-under-live-PTE family, #940/#941/#971 residual).
+    /// - **PTE == VMO**: both agree; the fault is either genuine
+    ///   userspace state (a corrupted data structure read as
+    ///   null/empty) or VMO-level page-cache corruption.
+    pub fn fault_page_bytes(&self, vaddr: usize) -> (Option<[u8; 32]>, Option<[u8; 32]>) {
+        const N: usize = 32;
+        let inner = self.inner.lock();
+        let off = vaddr.saturating_sub(inner.addr);
+        // VMO (page-cache) path.
+        let mut vmo_buf = [0u8; N];
+        let vmo_res = self.vmo.read(inner.vmo_offset + off, &mut vmo_buf);
+        // PTE path: query the page table for the frame the user's
+        // mapping actually references.
+        let mut pte_buf = [0u8; N];
+        let pte_ok = match self.page_table.lock().query(vaddr) {
+            Ok((paddr, _, _)) => {
+                let src = hal_impl::mem::phys_to_virt(paddr) as *const u8;
+                // SAFETY: diagnostic read of 32 bytes at the frame the
+                // PTE references. The frame is live (query succeeded);
+                // a read crossing the page end lands in the next
+                // physically-contiguous kernel-mapped frame — harmless
+                // for a hex dump.
+                unsafe { core::ptr::copy_nonoverlapping(src, pte_buf.as_mut_ptr(), N) };
+                true
+            }
+            Err(_) => false,
+        };
+        (
+            if pte_ok { Some(pte_buf) } else { None },
+            if vmo_res.is_ok() { Some(vmo_buf) } else { None },
+        )
+    }
+}
+
 /// Clears `flag` when dropped. Used by the eager-map callback so the
 /// `callback_active` clear cannot be skipped by an early error return
 /// (`?` inside the page loop) — a stale-true flag would permanently
