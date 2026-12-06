@@ -43,8 +43,10 @@ pub fn set_cpu_id_fn(f: fn() -> usize) {
 }
 
 /// The current CPU id, or `usize::MAX` when not registered.
+/// Public for callers that diagnose re-entrant acquisitions (e.g.
+/// the VMO reparent tripwire, #967).
 #[inline]
-fn current_cpu() -> usize {
+pub fn current_cpu() -> usize {
     let ptr = CPU_ID_FN.load(Ordering::Acquire);
     if ptr != 0 {
         // SAFETY: the pointer was stored by the HAL from a valid
@@ -423,6 +425,17 @@ impl<T: ?Sized> KernelMutex<T> {
     /// Returns whether the mutex is currently locked.
     pub fn is_locked(&self) -> bool {
         self.locked.load(Ordering::Relaxed)
+    }
+
+    /// #967: whether THIS CPU is the recorded holder. Callers about
+    /// to acquire a lock re-entrantly-unsafe structure (e.g. the VMO
+    /// reparent taking `parent.inner`) use this as a tripwire: a
+    /// positive means some path dropped an object under this lock and
+    /// its drop glue is re-entering — the self-deadlock family where
+    /// a mutex's recorded holder is also its contender.
+    pub fn held_by_current_cpu(&self) -> bool {
+        self.locked.load(Ordering::Relaxed)
+            && self.holder_cpu.load(Ordering::Relaxed) == current_cpu()
     }
 }
 
