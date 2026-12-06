@@ -228,48 +228,53 @@ pub fn tlb_shootdown(table_phys: PhysAddr, vaddr: Option<usize>) {
     } else {
         active_cpus_for_table(table_phys)
     };
-    // Tracked-table masks are already within the bitmap width;
-    // broadcasts clamp to started (<= 64). Exclude self.
+    // Bitmap-width clamp for the self-exclusion shift.
     mask &= !(1u64 << my_cpu.min(63));
-    if mask == 0 {
+    // Resolve every target to its sendable APIC ID BEFORE touching
+    // PENDING_ACK — un-started bits are dropped here, so the mask is
+    // FINAL when stored.
+    //
+    // #971 review follow-up: the first cut stored the mask, sent the
+    // IPIs, and then RE-stored a refined wait mask — erasing acks
+    // that landed in between and re-arming their bits. Every
+    // shootdown then burned the full deadline (the boot livelocked
+    // at one unmap per deadline). The protocol invariant restored
+    // here: within one shootdown, PENDING_ACK transitions only
+    // mask → (mask & !acked) → 0. A straggler ack arriving after
+    // the next shootdown's store is still correct: the handler's
+    // flush is a FULL flush, which services any shootdown.
+    let mut final_mask = 0u64;
+    for cpu in 0..SHOOTDOWN_BITMAP_CPUS {
+        if mask & (1u64 << cpu) != 0 && logical_to_apic_id(cpu).is_some() {
+            final_mask |= 1u64 << cpu;
+        }
+    }
+    if final_mask == 0 {
         return;
     }
     // Serialize concurrent shooters so PENDING_ACK has exactly one
     // owner. Held across the wait — safe: targets ack without any
-    // lock, and a would-be shooter interrupted by nothing relevant.
+    // lock, and a would-be shooter parked here is not waiting on
+    // anything the current shooter needs.
     let _serial = SHOOTDOWN_LOCK.lock();
-    PENDING_ACK.store(mask, Ordering::SeqCst);
+    PENDING_ACK.store(final_mask, Ordering::SeqCst);
     // The flag must be visible before the IPI can be observed: on
     // weakly-ordered arches a Normal-memory store can otherwise be
     // reordered after the device-memory IPI write, and a target could
     // take the interrupt, read PENDING_ACK == 0, and skip the flush.
     core::sync::atomic::fence(Ordering::SeqCst);
-    // Send to every target that has started; drop un-started bits
-    // from the wait set (they can never ack — #967 review).
-    let mut wait_mask = mask;
+    // The reason entry is diagnostic only — the handler keys off
+    // PENDING_ACK, not the queue.
+    let reason = crate::common::ipi::IpiReason::TlbShutdown {
+        vpn: vaddr.unwrap_or(TLB_FLUSH_ALL),
+    };
     for cpu in 0..SHOOTDOWN_BITMAP_CPUS {
-        if mask & (1u64 << cpu) == 0 {
-            continue;
-        }
-        match logical_to_apic_id(cpu) {
-            Some(apic) => {
-                // The reason entry is diagnostic only — the handler
-                // keys off PENDING_ACK, not the queue.
-                let reason = crate::common::ipi::IpiReason::TlbShutdown {
-                    vpn: vaddr.unwrap_or(TLB_FLUSH_ALL),
-                };
-                let _ = crate::interrupt::send_ipi(apic as usize, reason.into());
-            }
-            None => {
-                wait_mask &= !(1u64 << cpu);
-            }
+        if final_mask & (1u64 << cpu) != 0 {
+            // unwrap-safe: final_mask only contains translated bits.
+            let apic = logical_to_apic_id(cpu).unwrap();
+            let _ = crate::interrupt::send_ipi(apic as usize, reason.into());
         }
     }
-    if wait_mask == 0 {
-        PENDING_ACK.store(0, Ordering::SeqCst);
-        return;
-    }
-    PENDING_ACK.store(wait_mask, Ordering::SeqCst);
     // Deadline-based wait (#967 review): hold this caller — and
     // thereby the frames it is about to release — for up to the full
     // deadline, re-poking un-acked targets periodically. A merely
@@ -302,9 +307,6 @@ pub fn tlb_shootdown(table_phys: PhysAddr, vaddr: Option<usize>) {
             for cpu in 0..SHOOTDOWN_BITMAP_CPUS {
                 if pending & (1u64 << cpu) != 0 {
                     if let Some(apic) = logical_to_apic_id(cpu) {
-                        let reason = crate::common::ipi::IpiReason::TlbShutdown {
-                            vpn: vaddr.unwrap_or(TLB_FLUSH_ALL),
-                        };
                         let _ = crate::interrupt::send_ipi(apic as usize, reason.into());
                     }
                 }
