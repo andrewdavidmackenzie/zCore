@@ -160,7 +160,7 @@ const SHOOTDOWN_BITMAP_CPUS: usize = 64;
 /// bits 0..started). Broadcasts target ONLY started CPUs — a bit for
 /// an absent CPU could never be acked, and the sender would stall the
 /// full deadline per broadcast (#967 review).
-#[cfg(target_arch = "x86_64")]
+#[cfg(all(target_arch = "x86_64", not(feature = "libos")))]
 fn started_logical_mask() -> u64 {
     let n = crate::imp::arch::smp::started_logical_cpus().min(SHOOTDOWN_BITMAP_CPUS);
     if n >= SHOOTDOWN_BITMAP_CPUS {
@@ -170,9 +170,10 @@ fn started_logical_mask() -> u64 {
     }
 }
 
-/// Non-x86_64: shootdowns are gated off (no IPI handler wiring); this
-/// only keeps the common code compiling.
-#[cfg(not(target_arch = "x86_64"))]
+/// Non-x86_64 / libos: shootdowns are gated off (no IPI handler
+/// wiring; libos has no `imp::arch`); this only keeps the common code
+/// compiling.
+#[cfg(any(not(target_arch = "x86_64"), feature = "libos"))]
 fn started_logical_mask() -> u64 {
     let n = crate::config::MAX_CORE_NUM.min(SHOOTDOWN_BITMAP_CPUS);
     if n >= SHOOTDOWN_BITMAP_CPUS {
@@ -185,12 +186,12 @@ fn started_logical_mask() -> u64 {
 /// The APIC ID `send_ipi` expects for a logical index, or None when
 /// that CPU has not started (#967 review: x86_64 send_ipi takes APIC
 /// IDs, which can differ from logical indices on sparse topologies).
-#[cfg(target_arch = "x86_64")]
+#[cfg(all(target_arch = "x86_64", not(feature = "libos")))]
 fn logical_to_apic_id(logical: usize) -> Option<u8> {
     crate::imp::arch::smp::logical_to_apic(logical)
 }
 
-#[cfg(not(target_arch = "x86_64"))]
+#[cfg(any(not(target_arch = "x86_64"), feature = "libos"))]
 fn logical_to_apic_id(_logical: usize) -> Option<u8> {
     None
 }
