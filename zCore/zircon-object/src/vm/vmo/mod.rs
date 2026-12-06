@@ -2970,22 +2970,70 @@ impl Drop for VmObject {
         // Phase 3 (under `parent.inner` only): adopt the children,
         // drop ourselves and dead entries, and collect the survivors
         // plus the parent's zero-children decision.
-        let (survivors, parent_now_empty) = {
+        //
+        // #967 tripwire: reaching here while THIS CPU already holds
+        // `parent.inner` means some path dropped a VMO under that
+        // lock and its drop glue is re-entering the reparent — the
+        // self-deadlock family (holder == contender). Phase 3's
+        // retain no longer drops upgrade temporaries under the lock
+        // (see below); this names any remaining such path.
+        if parent.inner.held_by_current_cpu() {
+            log::error!(
+                "[reentrant-reparent] cpu={} reparenting under parent {} whose inner THIS CPU already holds — a drop-under-lock path exists",
+                crate::mutex::current_cpu(),
+                parent.base.id
+            );
+        }
+        let (survivors, parent_now_empty, _keepalive) = {
             let mut parent_inner = parent.inner.lock();
             let children = &mut parent_inner.children;
             // Move our children to the parent.
             children.extend(kids.iter().map(Arc::downgrade));
             // Remove ourselves and dead entries from the parent's children list.
-            children.retain(|c| c.upgrade().is_some_and(|c| c.base.id != self_koid));
+            //
+            // #967: keep the upgraded Arcs alive past the critical
+            // section. The temporary from `upgrade()` used to drop
+            // inside the retain closure — and when it was the child's
+            // LAST strong reference, that drop ran the child's own
+            // reparent re-entrantly, which takes `parent.inner` AGAIN:
+            // a permanent self-deadlock with holder == contender at
+            // this exact line (the [mutex-stuck] wedge family, ~1/40
+            // boots, always right after a process teardown freed a
+            // tree-only-Weak child). Phase 4's retain already used the
+            // drop-safe `strong_count()` form for the same reason.
+            //
+            // `keepalive` is MOVED OUT of this block (returned in the
+            // tuple) so it drops at function end — after `parent.inner`
+            // is released by the block end AND after phase 4's child
+            // locks. Keeping it a block local is NOT equivalent: Rust
+            // drops locals in reverse declaration order, so unless it
+            // is carefully ordered before the guard (and stays that
+            // way through future refactors), its drop could run while
+            // `parent.inner` is still held — the first version of this
+            // fix did exactly that, and core-tests' clone-tree churn
+            // hit the relocated self-deadlock as a hang.
+            let mut keepalive: Vec<Arc<VmObject>> = Vec::new();
+            children.retain(|c| {
+                if let Some(child) = c.upgrade() {
+                    let keep = child.base.id != self_koid;
+                    keepalive.push(child);
+                    keep
+                } else {
+                    false
+                }
+            });
             let survivors: Vec<Arc<VmObject>> = children
                 .iter()
                 .filter_map(|c| c.upgrade())
                 .filter(|c| c.base.id != parent.base.id)
                 .collect();
             let now_empty = children.is_empty();
-            (survivors, now_empty)
+            (survivors, now_empty, keepalive)
         };
-        // `parent.inner` is released here.
+        // `parent.inner` is released here. `keepalive` (and the
+        // survivors' / kids' reference-count decrements) drop at
+        // function end — after phase 4's child locks — so no nested
+        // reparent can ever contend this lock.
         // Phase 4 (under each child's lock only): prune dead entries
         // and fire ZERO_CHILDREN. The child's emptiness decision is
         // atomic w.r.t. `add_child` on that child (which takes the
