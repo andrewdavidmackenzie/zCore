@@ -19,6 +19,21 @@ use lock::IrqLock;
 pub const ZX_CLOCK_OPT_MONOTONIC: u64 = 1 << 0;
 pub const ZX_CLOCK_OPT_CONTINUOUS: u64 = 1 << 1;
 pub const ZX_CLOCK_OPT_AUTO_START: u64 = 1 << 2;
+pub const ZX_CLOCK_OPT_BOOT: u64 = 1 << 3;
+pub const ZX_CLOCK_OPT_MAPPABLE: u64 = 1 << 4;
+
+/// All creation options.
+pub const ZX_CLOCK_OPTS_ALL: u64 = ZX_CLOCK_OPT_MONOTONIC
+    | ZX_CLOCK_OPT_CONTINUOUS
+    | ZX_CLOCK_OPT_AUTO_START
+    | ZX_CLOCK_OPT_BOOT
+    | ZX_CLOCK_OPT_MAPPABLE;
+
+/// Argument-structure version, in the high bits of the options field
+/// (`ZX_CLOCK_ARGS_VERSION`). All `zx_clock_*` syscalls that take or
+/// return a structure encode it here.
+const ZX_CLOCK_ARGS_VERSION_SHIFT: u32 = 58;
+const ZX_CLOCK_ARGS_VERSION_MASK: u64 = ((1u64 << 6) - 1) << ZX_CLOCK_ARGS_VERSION_SHIFT;
 
 /// Length of the transformation struct at the start of the state page.
 ///
@@ -70,6 +85,9 @@ impl_kobject!(Clock);
 struct ClockInner {
     /// Whether the clock has been started (produces valid readings).
     started: bool,
+    /// Minimum value the clock may ever report. A clock that has not
+    /// been started reports this value (0 unless set at creation).
+    backstop_time: i64,
     /// The monotonic time at the last update.
     reference_mono: i64,
     /// The clock value at `reference_mono`.
@@ -91,6 +109,7 @@ impl Default for ClockInner {
     fn default() -> Self {
         ClockInner {
             started: false,
+            backstop_time: 0,
             reference_mono: 0,
             synthetic_offset: 0,
             rate_num: 1,
@@ -104,13 +123,37 @@ impl Default for ClockInner {
 impl Clock {
     /// Create a new clock with the given options.
     pub fn new(options: u64) -> ZxResult<Self> {
-        let auto_start = options & ZX_CLOCK_OPT_AUTO_START != 0;
-        let mut inner = ClockInner::default();
-        if auto_start {
-            inner.started = true;
-            inner.reference_mono = timer_now().as_nanos() as i64;
+        Self::with_backstop(options, 0)
+    }
+
+    /// Create a new clock with the given options and backstop time.
+    ///
+    /// `options` may carry the argument-structure version in its high
+    /// bits (`ZX_CLOCK_ARGS_VERSION`), as `zx_clock_create` does; the
+    /// version is stripped before the option bits are interpreted.
+    pub fn with_backstop(options: u64, backstop_time: i64) -> ZxResult<Self> {
+        let version = (options & ZX_CLOCK_ARGS_VERSION_MASK) >> ZX_CLOCK_ARGS_VERSION_SHIFT;
+        if version > 1 {
+            return Err(ZxError::INVALID_ARGS);
         }
-        Ok(Clock {
+        let options = options & !ZX_CLOCK_ARGS_VERSION_MASK;
+        if options & !ZX_CLOCK_OPTS_ALL != 0 || backstop_time < 0 {
+            return Err(ZxError::INVALID_ARGS);
+        }
+        let auto_start = options & ZX_CLOCK_OPT_AUTO_START != 0;
+        let inner = ClockInner {
+            started: auto_start,
+            backstop_time,
+            // An auto-start clock starts at the current reference time
+            // with zero offset (the identity transformation).
+            reference_mono: if auto_start {
+                timer_now().as_nanos() as i64
+            } else {
+                0
+            },
+            ..Default::default()
+        };
+        let clock = Clock {
             base: KObjectBase::new(),
             inner: IrqLock::new(inner),
             options,
@@ -118,16 +161,25 @@ impl Clock {
                 vmo: None,
                 published_generation: 0,
             }),
-        })
+        };
+        if auto_start {
+            clock.base.signal_set(Signal::CLOCK_STARTED);
+        }
+        Ok(clock)
     }
 
     /// Read the current clock value.
     ///
     /// Returns the synthetic time based on the clock's transformation.
+    /// A clock that has not been started reports its backstop time
+    /// (0 unless configured at creation) — `zx_clock_read` documents
+    /// this explicitly; it is not an error. Components read the UTC
+    /// clock before it is started by the time source, so returning
+    /// BAD_STATE here aborts them (issue #523 D2).
     pub fn read(&self) -> ZxResult<i64> {
         let inner = self.inner.lock();
         if !inner.started {
-            return Err(ZxError::BAD_STATE);
+            return Ok(inner.backstop_time);
         }
         let mono_now = timer_now().as_nanos() as i64;
         let elapsed = mono_now - inner.reference_mono;
@@ -370,12 +422,38 @@ mod tests {
     }
 
     #[test]
-    fn read_before_start_fails() {
-        // A clock created without AUTO_START must be started via
-        // update() before read(). Per the Fuchsia spec, read()
-        // returns BAD_STATE until the clock is started.
+    fn read_before_start_returns_backstop() {
+        // Per zx_clock_read: immediately after creation a clock has
+        // not been started, and reads return the configured backstop
+        // time (0 by default) — not an error.
         let clock = Clock::new(0).unwrap();
-        assert_eq!(clock.read().unwrap_err(), ZxError::BAD_STATE);
+        assert_eq!(clock.read().unwrap(), 0);
+
+        let clock = Clock::with_backstop(0, 1_000).unwrap();
+        assert_eq!(clock.read().unwrap(), 1_000);
+
+        // Once started it reports the synthetic timeline instead.
+        clock.update(1 << 0, &update_args_value(5_000)).unwrap();
+        assert!(clock.read().unwrap() >= 5_000);
+    }
+
+    #[test]
+    fn boot_and_mappable_options_are_accepted() {
+        // component_manager creates its UTC clock as
+        // `ZX_CLOCK_ARGS_VERSION(1) | ZX_CLOCK_OPT_BOOT | ZX_CLOCK_OPT_MAPPABLE`.
+        let options = (1u64 << 58) | ZX_CLOCK_OPT_BOOT | ZX_CLOCK_OPT_MAPPABLE;
+        let clock = Clock::new(options).expect("boot/mappable clock must be accepted");
+        // The version bits are not option bits.
+        assert_eq!(clock.options, ZX_CLOCK_OPT_BOOT | ZX_CLOCK_OPT_MAPPABLE);
+        assert_eq!(clock.read().unwrap(), 0);
+    }
+
+    #[test]
+    fn unknown_option_or_version_is_rejected() {
+        // Version 2 does not exist.
+        assert_eq!(Clock::new(2u64 << 58).unwrap_err(), ZxError::INVALID_ARGS);
+        // Bit 5 is not a creation option.
+        assert_eq!(Clock::new(1 << 5).unwrap_err(), ZxError::INVALID_ARGS);
     }
 
     #[test]
