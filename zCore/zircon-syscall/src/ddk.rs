@@ -672,6 +672,14 @@ impl Syscall<'_> {
             return Err(ZxError::INVALID_ARGS);
         }
         let is_msix = options & ZX_MSI_MODE_MSI_X != 0;
+        // The capability/table structures are arrays of 32-bit device
+        // registers: the base offset must be dword aligned. Reject a
+        // misaligned offset here, before a vector is reserved, rather
+        // than tripping the dword-alignment assertion deep in the
+        // access path (a kernel panic during a syscall).
+        if !vmo_offset.is_multiple_of(4) {
+            return Err(ZxError::INVALID_ARGS);
+        }
         // Validate vmo_offset: must have enough space for the capability
         // structure (MSI: 24 bytes, MSI-X: 16 bytes per entry).
         let cap_size = if is_msix {

@@ -39,25 +39,20 @@ impl VMObjectTrait for VMObjectPhysical {
     fn read(&self, offset: usize, buf: &mut [u8]) -> ZxResult {
         let _guard = self.data_lock.lock();
         assert!(offset + buf.len() <= self.len());
-        // A physical VMO is device memory (a PCI BAR or similar). Every
-        // access must be a volatile, exactly-sized load: the compiler
-        // lowers `copy_from_nonoverlapping` to `memcpy` (`rep movs`),
-        // and bulk string moves are not guaranteed to reach MMIO.
-        let base = hal_impl::mem::phys_to_virt(self.paddr + offset);
-        for (i, b) in buf.iter_mut().enumerate() {
-            *b = unsafe { core::ptr::read_volatile((base + i) as *const u8) };
-        }
+        // A physical VMO is device memory (a PCI BAR or similar). The
+        // HAL uses exactly-sized volatile loads for device memory:
+        // plain copies lower to `memcpy` (`rep movs`), which is not
+        // guaranteed to reach MMIO. Hosted (libos) targets still
+        // synchronize their mock memory through the same entry point.
+        hal_impl::mem::pmem_read_device(self.paddr + offset, buf);
         Ok(())
     }
 
     fn write(&self, offset: usize, buf: &[u8]) -> ZxResult {
         let _guard = self.data_lock.lock();
         assert!(offset + buf.len() <= self.len());
-        // See `read`: MMIO needs volatile stores, not `memcpy`.
-        let base = hal_impl::mem::phys_to_virt(self.paddr + offset);
-        for (i, b) in buf.iter().enumerate() {
-            unsafe { core::ptr::write_volatile((base + i) as *mut u8, *b) };
-        }
+        // See `read`: device memory needs volatile stores, not `memcpy`.
+        hal_impl::mem::pmem_write_device(self.paddr + offset, buf);
         Ok(())
     }
 
@@ -65,26 +60,21 @@ impl VMObjectTrait for VMObjectPhysical {
         let _guard = self.data_lock.lock();
         assert!(offset + 4 <= self.len());
         assert!(offset.is_multiple_of(4), "unaligned MMIO dword read");
-        let ptr = hal_impl::mem::phys_to_virt(self.paddr + offset) as *const u32;
-        Ok(unsafe { core::ptr::read_volatile(ptr) })
+        Ok(hal_impl::mem::pmem_read_device32(self.paddr + offset))
     }
 
     fn write_mmio32(&self, offset: usize, value: u32) -> ZxResult {
         let _guard = self.data_lock.lock();
         assert!(offset + 4 <= self.len());
         assert!(offset.is_multiple_of(4), "unaligned MMIO dword write");
-        let ptr = hal_impl::mem::phys_to_virt(self.paddr + offset) as *mut u32;
-        unsafe { core::ptr::write_volatile(ptr, value) };
+        hal_impl::mem::pmem_write_device32(self.paddr + offset, value);
         Ok(())
     }
 
     fn zero(&self, offset: usize, len: usize) -> ZxResult {
         let _guard = self.data_lock.lock();
         assert!(offset + len <= self.len());
-        let base = hal_impl::mem::phys_to_virt(self.paddr + offset);
-        for i in 0..len {
-            unsafe { core::ptr::write_volatile((base + i) as *mut u8, 0) };
-        }
+        hal_impl::mem::pmem_zero_device(self.paddr + offset, len);
         Ok(())
     }
 
