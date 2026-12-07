@@ -88,15 +88,25 @@ pub(super) fn init() -> DeviceResult {
     warn!("UART IRQs done, configuring APIC timer...");
 
     irq.register_local_apic_handler(trap::X86_INT_APIC_TIMER, Box::new(super::trap::super_timer))?;
-    // Register a no-op handler for the wake-IPI vector. The IPI itself
-    // breaks the target CPU out of HLT; no further action is needed —
-    // the executor will see pending notifications on its next
-    // iteration. Registered as a FIXED vector in the dispatch range so
-    // the IRQ allocator reserves it: it is not backed by any IOAPIC
-    // GSI, but dynamic device/MSI vectors must never collide with it.
-    // (It was 0xFE before — see X86_INT_IPI_WAKEUP in trap.rs for why
-    // it must stay below the timer's priority class.)
-    irq.register_fixed_vector_handler(trap::X86_INT_IPI_WAKEUP, Box::new(|| {}))?;
+    // The wake-IPI handler. The IPI itself breaks the target CPU out
+    // of HLT; the executor then sees pending notifications on its next
+    // iteration. Since #967 it ALSO applies cross-CPU TLB shootdowns:
+    // the sender (`vm::tlb_shootdown`) queued a TlbShutdown reason
+    // alongside the IPI and is waiting for this CPU's ack — the drain
+    // is strictly lock-free (queue consume, invlpg, one atomic RMW),
+    // so a sender holding VMO/page-table locks is never blocked by
+    // us. Registered as a FIXED vector in the dispatch range so the
+    // IRQ allocator reserves it: it is not backed by any IOAPIC GSI,
+    // but dynamic device/MSI vectors must never collide with it. (It
+    // was 0xFE before — see X86_INT_IPI_WAKEUP in trap.rs for why it
+    // must stay below the timer's priority class.)
+    irq.register_fixed_vector_handler(
+        trap::X86_INT_IPI_WAKEUP,
+        Box::new(crate::common::vm::handle_tlb_ipi),
+    )?;
+    // #967: with the IPI handler wired, cross-CPU TLB shootdowns can
+    // complete — enable them (a no-op gate on arches without wiring).
+    crate::common::vm::enable_tlb_shootdown();
 
     warn!("Measuring CPU frequency...");
     use x2apic::lapic::{TimerDivide, TimerMode};

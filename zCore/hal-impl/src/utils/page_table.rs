@@ -219,6 +219,23 @@ impl<L: PageTableLevel, PTE: GenericPTE> Default for PageTableImpl<L, PTE> {
     }
 }
 
+impl<L: PageTableLevel, PTE: GenericPTE> PageTableImpl<L, PTE> {
+    /// Clear the entry for `vaddr` and flush the LOCAL TLB only — no
+    /// cross-CPU shootdown. The shootdown is the caller's choice:
+    /// per-page ([`GenericPageTable::unmap`]) or batched
+    /// ([`GenericPageTable::unmap_cont`]).
+    fn unmap_local(&mut self, vaddr: VirtAddr) -> PagingResult<(PhysAddr, PageSize)> {
+        let (entry, size) = self.get_entry_mut(vaddr)?;
+        if entry.is_unused() {
+            return Err(PagingError::NotMapped);
+        }
+        let paddr = entry.addr();
+        entry.clear();
+        crate::vm::flush_tlb(Some(vaddr));
+        Ok((paddr, size))
+    }
+}
+
 impl<L: PageTableLevel, PTE: GenericPTE> GenericPageTable for PageTableImpl<L, PTE> {
     fn table_phys(&self) -> PhysAddr {
         self.root.paddr()
@@ -243,15 +260,15 @@ impl<L: PageTableLevel, PTE: GenericPTE> GenericPageTable for PageTableImpl<L, P
     }
 
     fn unmap(&mut self, vaddr: VirtAddr) -> PagingResult<(PhysAddr, PageSize)> {
-        let (entry, size) = self.get_entry_mut(vaddr)?;
-        if entry.is_unused() {
-            return Err(PagingError::NotMapped);
-        }
-        let paddr = entry.addr();
-        entry.clear();
-        crate::vm::flush_tlb(Some(vaddr));
+        let r = self.unmap_local(vaddr)?;
+        // #967: remote CPUs with this table loaded may hold a stale
+        // translation to the page being unmapped — shoot it down
+        // before the caller can release the frame. (map needs no
+        // shootdown: a freshly-mapped vaddr has no stale entry — any
+        // prior translation was shot down at its unmap.)
+        crate::common::vm::tlb_shootdown(self.table_phys(), Some(vaddr));
         trace!("PageTable unmap: {:x?} in {:#x?}", vaddr, self.table_phys());
-        Ok((paddr, size))
+        Ok(r)
     }
 
     fn update(
@@ -268,6 +285,10 @@ impl<L: PageTableLevel, PTE: GenericPTE> GenericPageTable for PageTableImpl<L, P
             entry.set_flags(flags, size.is_huge());
         }
         crate::vm::flush_tlb(Some(vaddr));
+        // #967: protection/permission changes must reach every CPU
+        // with this table loaded (a stale permission is as wrong as a
+        // stale mapping).
+        crate::common::vm::tlb_shootdown(self.table_phys(), Some(vaddr));
         trace!(
             "PageTable update: {:x?}, flags={:?} in {:#x?}",
             vaddr,
@@ -286,6 +307,29 @@ impl<L: PageTableLevel, PTE: GenericPTE> GenericPageTable for PageTableImpl<L, P
         let ret = (entry.addr() + off, entry.flags(), size);
         trace!("PageTable query: {:x?} => {:x?}", vaddr, ret);
         Ok(ret)
+    }
+
+    /// #967: batched range unmap — clear each entry with only the
+    /// LOCAL flush, then ONE cross-CPU shootdown for the whole range
+    /// (per-page shootdowns would multiply the IPI rounds by the page
+    /// count; a full-mapping unmap can be thousands of pages).
+    fn unmap_cont(&mut self, start_vaddr: VirtAddr, size: usize) -> PagingResult {
+        let mut vaddr = start_vaddr;
+        let end_vaddr = vaddr + size;
+        while vaddr < end_vaddr {
+            let page_size = match self.unmap_local(vaddr) {
+                Ok((_, s)) => {
+                    assert!(s.is_aligned(vaddr));
+                    s as usize
+                }
+                Err(PagingError::NotMapped) => PageSize::Size4K as usize,
+                Err(e) => return Err(e),
+            };
+            vaddr += page_size;
+            assert!(vaddr <= end_vaddr);
+        }
+        crate::common::vm::tlb_shootdown_range(self.table_phys(), start_vaddr, size);
+        Ok(())
     }
 }
 

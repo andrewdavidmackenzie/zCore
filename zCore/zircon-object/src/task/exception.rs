@@ -583,6 +583,50 @@ impl Exception {
                     let regs = cx.general();
                     let mut rbp = regs.rbp;
                     let vmar = proc.vmar();
+                    // #967/#943 mode-C: dump the faulting instruction's
+                    // bytes through BOTH the page table (what the user
+                    // actually executed) and the VMO (what the mapping
+                    // should serve). A mismatch = the mapping serves a
+                    // wrong frame (the freed-frame-under-live-PTE
+                    // family); a match = genuine userspace state or
+                    // page-cache corruption. read_memory (used by the
+                    // backtrace below) only exercises the VMO path, so
+                    // without this the PTE is never observed.
+                    if let Some(map) = vmar.find_mapping(regs.rip) {
+                        let (pte, vmo) = map.fault_page_bytes(regs.rip);
+                        let fmt_buf = |b: &Option<crate::vm::vmar::FaultBytes>| {
+                            b.map(|(len, x)| {
+                                use core::fmt::Write;
+                                let mut s = alloc::string::String::new();
+                                for v in x.iter().take(len) {
+                                    let _ = write!(s, "{:02x}", v);
+                                }
+                                s
+                            })
+                            .unwrap_or_else(|| "<unreadable>".into())
+                        };
+                        // Compare only the overlapping prefix (the two
+                        // paths may report different lengths when the
+                        // VMO ends early).
+                        let verdict = match (&pte, &vmo) {
+                            (Some((plen, p)), Some((vlen, v))) => {
+                                let n = (*plen).min(*vlen);
+                                if p[..n] == v[..n] {
+                                    "PTE==VMO (both observations agree)"
+                                } else {
+                                    "PTE!=VMO (observations differ — wrong frame, or a concurrent \
+                                     write through an alias between the two reads)"
+                                }
+                            }
+                            _ => "one path unreadable",
+                        };
+                        hal_impl::console::console_write_fmt(format_args!(
+                            "[excp] rip-bytes pte=[{}] vmo=[{}] {}\n",
+                            fmt_buf(&pte),
+                            fmt_buf(&vmo),
+                            verdict
+                        ));
+                    }
                     hal_impl::console::console_write_fmt(format_args!(
                         "[excp] userspace backtrace (rip={:#x}, rbp={:#x}):\n",
                         regs.rip, rbp
