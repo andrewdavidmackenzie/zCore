@@ -20,6 +20,9 @@ use crate::interrupt::{pop_off, push_off};
 pub struct InterruptSpinLock<T: ?Sized> {
     next_ticket: AtomicUsize,
     next_serving: AtomicUsize,
+    /// #967: the CPU currently holding the lock (usize::MAX = none) —
+    /// reentrancy tripwire (see `lock`).
+    holder_cpu: AtomicUsize,
     data: UnsafeCell<T>,
 }
 
@@ -35,6 +38,7 @@ pub type TicketMutexGuard<'a, T> = InterruptSpinLockGuard<'a, T>;
 
 pub struct InterruptSpinLockGuard<'a, T: ?Sized + 'a> {
     next_serving: &'a AtomicUsize,
+    holder_cpu: &'a AtomicUsize,
     ticket: usize,
     data: &'a mut T,
     /// Whether interrupts were enabled before this lock was acquired.
@@ -51,6 +55,7 @@ impl<T> TicketMutex<T> {
         TicketMutex {
             next_ticket: AtomicUsize::new(0),
             next_serving: AtomicUsize::new(0),
+            holder_cpu: AtomicUsize::new(usize::MAX),
             data: UnsafeCell::new(data),
         }
     }
@@ -71,11 +76,24 @@ impl<T: ?Sized> TicketMutex<T> {
     pub fn lock(&self) -> InterruptSpinLockGuard<'_, T> {
         let irq_was_enabled = push_off();
         let ticket = self.next_ticket.fetch_add(1, Ordering::Relaxed);
+        // #967: detect REENTRANT acquisition — this CPU already holds
+        // the lock and is trying to take it again. The inner wait
+        // spins forever for a ticket the outer hold blocks. Report
+        // through the lock-free early-console sink (the re-entry may
+        // be on CONSOLE_WRITER's own lock — log::error! would recurse).
+        let my_cpu = crate::mutex::current_cpu();
+        if my_cpu != usize::MAX && my_cpu == self.holder_cpu.load(Ordering::Relaxed) {
+            crate::early_error(
+                "[spin-reenter] RE-ENTERED a spinlock behind its own hold — this CPU will spin forever\n",
+            );
+        }
         while self.next_serving.load(Ordering::Acquire) != ticket {
             core::hint::spin_loop();
         }
+        self.holder_cpu.store(my_cpu, Ordering::Relaxed);
         InterruptSpinLockGuard {
             next_serving: &self.next_serving,
+            holder_cpu: &self.holder_cpu,
             ticket,
             // SAFETY: this ticket was served by the acquire loop —
             // exclusive holder until the guard releases it.
@@ -97,8 +115,11 @@ impl<T: ?Sized> TicketMutex<T> {
                 }
             });
         if let Ok(ticket) = ticket {
+            self.holder_cpu
+                .store(crate::mutex::current_cpu(), Ordering::Relaxed);
             Some(InterruptSpinLockGuard {
                 next_serving: &self.next_serving,
+                holder_cpu: &self.holder_cpu,
                 ticket,
                 // SAFETY: the ticket fetch_add found the lock
                 // uncontended — exclusive holder.
@@ -126,8 +147,12 @@ impl<T: ?Sized> TicketMutex<T> {
 
 impl<'a, T: ?Sized> Drop for InterruptSpinLockGuard<'a, T> {
     fn drop(&mut self) {
-        let new_ticket = self.ticket + 1;
-        self.next_serving.store(new_ticket, Ordering::Release);
+        // #967: MONOTONIC release. The old absolute store
+        // (`next_serving = ticket + 1`) regressed the serving counter
+        // whenever a guard dropped out of order, stranding every
+        // waiter with a ticket below the stored value forever.
+        self.next_serving.fetch_add(1, Ordering::Release);
+        self.holder_cpu.store(usize::MAX, Ordering::Relaxed);
         pop_off(self.irq_was_enabled);
     }
 }
