@@ -68,6 +68,11 @@ pub fn primary_init() {
     lock::set_yield_fn(executor::sched_yield);
     // #967: lock-free error sink for the spinlock re-entry tripwire.
     lock::set_early_error_fn(crate::hal_fn::console::console_write_early);
+    // #967: CPU-id for the KernelMutex holder + spinlock re-entry
+    // diagnostics (matching x86_64's registration — without this,
+    // current_cpu() returns usize::MAX and the re-entry tripwire is
+    // silently disabled on this architecture).
+    lock::set_cpu_id_fn(super::cpu::cpu_index);
 }
 
 pub fn timer_init() {
