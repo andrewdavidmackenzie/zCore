@@ -70,24 +70,24 @@ cfg_if::cfg_if! {
                 interrupts::are_enabled()
             }
 
-            // ── Per-CPU IrqLock depth in the dedicated depth slot (#862/#523) ──────
+            // ── Per-CPU IrqLock depth in TSS.rsp2 (#862/#523) ──────
             //
             // Every CPU in this kernel sets its kernel GS base to its
             // own TSS (BSP: trapframe::init / replace_bsp_tss_with_iopb;
-            // APs: init_ap_gdt_idt). the dedicated slot after the TSS (gs:0x14) is unused — the
-            // hardware only loads IST stacks when an IDT gate selects
-            // one, and every gate here is built with minimal options
-            // (no IST) — so it is a free per-CPU slot for the IrqLock
-            // critical-section depth.
+            // APs: init_ap_gdt_idt). TSS.rsp2 (gs:0x14) is unused — the
+            // hardware only reads it for ring-2 far calls, and trapframe
+            // only uses rsp0 (gs:4) and rsp1 (gs:12) — so it is a free
+            // per-CPU slot for the IrqLock critical-section depth.
             //
-            // #967: the slot MUST stay 8-byte aligned. The old slot
-            // (TSS.rsp2, gs:0x14) was 4 mod 8: every `lock inc/dec`
-            // on it was misaligned for an 8-byte RMW, which emulators
-            // (QEMU MTTCG) cannot execute as an inline host atomic —
-            // each one took the exclusive-step slow path
-            // (`cpu_exec_step_atomic` → `start_exclusive`), and under
-            // load two CPUs demanding exclusivity concurrently
-            // deadlocked the whole machine (the deterministic
+            // #967: this slot is 4 mod 8 — every `lock inc/dec` on it
+            // is a misaligned 8-byte RMW, which emulators (QEMU MTTCG)
+            // cannot execute as an inline host atomic; each one takes
+            // the exclusive-step slow path (a known emulation cost,
+            // ~µs per interrupt entry/exit). A move to an aligned slot
+            // was attempted and REVERTED: the faster path unmasked a
+            // latent PortStress race (the mode-X family — see #967).
+            // The misalignment costs emulation speed only, not
+            // correctness on real hardware. The (deterministic
             // core-tests full-suite hang at Threads.DebugRegisters-
             // WatchpointSyscallPanicRepro).
             //
@@ -167,9 +167,11 @@ cfg_if::cfg_if! {
             }
 
             /// #523 diagnostics: record the call site of the push that
-            /// takes this CPU's depth 0→1 (the dedicated depth slot, gs:0x24 — free: no
-            /// IDT entry uses IST). Read at a stuck-depth state to find
-            /// the leaking acquisition.
+            /// takes this CPU's depth 0→1, into the separate debug
+            /// slot at gs:0x24 (TSS.ist1 — free: no IDT entry uses
+            /// IST). Distinct from the DEPTH counter itself, which
+            /// lives at gs:0x14 (TSS.rsp2). Read at a stuck-depth
+            /// state to find the leaking acquisition.
             #[inline]
             pub(crate) fn depth_debug_record(caller: usize) {
                 if GS_DEPTH_READY.load(core::sync::atomic::Ordering::Relaxed) {
