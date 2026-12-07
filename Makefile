@@ -37,6 +37,14 @@ HOST_MACHINE := $(shell uname -m)
 TEST_ARCH := $(if $(filter x86_64 amd64,$(HOST_MACHINE)),x86_64,$(if $(filter aarch64 arm64,$(HOST_MACHINE)),aarch64,))
 TEST_CONFIG := busybox.qemu-$(TEST_ARCH)
 
+# Workspace packages whose unit tests can run on the host. Everything
+# else is bare-metal only. `cargo test` at the workspace root would only
+# test `default-members` (xtask), so the host suites are selected
+# explicitly. zcore-fs needs its `std` feature; zircon-object, hal-impl
+# and zircon-tests are run separately below with the features they need.
+HOST_TEST_PKGS := xtask zircon-abi lock hal executor \
+                  zcore-sfs zcore-ramfs zcore-mountfs zcore-devfs
+
 # Selection-derived artifact paths (keyed by the full selection).
 KERNEL_DIR := target/$(CONFIG)/release
 KERNEL := $(KERNEL_DIR)/kernel
@@ -649,7 +657,8 @@ core-tests: core-tests-build
 # Other architectures are covered by `make pre-push` / CI.
 test:
 	@echo "==> Host unit tests (workspace)..."
-	cargo test --no-fail-fast
+	cargo test $(addprefix -p ,$(HOST_TEST_PKGS)) --no-fail-fast
+	cargo test -p zcore-fs --features std --no-fail-fast
 	@echo "==> zircon-object host tests (libos + aspace-separate)..."
 	cargo test -p zircon-object --features libos,aspace-separate,invariant-checks --no-fail-fast -- --test-threads=1
 	@echo "==> hal-impl host tests (libos)..."
@@ -926,7 +935,8 @@ pre-push-quick:
 	@echo "==> [2/10] Workspace build..."
 	cargo build
 	@echo "==> [3/10] Unit tests..."
-	cargo test --no-fail-fast
+	cargo test $(addprefix -p ,$(HOST_TEST_PKGS)) --no-fail-fast
+	cargo test -p zcore-fs --features std --no-fail-fast
 	@echo "==> [4/10] zircon-object host tests (libos + aspace-separate)..."
 	cargo test -p zircon-object --features libos,aspace-separate,invariant-checks --no-fail-fast -- --test-threads=1
 	@echo "==> [5/10] hal-impl host tests (libos)..."
@@ -951,7 +961,8 @@ pre-push:
 	@echo "==> [2/21] Workspace build..."
 	cargo build
 	@echo "==> [3/21] Unit tests..."
-	cargo test --no-fail-fast
+	cargo test $(addprefix -p ,$(HOST_TEST_PKGS)) --no-fail-fast
+	cargo test -p zcore-fs --features std --no-fail-fast
 	@echo "==> [4/21] zircon-object host tests (libos + aspace-separate)..."
 	cargo test -p zircon-object --features libos,aspace-separate,invariant-checks --no-fail-fast -- --test-threads=1
 	@echo "==> [5/21] hal-impl host tests (libos)..."
