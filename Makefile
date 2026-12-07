@@ -29,6 +29,14 @@ ifeq ($(origin ARCH),undefined)
 ARCH := $(if $(BOARD_ARCH),$(BOARD_ARCH),aarch64)
 endif
 
+# Host architecture for `make test`: host-side tests always run, but QEMU
+# suites run only for the machine's own architecture (running an aarch64
+# guest on an x86_64 host is slow and adds little locally). This machine is
+# x86_64, so `make test` runs the x86_64 QEMU suites only.
+HOST_MACHINE := $(shell uname -m)
+TEST_ARCH := $(if $(filter x86_64 amd64,$(HOST_MACHINE)),x86_64,$(if $(filter aarch64 arm64,$(HOST_MACHINE)),aarch64,))
+TEST_CONFIG := busybox.qemu-$(TEST_ARCH)
+
 # Selection-derived artifact paths (keyed by the full selection).
 KERNEL_DIR := target/$(CONFIG)/release
 KERNEL := $(KERNEL_DIR)/kernel
@@ -636,7 +644,27 @@ core-tests: core-tests-build
 
 # Run all tests: boot smoke, libc conformance, and the petal
 # user-mode test suite (single QEMU boot).
-test: boot-test libc-test petal-tests
+# Full local test run: every host-side suite that can run on this machine,
+# plus the QEMU suites for the host architecture only (see TEST_ARCH above).
+# Other architectures are covered by `make pre-push` / CI.
+test:
+	@echo "==> Host unit tests (workspace)..."
+	cargo test --no-fail-fast
+	@echo "==> zircon-object host tests (libos + aspace-separate)..."
+	cargo test -p zircon-object --features libos,aspace-separate,invariant-checks --no-fail-fast -- --test-threads=1
+	@echo "==> hal-impl host tests (libos)..."
+	cargo test -p hal-impl --features libos --no-fail-fast
+	@echo "==> Zircon syscall tests (libos)..."
+	cargo test -p zircon-tests --no-fail-fast -- --test-threads=1
+ifneq ($(TEST_ARCH),)
+	@echo "==> QEMU tests for host arch $(TEST_ARCH) (other arches skipped)..."
+	$(MAKE) boot-test libc-test CONFIG=$(TEST_CONFIG)
+	$(MAKE) petal-tests ARCH=$(TEST_ARCH)
+	$(MAKE) zircon-boot-test ARCH=$(TEST_ARCH)
+	$(MAKE) rust-tests RUST_TESTS_ARCH=$(TEST_ARCH)
+else
+	@echo "==> Unknown host arch '$(HOST_MACHINE)': skipping QEMU tests"
+endif
 
 # ── Bare-metal Rust zircon-tests ─────────────────────────────────────
 # Build and run the Rust zircon-tests suite inside QEMU on bare-metal.
