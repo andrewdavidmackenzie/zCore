@@ -74,7 +74,7 @@ cfg_if::cfg_if! {
             //
             // Every CPU in this kernel sets its kernel GS base to its
             // own TSS (BSP: trapframe::init / replace_bsp_tss_with_iopb;
-            // APs: init_ap_gdt_idt). the dedicated slot after the TSS (gs:0x68) is unused — the
+            // APs: init_ap_gdt_idt). the dedicated slot after the TSS (gs:0x14) is unused — the
             // hardware only loads IST stacks when an IDT gate selects
             // one, and every gate here is built with minimal options
             // (no IST) — so it is a free per-CPU slot for the IrqLock
@@ -139,20 +139,20 @@ cfg_if::cfg_if! {
                     }
                 } else if delta >= 0 {
                     // SAFETY: atomically increments this CPU's
-                    // per-CPU IRQ-lock depth slot at gs:0x68 — set
+                    // per-CPU IRQ-lock depth slot at gs:0x14 — set
                     // up by set_gs_depth_ready before the flip.
                     unsafe {
                         core::arch::asm!(
-                            "lock inc qword ptr gs:[0x68]",
+                            "lock inc qword ptr gs:[0x14]",
                             options(nostack)
                         );
                     }
                 } else {
                     // SAFETY: atomically decrements this CPU's
-                    // per-CPU depth slot at gs:0x68.
+                    // per-CPU depth slot at gs:0x14.
                     unsafe {
                         core::arch::asm!(
-                            "lock dec qword ptr gs:[0x68]",
+                            "lock dec qword ptr gs:[0x14]",
                             options(nostack)
                         );
                     }
@@ -173,7 +173,7 @@ cfg_if::cfg_if! {
             #[inline]
             pub(crate) fn depth_debug_record(caller: usize) {
                 if GS_DEPTH_READY.load(core::sync::atomic::Ordering::Relaxed) {
-                    // SAFETY: reads this CPU's depth slot at gs:0x68
+                    // SAFETY: reads this CPU's depth slot at gs:0x14
                     // and stack-top marker at gs:0x24 (both
                     // established by set_gs_depth_ready), then writes
                     // the debug slot at gs:0x18 — all per-CPU
@@ -181,7 +181,7 @@ cfg_if::cfg_if! {
                     unsafe {
                         let d: u64;
                         core::arch::asm!(
-                            "mov {d}, qword ptr gs:[0x68]",
+                            "mov {d}, qword ptr gs:[0x14]",
                             d = out(reg) d,
                             options(nostack, preserves_flags)
                         );
@@ -209,11 +209,11 @@ cfg_if::cfg_if! {
             pub fn irq_lock_held_on_this_cpu() -> bool {
                 let gs_depth = if GS_DEPTH_READY.load(core::sync::atomic::Ordering::Relaxed) {
                     let depth: u64;
-                    // SAFETY: reads this CPU's depth slot at gs:0x68
+                    // SAFETY: reads this CPU's depth slot at gs:0x14
                     // (established by set_gs_depth_ready).
                     unsafe {
                         core::arch::asm!(
-                            "mov {depth}, qword ptr gs:[0x68]",
+                            "mov {depth}, qword ptr gs:[0x14]",
                             depth = out(reg) depth,
                             options(nostack, preserves_flags)
                         );
@@ -283,7 +283,7 @@ pub(crate) use interrupts::{intr_get, intr_on};
 /// Carries the interrupt state AND which depth counter the push
 /// incremented. #908: a guard created before the gs-readiness flip
 /// counts in the SHARED `IRQ_LOCK_DEPTH`; if its pop ran after the
-/// flip it would decrement the per-CPU `gs:[0x68]` slot that the
+/// flip it would decrement the per-CPU `gs:[0x14]` slot that the
 /// push never incremented — wrapping the slot to `u64::MAX` (every
 /// later acquisition on that CPU believes interrupts were already
 /// enabled and re-enables them inside critical sections) and leaking

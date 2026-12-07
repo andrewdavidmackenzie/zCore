@@ -1124,7 +1124,7 @@ pub fn replace_bsp_tss_with_iopb() {
 /// because push_off/pop_off on any CPU would otherwise write through a
 /// garbage GS base (the AP-entry path takes the shared-APIC lock
 /// before init_ap_gdt_idt — found the hard way: every AP page-faulted
-/// in `lock inc qword ptr gs:[0x68]`).
+/// in `lock inc qword ptr gs:[0x14]`).
 static GS_READY_CPUS: core::sync::atomic::AtomicUsize = core::sync::atomic::AtomicUsize::new(0);
 
 /// Mark this CPU's per-CPU IrqLock-depth slot as valid; the CPU that
@@ -1199,7 +1199,7 @@ pub fn init_ap_gdt_idt() {
         // Set GS_BASE to this AP's TSS (per-CPU).
         #[allow(const_item_mutation)]
         GsBase::MSR.write(&ext.tss as *const _ as u64);
-        // Per-CPU IrqLock-depth slot (the dedicated depth slot, gs:0x68) is valid on
+        // Per-CPU IrqLock-depth slot (the dedicated depth slot, gs:0x14) is valid on
         // this CPU from here on. See gs_slot_online for the protocol.
         gs_slot_online();
 
