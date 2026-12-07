@@ -227,31 +227,37 @@ pub fn discard_wake_entries() {
 ///
 /// Used internally by `Interrupt::wait()` to block on the internal
 /// `wait_event` without using `dyn KernelObject::wait_signal`.
+///
+/// The observer is registered with `try_add_signal_callback` (so a refused
+/// registration is reported, not silently left unregistered) and removed on
+/// drop: a cancelled wait must not leave a stale callback counting against
+/// `MAX_SIGNAL_CALLBACKS`, which would eventually starve live waiters.
 struct WaitEventFuture<'a> {
     event: &'a KObjectBase,
-    registered: bool,
+    /// `Some(id)` while our oneshot observer is registered.
+    callback_id: Option<u64>,
 }
 
 impl<'a> WaitEventFuture<'a> {
     fn new(event: &'a KObjectBase) -> Self {
         Self {
             event,
-            registered: false,
+            callback_id: None,
         }
     }
 }
 
 impl Future for WaitEventFuture<'_> {
-    type Output = ();
+    type Output = ZxResult<()>;
 
     fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
         let current = self.event.signal();
         if current.contains(Signal::SIGNALED) {
-            return Poll::Ready(());
+            return Poll::Ready(Ok(()));
         }
-        if !self.registered {
+        if self.callback_id.is_none() {
             let waker = cx.waker().clone();
-            self.event.add_signal_callback(SignalHandler::oneshot(
+            let handler = SignalHandler::oneshot(
                 move |s: Signal| {
                     if s.contains(Signal::SIGNALED) {
                         Observe::Yes
@@ -263,10 +269,24 @@ impl Future for WaitEventFuture<'_> {
                     crate::wake_diag::log_wake_fire();
                     waker.wake_by_ref()
                 },
-            ));
-            self.registered = true;
+            );
+            let id = handler.id();
+            if let Err(e) = self.event.try_add_signal_callback(handler) {
+                // Do not record a refused registration as registered: the
+                // waiter would never be woken.
+                return Poll::Ready(Err(e));
+            }
+            self.callback_id = Some(id);
         }
         Poll::Pending
+    }
+}
+
+impl Drop for WaitEventFuture<'_> {
+    fn drop(&mut self) {
+        if let Some(id) = self.callback_id.take() {
+            self.event.remove_signal_callback(id);
+        }
     }
 }
 
@@ -353,6 +373,11 @@ struct InterruptInner {
     /// The original trigger timestamp, preserved across unbind/rebind so
     /// it can be re-queued to a new port.
     trigger_timestamp: i64,
+    /// Ownership token for `InterruptState::Waiting`: the wait that most
+    /// recently parked. A `ResetWaitingOnDrop` guard resets the state only
+    /// if this still matches its own token, so a stale guard cannot clear a
+    /// later wait's state.
+    wait_token: u64,
 }
 
 impl Drop for Interrupt {
@@ -375,12 +400,19 @@ impl Drop for Interrupt {
 /// exit paths perform, leaving the interrupt permanently `Waiting`; every
 /// later wait sees `Waiting` and returns `BAD_STATE`. Observed with the AHCI
 /// driver's IRQ loop on zCore (#523 D2).
-struct ResetWaitingOnDrop(Arc<Interrupt>);
+/// Monotonic token source for `InterruptState::Waiting` ownership. Each park
+/// claims a fresh token; a stale guard (from a superseded wait) must not
+/// clear a later wait's `Waiting` state.
+static NEXT_WAIT_TOKEN: AtomicU64 = AtomicU64::new(1);
+
+struct ResetWaitingOnDrop(Arc<Interrupt>, u64);
 
 impl Drop for ResetWaitingOnDrop {
     fn drop(&mut self) {
         let mut inner = self.0.inner.lock();
-        if inner.state == InterruptState::Waiting {
+        // Only reset if WE are still the parked wait (same token). If a
+        // later wait has since parked (new token), leave its state alone.
+        if inner.state == InterruptState::Waiting && inner.wait_token == self.1 {
             inner.state = InterruptState::Idle;
         }
     }
@@ -795,6 +827,7 @@ impl Interrupt {
         // Use the wait_event for blocking, NOT the base object.
 
         loop {
+            let wait_token;
             {
                 let mut inner = self.inner.lock();
                 if inner.port.is_some() || self.has_vcpu {
@@ -845,6 +878,9 @@ impl Interrupt {
                     _ => return Err(ZxError::BAD_STATE),
                 }
                 inner.state = InterruptState::Waiting;
+                // Claim ownership of the Waiting state with a unique token.
+                inner.wait_token = NEXT_WAIT_TOKEN.fetch_add(1, Ordering::Relaxed);
+                wait_token = inner.wait_token;
                 // For virtual interrupts, assert UNTRIGGERED when entering wait
                 // (matches Fuchsia: UpdateStateLocked(0, ZX_VIRTUAL_INTERRUPT_UNTRIGGERED))
                 if self.flags.contains(InterruptFlags::VIRTUAL) {
@@ -855,12 +891,13 @@ impl Interrupt {
             }
             // If this future is dropped mid-wait (canceled syscall / retry),
             // restore Idle instead of leaving the interrupt stuck Waiting.
-            let _reset_on_drop = ResetWaitingOnDrop(self.clone());
+            // The token scopes the reset to OUR park.
+            let _reset_on_drop = ResetWaitingOnDrop(self.clone(), wait_token);
             if defer_unmask {
                 self.trait_.unmask()?;
             }
             // Block on the internal wait_event, not the base signals.
-            WaitEventFuture::new(&self.wait_event).await;
+            WaitEventFuture::new(&self.wait_event).await?;
         }
     }
 
@@ -1098,6 +1135,82 @@ mod tests {
         match fut.as_mut().poll(&mut cx) {
             core::task::Poll::Ready(Ok(ts)) => assert_eq!(ts, 123),
             other => panic!("wait after a dropped wait failed: {:?}", other),
+        }
+    }
+
+    #[test]
+    fn stale_guard_does_not_clear_another_waits_waiting() {
+        // #973 review: wait A parks; a trigger lets B consume it and park
+        // again; dropping A (stale guard) must NOT clear B's `Waiting`.
+        let interrupt = Interrupt::new_virtual();
+        let waker = core::task::Waker::noop();
+        let mut cx = core::task::Context::from_waker(waker);
+
+        // A parks.
+        let mut a = alloc::boxed::Box::pin(interrupt.wait());
+        assert!(matches!(
+            a.as_mut().poll(&mut cx),
+            core::task::Poll::Pending
+        ));
+
+        // A trigger lets B consume it — that wait completes.
+        interrupt.trigger(1).unwrap();
+        {
+            let mut b1 = alloc::boxed::Box::pin(interrupt.wait());
+            match b1.as_mut().poll(&mut cx) {
+                core::task::Poll::Ready(Ok(ts)) => assert_eq!(ts, 1),
+                other => panic!("B did not consume the trigger: {:?}", other),
+            }
+        } // b1 is complete; a new wait is a new call.
+
+        // B parks again in a NEW wait (new token).
+        let mut b = alloc::boxed::Box::pin(interrupt.wait());
+        assert!(matches!(
+            b.as_mut().poll(&mut cx),
+            core::task::Poll::Pending
+        ));
+
+        // Dropping A must leave B's `Waiting` intact.
+        drop(a);
+
+        // A third wait therefore sees B's `Waiting` and returns BAD_STATE.
+        let mut c = alloc::boxed::Box::pin(interrupt.wait());
+        match c.as_mut().poll(&mut cx) {
+            core::task::Poll::Ready(Err(e)) => assert_eq!(e, ZxError::BAD_STATE),
+            other => panic!("third wait should see BAD_STATE, got {:?}", other),
+        }
+
+        // B still receives its own trigger.
+        interrupt.trigger(2).unwrap();
+        match b.as_mut().poll(&mut cx) {
+            core::task::Poll::Ready(Ok(ts)) => assert_eq!(ts, 2),
+            other => panic!("B did not receive its trigger: {:?}", other),
+        }
+    }
+
+    #[test]
+    fn dropped_wait_removes_its_signal_callback() {
+        // #973 review: a cancelled wait must withdraw its oneshot observer,
+        // or repeated cancellations leak callbacks up to
+        // MAX_SIGNAL_CALLBACKS (after which live waits silently never
+        // register/wake).
+        let interrupt = Interrupt::new_virtual();
+        let waker = core::task::Waker::noop();
+        let mut cx = core::task::Context::from_waker(waker);
+        assert_eq!(interrupt.wait_event.signal_callback_count(), 0);
+        for _ in 0..10 {
+            {
+                let mut fut = alloc::boxed::Box::pin(interrupt.wait());
+                assert!(matches!(
+                    fut.as_mut().poll(&mut cx),
+                    core::task::Poll::Pending
+                ));
+            }
+            assert_eq!(
+                interrupt.wait_event.signal_callback_count(),
+                0,
+                "a dropped wait must not leave a signal callback behind"
+            );
         }
     }
 }

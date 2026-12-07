@@ -501,6 +501,17 @@ impl KObjectBase {
         }
         Ok(())
     }
+
+    /// Remove a previously registered signal callback by id.
+    ///
+    /// A dropped waiter withdraws its oneshot observer so cancelled waits
+    /// cannot accumulate registrations up to `MAX_SIGNAL_CALLBACKS` (and
+    /// then silently fail to register a live waiter). Idempotent: a
+    /// callback that already fired or was removed is a no-op.
+    pub fn remove_signal_callback(&self, id: u64) {
+        let mut inner = self.inner.lock();
+        inner.signal_callbacks.retain(|c| c.id != id);
+    }
 }
 
 impl dyn KernelObject {
@@ -949,7 +960,14 @@ pub enum Observe {
 /// delivery must not be reordered after a newer change). Registration
 /// happens from task context only, so this does not reintroduce the
 /// interrupt-context hazard.
+/// Monotonic id for signal handlers, so a dropped waiter can remove its own
+/// registration (see `KObjectBase::remove_signal_callback`).
+static NEXT_SIGNAL_HANDLER_ID: AtomicU64 = AtomicU64::new(1);
+
 pub struct SignalHandler {
+    /// Unique registration id (monotonic). Lets the registrant remove it
+    /// again if the wait is dropped before firing.
+    id: u64,
     /// Pure predicate: how does this handler respond to the signal?
     /// Evaluated while holding the object lock — MUST NOT take locks
     /// or have side effects.
@@ -969,6 +987,7 @@ impl SignalHandler {
         fire: impl Fn(Signal) + Send + Sync + 'static,
     ) -> Self {
         SignalHandler {
+            id: NEXT_SIGNAL_HANDLER_ID.fetch_add(1, Ordering::Relaxed),
             observe: Arc::new(observe),
             fire: Arc::new(fire),
             oneshot: true,
@@ -982,10 +1001,16 @@ impl SignalHandler {
         fire: impl Fn(Signal) + Send + Sync + 'static,
     ) -> Self {
         SignalHandler {
+            id: NEXT_SIGNAL_HANDLER_ID.fetch_add(1, Ordering::Relaxed),
             observe: Arc::new(observe),
             fire: Arc::new(fire),
             oneshot: false,
         }
+    }
+
+    /// Unique registration id (see `KObjectBase::remove_signal_callback`).
+    pub fn id(&self) -> u64 {
+        self.id
     }
 
     /// Evaluate the predicate (pure — safe under the object lock).
