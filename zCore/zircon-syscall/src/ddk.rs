@@ -718,13 +718,16 @@ impl Syscall<'_> {
             let target_addr: u64 = 0xFEE0_0000;
             let target_data: u32 = alloc.base_irq() as u32 + msi_id;
             (|| -> ZxResult {
-                vmo.write(entry_base, &(target_addr as u32).to_le_bytes())?;
-                vmo.write(entry_base + 4, &((target_addr >> 32) as u32).to_le_bytes())?;
-                vmo.write(entry_base + 8, &target_data.to_le_bytes())?;
-                let mut ctrl = [0u8; 4];
-                vmo.read(entry_base + 12, &mut ctrl)?;
-                let val = u32::from_le_bytes(ctrl) & !1; // unmask
-                vmo.write(entry_base + 12, &val.to_le_bytes())?;
+                // The PCI spec requires aligned dword accesses to MSI-X
+                // table entries; use device-register accesses, never
+                // byte-wise copies (see `VMObjectPhysical::write`).
+                vmo.write_mmio32(entry_base, target_addr as u32)?;
+                vmo.write_mmio32(entry_base + 4, (target_addr >> 32) as u32)?;
+                vmo.write_mmio32(entry_base + 8, target_data)?;
+                // Vector control: bit 0 masks the vector; bits 31:1 are
+                // reserved and must be written as zero, so this is a
+                // plain store rather than a read-modify-write.
+                vmo.write_mmio32(entry_base + 12, 0)?;
                 Ok(())
             })()
             .map(|()| {
@@ -732,11 +735,11 @@ impl Syscall<'_> {
                 let vmo_clone = vmo.clone();
                 let alloc_clone = alloc.clone();
                 interrupt.set_on_close(move || {
-                    // Re-mask before releasing.
-                    let masked = 1u32;
-                    let _ = vmo_clone.write(entry_base + 12, &masked.to_le_bytes());
-                    let zeros = [0u8; 12]; // clear addr + data
-                    let _ = vmo_clone.write(entry_base, &zeros);
+                    // Re-mask before clearing/releasing.
+                    let _ = vmo_clone.write_mmio32(entry_base + 12, 1);
+                    let _ = vmo_clone.write_mmio32(entry_base, 0);
+                    let _ = vmo_clone.write_mmio32(entry_base + 4, 0);
+                    let _ = vmo_clone.write_mmio32(entry_base + 8, 0);
                     alloc_clone.release_vector(msi_id);
                 });
             })
@@ -753,18 +756,17 @@ impl Syscall<'_> {
                 } else {
                     vmo_offset + 0x0C // 32-bit: mask at offset 12
                 };
-                let mut mask = [0u8; 4];
-                vmo.read(mask_offset, &mut mask)?;
-                let val = u32::from_le_bytes(mask) & !(1u32 << msi_id);
-                vmo.write(mask_offset, &val.to_le_bytes())?;
+                // Mask bits are a 32-bit device register: dword access.
+                let mask = vmo.read_mmio32(mask_offset)?;
+                let val = mask & !(1u32 << msi_id);
+                vmo.write_mmio32(mask_offset, val)?;
                 // On close: re-mask and release vector.
                 let vmo_clone = vmo.clone();
                 let alloc_clone = alloc.clone();
                 interrupt.set_on_close(move || {
-                    let mut mask = [0u8; 4];
-                    if vmo_clone.read(mask_offset, &mut mask).is_ok() {
-                        let val = u32::from_le_bytes(mask) | (1u32 << msi_id);
-                        let _ = vmo_clone.write(mask_offset, &val.to_le_bytes());
+                    if let Ok(mask) = vmo_clone.read_mmio32(mask_offset) {
+                        let val = mask | (1u32 << msi_id);
+                        let _ = vmo_clone.write_mmio32(mask_offset, val);
                     }
                     alloc_clone.release_vector(msi_id);
                 });

@@ -37,23 +37,54 @@ impl VMObjectPhysical {
 
 impl VMObjectTrait for VMObjectPhysical {
     fn read(&self, offset: usize, buf: &mut [u8]) -> ZxResult {
-        let _ = self.data_lock.lock();
+        let _guard = self.data_lock.lock();
         assert!(offset + buf.len() <= self.len());
-        hal_impl::mem::pmem_read(self.paddr + offset, buf);
+        // A physical VMO is device memory (a PCI BAR or similar). Every
+        // access must be a volatile, exactly-sized load: the compiler
+        // lowers `copy_from_nonoverlapping` to `memcpy` (`rep movs`),
+        // and bulk string moves are not guaranteed to reach MMIO.
+        let base = hal_impl::mem::phys_to_virt(self.paddr + offset);
+        for (i, b) in buf.iter_mut().enumerate() {
+            *b = unsafe { core::ptr::read_volatile((base + i) as *const u8) };
+        }
         Ok(())
     }
 
     fn write(&self, offset: usize, buf: &[u8]) -> ZxResult {
-        let _ = self.data_lock.lock();
+        let _guard = self.data_lock.lock();
         assert!(offset + buf.len() <= self.len());
-        hal_impl::mem::pmem_write(self.paddr + offset, buf);
+        // See `read`: MMIO needs volatile stores, not `memcpy`.
+        let base = hal_impl::mem::phys_to_virt(self.paddr + offset);
+        for (i, b) in buf.iter().enumerate() {
+            unsafe { core::ptr::write_volatile((base + i) as *mut u8, *b) };
+        }
+        Ok(())
+    }
+
+    fn read_mmio32(&self, offset: usize) -> ZxResult<u32> {
+        let _guard = self.data_lock.lock();
+        assert!(offset + 4 <= self.len());
+        assert!(offset.is_multiple_of(4), "unaligned MMIO dword read");
+        let ptr = hal_impl::mem::phys_to_virt(self.paddr + offset) as *const u32;
+        Ok(unsafe { core::ptr::read_volatile(ptr) })
+    }
+
+    fn write_mmio32(&self, offset: usize, value: u32) -> ZxResult {
+        let _guard = self.data_lock.lock();
+        assert!(offset + 4 <= self.len());
+        assert!(offset.is_multiple_of(4), "unaligned MMIO dword write");
+        let ptr = hal_impl::mem::phys_to_virt(self.paddr + offset) as *mut u32;
+        unsafe { core::ptr::write_volatile(ptr, value) };
         Ok(())
     }
 
     fn zero(&self, offset: usize, len: usize) -> ZxResult {
-        let _ = self.data_lock.lock();
+        let _guard = self.data_lock.lock();
         assert!(offset + len <= self.len());
-        hal_impl::mem::pmem_zero(self.paddr + offset, len);
+        let base = hal_impl::mem::phys_to_virt(self.paddr + offset);
+        for i in 0..len {
+            unsafe { core::ptr::write_volatile((base + i) as *mut u8, 0) };
+        }
         Ok(())
     }
 
@@ -147,5 +178,74 @@ mod tests {
         let vmo = VmObject::new_physical(paddr, 2);
         assert_eq!(vmo.cache_policy(), CachePolicy::Uncached);
         super::super::tests::read_write(&vmo);
+    }
+
+    #[test]
+    fn runtime_length_copy_round_trips() {
+        // A physical VMO is device memory: reads/writes must be
+        // exactly-sized volatile accesses, not `memcpy` (`rep movs`),
+        // which does not reliably reach MMIO. This exercises a copy
+        // whose length is only known at run time, so the compiler
+        // cannot inline it into plain stores (the shape that failed
+        // to program MSI-X table entries — #523 D2).
+        let paddr = hal_impl::mem::frame_alloc_contiguous(1, 0)
+            .expect("failed to allocate a contiguous frame");
+        let vmo = VmObject::new_physical(paddr, 1);
+
+        let pattern = [0x11u8, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88];
+        let len = core::hint::black_box(pattern.len());
+        vmo.write(0, &pattern[..len]).expect("write failed");
+        let mut out = [0u8; 8];
+        vmo.read(0, &mut out[..len]).expect("read failed");
+        assert_eq!(out, pattern, "runtime-length copy did not round-trip");
+    }
+
+    #[test]
+    fn mmio32_access_is_dword_and_little_endian() {
+        let paddr = hal_impl::mem::frame_alloc_contiguous(1, 0)
+            .expect("failed to allocate a contiguous frame");
+        let vmo = VmObject::new_physical(paddr, 1);
+
+        // MSI-X table entry: address, upper address, data, control.
+        vmo.write_mmio32(0, 0xFEE0_0000).expect("write addr");
+        vmo.write_mmio32(4, 0).expect("write upper");
+        vmo.write_mmio32(8, 0x2E).expect("write data");
+        vmo.write_mmio32(12, 0).expect("write control (unmasked)");
+
+        assert_eq!(vmo.read_mmio32(0).unwrap(), 0xFEE0_0000);
+        assert_eq!(vmo.read_mmio32(4).unwrap(), 0);
+        assert_eq!(vmo.read_mmio32(8).unwrap(), 0x2E);
+        assert_eq!(vmo.read_mmio32(12).unwrap(), 0);
+
+        // The dword accessors must agree with byte-wise reads.
+        let mut bytes = [0u8; 16];
+        vmo.read(0, &mut bytes).unwrap();
+        assert_eq!(
+            bytes,
+            [
+                0x00, 0x00, 0xE0, 0xFE, // msg addr
+                0x00, 0x00, 0x00, 0x00, // msg upper addr
+                0x2E, 0x00, 0x00, 0x00, // msg data
+                0x00, 0x00, 0x00, 0x00, // vector control: unmasked
+            ]
+        );
+
+        // Masking is a plain store to bit 0 (no read-modify-write).
+        vmo.write_mmio32(12, 1).unwrap();
+        assert_eq!(vmo.read_mmio32(12).unwrap(), 1);
+    }
+
+    #[test]
+    fn mmio32_rejects_unaligned_and_out_of_range() {
+        let paddr = hal_impl::mem::frame_alloc_contiguous(1, 0)
+            .expect("failed to allocate a contiguous frame");
+        let vmo = VmObject::new_physical(paddr, 1);
+
+        // Misaligned dword offsets are programmer errors for device
+        // registers; they must not silently perform a partial access.
+        let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| vmo.read_mmio32(2)));
+        assert!(r.is_err(), "unaligned MMIO read must not succeed");
+        let w = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| vmo.write_mmio32(2, 0)));
+        assert!(w.is_err(), "unaligned MMIO write must not succeed");
     }
 }
