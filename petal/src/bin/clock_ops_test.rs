@@ -102,20 +102,20 @@ fn clock_create_auto_start_and_read() {
     pass(name);
 }
 
-/// Read clock before start should fail
-fn clock_read_before_start_fails() {
-    let name = b"clock_read_before_start_fails";
-    // Create without AUTO_START
+/// Reading a clock that has not been started returns the backstop
+/// time (0 by default); it is not an error (zx_clock_read docs).
+fn clock_read_before_start_returns_backstop() {
+    let name = b"clock_read_before_start_returns_backstop";
+    // Create without AUTO_START.
     let h = clock_create(0).unwrap_or_else(|_| {
         fail(name, b"create");
         0
     });
 
-    let mut now: i64 = 0;
-    let s = zx_clock_read(h, &mut now);
-    // Should fail because clock hasn't been started
-    if s == ZX_OK {
-        fail(name, b"read should fail before start");
+    let mut now: i64 = -1;
+    assert_ok(zx_clock_read(h, &mut now), name, b"read un-started clock");
+    if now != 0 {
+        fail(name, b"un-started clock should read its backstop (0)");
     }
 
     zx_handle_close(h);
@@ -200,7 +200,7 @@ pub fn main() {
     monotonic_increasing();
     utc_clock_create();
     clock_create_auto_start_and_read();
-    clock_read_before_start_fails();
+    clock_read_before_start_returns_backstop();
     clock_invalid_handle();
     clock_no_read_right();
     clock_update_starts_clock();
