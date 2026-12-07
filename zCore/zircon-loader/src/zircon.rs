@@ -1248,7 +1248,7 @@ async fn handler_user_trap(
                     );
                     if err != ZxError::BAD_STATE {
                         #[cfg_attr(not(target_arch = "x86_64"), allow(unused_variables))]
-                        let ctx = thread.context_cloned();
+                        let ctx = thread.context_cloned().ok();
                         error!(
                             "failed to handle page fault from user mode @ {:#x}({:?}): {:?}",
                             vaddr, flags, err,
@@ -1381,10 +1381,44 @@ async fn handler_user_trap(
                 synth_code: 0,
             })
         }
-        TrapReason::SoftwareBreakpoint => Err(ExceptionInfo {
-            type_: ExceptionType::SoftwareBreakpoint,
-            synth_code: 0,
-        }),
+        TrapReason::SoftwareBreakpoint => {
+            // Fuchsia's aarch64 vDSO ends every syscall stub with
+            // `brk #0` (a post-syscall debug marker; 224 of them —
+            // the x86 vDSO has no equivalent). Real Zircon skips it
+            // when no debugger is attached; do the same: advance past
+            // the 4-byte brk and resume. The skip applies ONLY to
+            // brk #0 (imm == 0) whose PC is inside the vDSO — a
+            // brk #0 in any other code (e.g. a test's breakpoint
+            // page) is a real breakpoint and is delivered. Bare
+            // metal only: the libos personality has no ESR_EL1.
+            #[cfg(all(target_arch = "aarch64", target_os = "none"))]
+            {
+                let esr = hal_impl::arch::trap::current_esr();
+                let is_vdso_marker = (esr & 0xffff) == 0
+                    && thread
+                        .with_context(|ctx| {
+                            let pc = ctx.get_field(hal::UserContextField::InstrPointer);
+                            thread.proc().vmar().is_vdso_address(pc)
+                        })
+                        .unwrap_or(false);
+                if is_vdso_marker {
+                    if let Err(e) = thread.with_context(|ctx| {
+                        let pc = ctx.get_field(hal::UserContextField::InstrPointer);
+                        ctx.set_field(hal::UserContextField::InstrPointer, pc + 4);
+                    }) {
+                        return Err(ExceptionInfo {
+                            type_: ExceptionType::SoftwareBreakpoint,
+                            synth_code: e as u32,
+                        });
+                    }
+                    return Ok(());
+                }
+            }
+            Err(ExceptionInfo {
+                type_: ExceptionType::SoftwareBreakpoint,
+                synth_code: 0,
+            })
+        }
         TrapReason::HardwareBreakpoint => Err(ExceptionInfo {
             type_: ExceptionType::HardwareBreakpoint,
             synth_code: 0,
@@ -1726,14 +1760,35 @@ fn create_vdso_vmo() -> Arc<VmObject> {
         //   atomic<i64> mono_ticks_offset, u32 numerator, u32 denominator,
         //   u8 usermode_can_access_ticks, u8 a73_errata, u8 use_pct, u8[5] pad
         let mut tv = [0u8; PAGE_SIZE];
-        let freq = hal_impl::cpu::cpu_frequency() as u64;
-        let tps = freq * 1_000_000;
+        // Tick rate: the ARM generic timer frequency on aarch64
+        // (CNTFRQ_EL0 — what `mrs CNTVCT/CNTPCT_EL0` from user mode
+        // counts at); cpu_frequency() elsewhere (it is hardcoded 0 on
+        // aarch64, which zeroed ticks_to_time_denominator and made
+        // the vDSO's fasttime guard `cbz denominator; brk #1` trap
+        // on the first clock read). Bare metal only: the libos
+        // personality has no arch::timer module.
+        #[cfg(all(target_arch = "aarch64", target_os = "none"))]
+        let tps = hal_impl::arch::timer::frequency() as u64;
+        #[cfg(not(all(target_arch = "aarch64", target_os = "none")))]
+        let tps = hal_impl::cpu::cpu_frequency() as u64 * 1_000_000;
+        // ClockMono(ticks) = ticks * N / D with N/D = 1e9/tps reduced
+        // to lowest terms (keeps the vDSO's multiply in range; for
+        // QEMU virt's 62.5MHz timer this is exactly N=16, D=1).
+        let mut g = 1_000_000_000u64;
+        let mut d = tps;
+        while d != 0 {
+            let r = g % d;
+            g = d;
+            d = r;
+        }
+        let numerator = (1_000_000_000 / g) as u32;
+        let denominator = (tps / g) as u32;
         // version = 0 (fast-path check uses kFasttimeVersion; 0 ≠ match → returns INFINITE_PAST
         // for kNormal mode, but clock_get_monotonic uses kSkip which bypasses version check)
         tv[8..16].copy_from_slice(&(tps as i64).to_ne_bytes()); // ticks_per_second
                                                                 // boot_ticks_offset = 0, mono_ticks_offset = 0 (already zero)
-        tv[32..36].copy_from_slice(&1000u32.to_ne_bytes()); // ticks_to_time_numerator
-        tv[36..40].copy_from_slice(&(freq as u32).to_ne_bytes()); // ticks_to_time_denominator
+        tv[32..36].copy_from_slice(&numerator.to_ne_bytes()); // ticks_to_time_numerator
+        tv[36..40].copy_from_slice(&denominator.to_ne_bytes()); // ticks_to_time_denominator
         tv[40] = 1; // usermode_can_access_ticks = true
         vdso_vmo.write(0x7000, &tv).unwrap();
 
