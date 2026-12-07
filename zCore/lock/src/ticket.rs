@@ -85,15 +85,14 @@ impl<T: ?Sized> TicketMutex<T> {
         let my_cpu = crate::mutex::current_cpu();
         if my_cpu == self.holder_cpu.load(Ordering::Relaxed) && my_cpu != usize::MAX {
             let loc = core::panic::Location::caller();
-            log::error!(
-                "[spin-reenter] cpu={} RE-ENTERED spinlock {:#x} (waiting for ticket {} \
-                 behind its own hold) at {}:{}:{} — this CPU will spin forever",
-                my_cpu,
-                core::ptr::addr_of!(*self) as *const () as usize,
-                ticket,
-                loc.file(),
-                loc.line(),
-                loc.column()
+            // Lock-free sink (the registered early console): the
+            // re-entry may be on CONSOLE_WRITER's own IrqLock —
+            // log::error! would re-enter that lock recursively
+            // instead of reporting. The hook is registered by the
+            // HAL at boot (see set_early_error_fn); unregistered
+            // (unit tests) reports nothing.
+            crate::early_error(
+                "[spin-reenter] RE-ENTERED a spinlock behind its own hold — this CPU will spin forever\n",
             );
         }
         while self.next_serving.load(Ordering::Acquire) != ticket {

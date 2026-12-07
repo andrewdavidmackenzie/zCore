@@ -115,25 +115,26 @@ impl UserContext {
     ///
     /// x86_64 only; other architectures have no debug-register
     /// semantics here.
-    #[cfg(target_arch = "x86_64")]
+    #[cfg(all(target_arch = "x86_64", not(feature = "libos")))]
     pub fn debug_regs_enter_kernel() {
-        // SAFETY: register write only.
+        // SAFETY: register write only. The zero arrives via an input
+        // operand — `xor` would clobber condition flags, so
+        // `preserves_flags` must not be claimed.
         unsafe {
             core::arch::asm!(
-                "xor {0:e}, {0:e}",
                 "mov dr7, {0}",
-                out(reg) _,
-                options(nostack, preserves_flags)
+                in(reg) 0u64,
+                options(nostack)
             );
         }
     }
 
-    /// Non-x86_64 stub — no debug-register semantics.
-    #[cfg(not(target_arch = "x86_64"))]
+    /// Non-bare-metal-x86_64 stub — no debug-register semantics (the
+    /// libos host process cannot execute privileged `mov dr7`).
+    #[cfg(not(all(target_arch = "x86_64", not(feature = "libos"))))]
     pub fn debug_regs_enter_kernel() {}
 
-    /// Non-x86_64 stub — no debug-register semantics.
-    #[cfg(not(target_arch = "x86_64"))]
+    #[cfg(not(all(target_arch = "x86_64", not(feature = "libos"))))]
     pub fn debug_regs_leave_kernel(&mut self) {}
 
     /// #967/#799: re-arm hardware watchpoints at the kernel→user
@@ -141,7 +142,7 @@ impl UserContext {
     /// this context. Loads whenever breakpoints are enabled or a
     /// `write_state(DEBUG_REGS)` marked them dirty mid-excursion;
     /// clears the dirty flag.
-    #[cfg(target_arch = "x86_64")]
+    #[cfg(all(target_arch = "x86_64", not(feature = "libos")))]
     pub fn debug_regs_leave_kernel(&mut self) {
         if self.debug_dirty || self.debug_regs.dr7 & 0xFF != 0 {
             let dr = &self.debug_regs;

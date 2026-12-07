@@ -241,6 +241,8 @@ pub fn primary_init() {
     // function so contending tasks yield to the lock holder instead of
     // spinning (see #829). Must run after the runtimes exist.
     lock::set_yield_fn(executor::sched_yield);
+    // #967: lock-free error sink for the spinlock re-entry tripwire.
+    lock::set_early_error_fn(crate::hal_fn::console::console_write_early);
     executor::set_ipi_wakeup(|target_cpu| {
         let _ = crate::interrupt::send_ipi(target_cpu as usize, 0);
     });

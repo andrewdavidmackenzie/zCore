@@ -326,7 +326,7 @@ impl TaskCollection {
     /// wake count, waker target) right now — used by the frozen-CPU
     /// watchdog (the frozen CPU's own scan-gated dump can never fire).
     pub fn force_dump_stuck_state(&self) {
-        self.dump_stuck_state(false);
+        self.dump_stuck_state(true);
     }
 
     /// #967: IRQ-SAFE frozen-collection dump — reads only lock-free
@@ -335,7 +335,8 @@ impl TaskCollection {
     /// takes task locks (KernelMutex), which cannot be acquired from
     /// the timer context this runs in: a contended acquisition would
     /// spin forever with interrupts disabled, wedging the watchdog
-    /// CPU itself.
+    /// CPU itself. Priorities whose collection mutex is held (e.g. by
+    /// the frozen CPU) are skipped and reported — never waited on.
     pub fn force_dump_stuck_state_irqsafe(&self) {
         use core::sync::atomic::Ordering;
         error!(
@@ -344,7 +345,16 @@ impl TaskCollection {
             self.task_num.load(Ordering::Relaxed)
         );
         for priority in 0..MAX_PRIORITY {
-            let inner = self.get_mut_inner(priority);
+            // try_lock: the frozen CPU may hold this mutex mid-scan —
+            // blocking here with interrupts disabled would extend the
+            // freeze to this (healthy) CPU.
+            let Some(inner) = self.future_collections[priority].try_lock() else {
+                error!(
+                    "[stuck-irq] prio {} collection busy (held by the frozen CPU?) — skipped",
+                    priority
+                );
+                continue;
+            };
             for (slab_key, task) in inner.slab.iter() {
                 let full_key = slab_key | (priority << PRIORITY_SHIFT);
                 let page_idx = slab_key >> PAGE_INDEX_SHIFT;

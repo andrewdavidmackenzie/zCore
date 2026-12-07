@@ -18,6 +18,29 @@
 
 pub mod lockgraph;
 pub mod mutex;
+
+/// #967: a lock-free error-report sink for contexts that cannot take
+/// the logging path (a spinlock re-entry report may itself be on the
+/// console lock). Registered by the HAL at boot with the early
+/// console; unregistered (unit tests, libos without wiring) = no-op.
+static EARLY_ERROR_FN: core::sync::atomic::AtomicUsize = core::sync::atomic::AtomicUsize::new(0);
+
+/// Register the lock-free error sink (the early console). Call once
+/// during kernel init.
+pub fn set_early_error_fn(f: fn(&str)) {
+    EARLY_ERROR_FN.store(f as usize, core::sync::atomic::Ordering::Release);
+}
+
+#[doc(hidden)]
+pub fn early_error(msg: &str) {
+    let ptr = EARLY_ERROR_FN.load(core::sync::atomic::Ordering::Acquire);
+    if ptr != 0 {
+        // SAFETY: stored from a valid `fn(&str)` registered once at
+        // boot that lives for the kernel's lifetime.
+        let f: fn(&str) = unsafe { core::mem::transmute(ptr) };
+        f(msg);
+    }
+}
 pub use mutex::{set_cpu_id_fn, set_yield_fn, KernelMutex, KernelMutexGuard};
 
 #[cfg(all(target_os = "none", target_arch = "x86_64"))]
