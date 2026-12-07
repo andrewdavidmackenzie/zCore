@@ -2031,6 +2031,16 @@ impl VmAddressRegion {
         Ok(actual_size)
     }
 
+    /// True if `vaddr` lies within a mapping of the vDSO. Used by the
+    /// aarch64 breakpoint path to distinguish the vDSO's post-syscall
+    /// `brk #0` markers from real breakpoints in user code.
+    pub fn is_vdso_address(&self, vaddr: usize) -> bool {
+        match self.find_mapping(vaddr) {
+            Some(map) => map.vmo.name().starts_with("vdso"),
+            None => false,
+        }
+    }
+
     /// Find mapping of vaddr
     pub fn find_mapping(&self, vaddr: usize) -> Option<Arc<VmMapping>> {
         let guard = self.inner.lock();
