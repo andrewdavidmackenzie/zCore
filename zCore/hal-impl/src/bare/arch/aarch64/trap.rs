@@ -9,6 +9,15 @@ use hal::TrapReason;
 use tock_registers::interfaces::Readable;
 use trapframe::TrapFrame;
 
+/// Read ESR_EL1 — the syndrome of the exception currently being
+/// handled. The loader's user-mode breakpoint path uses it to
+/// distinguish the vDSO's post-syscall `brk #0` markers (imm == 0)
+/// from debugger-visible breakpoints.
+pub fn current_esr() -> usize {
+    use cortex_a::registers::ESR_EL1;
+    ESR_EL1.get() as usize
+}
+
 /// Get [`TrapReason`] from aarch64 ESR value.
 pub fn trap_reason_from(esr: usize) -> TrapReason {
     use crate::{Fault, Syndrome};
