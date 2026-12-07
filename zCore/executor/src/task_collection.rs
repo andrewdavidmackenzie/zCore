@@ -322,17 +322,65 @@ impl TaskCollection {
         self.scan_count.load(Ordering::Relaxed)
     }
 
+    /// #967: dump every task's state (id, notified/borrowed bits,
+    /// wake count, waker target) right now — used by the frozen-CPU
+    /// watchdog (the frozen CPU's own scan-gated dump can never fire).
+    pub fn force_dump_stuck_state(&self) {
+        self.dump_stuck_state(false);
+    }
+
+    /// #967: IRQ-SAFE frozen-collection dump — reads only lock-free
+    /// per-slot state (the waker page's notified/borrowed/dropped bits
+    /// and the task's atomic poll count). The full dump_stuck_state
+    /// takes task locks (KernelMutex), which cannot be acquired from
+    /// the timer context this runs in: a contended acquisition would
+    /// spin forever with interrupts disabled, wedging the watchdog
+    /// CPU itself.
+    pub fn force_dump_stuck_state_irqsafe(&self) {
+        use core::sync::atomic::Ordering;
+        error!(
+            "[stuck-irq] cpu={} task_num={} (lock-free view)",
+            self.cpu_id,
+            self.task_num.load(Ordering::Relaxed)
+        );
+        for priority in 0..MAX_PRIORITY {
+            let inner = self.get_mut_inner(priority);
+            for (slab_key, task) in inner.slab.iter() {
+                let full_key = slab_key | (priority << PRIORITY_SHIFT);
+                let page_idx = slab_key >> PAGE_INDEX_SHIFT;
+                let subpage = slab_key & 63;
+                let (n, d, b) = match inner.pages.get(page_idx) {
+                    Some(p) => (
+                        (p.peek_notified() >> subpage) & 1,
+                        (p.peek_dropped() >> subpage) & 1,
+                        (p.peek_borrowed() >> subpage) & 1,
+                    ),
+                    None => (0, 0, 0),
+                };
+                error!(
+                    "[stuck-irq] key={:#x} id={} polls={} notified={} dropped={} borrowed={}",
+                    full_key,
+                    task.id,
+                    task.poll_count.load(Ordering::Relaxed),
+                    n,
+                    d,
+                    b
+                );
+            }
+        }
+    }
+
     /// #862/#829 diagnostics: dump every task slot in this collection
     /// and the scheduler queues. Triggered by the quiescent or storm
     /// detectors in `scan_notifications`. Rate-limited to one dump
     /// per 30k of this collection's scans (~3 samples): churn-time
     /// false positives can no longer starve a real hang's dump, and
     /// a minutes-long hang always has budget.
-    fn dump_stuck_state(&self) {
+    fn dump_stuck_state(&self, force: bool) {
         use core::sync::atomic::Ordering;
         let now = self.scan_count.load(Ordering::Relaxed);
         let last = self.last_dump_scan.load(Ordering::Relaxed);
-        if now.saturating_sub(last) < 30_000 {
+        if !force && now.saturating_sub(last) < 30_000 {
             return;
         }
         self.last_dump_scan.store(now, Ordering::Relaxed);
@@ -424,7 +472,7 @@ impl TaskCollection {
                 // readable while tests run, and a minutes-long hang
                 // always captures full per-CPU state.
                 if scan_num.is_multiple_of(1_000_000) && self.task_num() > 0 {
-                    self.dump_stuck_state();
+                    self.dump_stuck_state(false);
                 }
                 // #862 quiescent mode: zero system-wide wake progress
                 // while tasks are parked. During normal operation
@@ -439,7 +487,7 @@ impl TaskCollection {
                 if found == found_prev {
                     let q = self.quiescent_samples.fetch_add(1, AtOrd::Relaxed);
                     if q >= 2 {
-                        self.dump_stuck_state();
+                        self.dump_stuck_state(false);
                     }
                 } else {
                     self.quiescent_samples.store(0, AtOrd::Relaxed);
@@ -458,7 +506,7 @@ impl TaskCollection {
                 if same_bits && (notified_bits & !borrowed_bits) != 0 {
                     let s = self.storm_samples.fetch_add(1, AtOrd::Relaxed);
                     if s >= 4 {
-                        self.dump_stuck_state();
+                        self.dump_stuck_state(false);
                     }
                 } else {
                     self.storm_samples.store(0, AtOrd::Relaxed);

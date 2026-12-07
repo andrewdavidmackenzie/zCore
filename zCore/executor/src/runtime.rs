@@ -444,6 +444,21 @@ pub fn watchdog_tick() {
                 weak,
                 found
             );
+            // #967 hang hunt: the frozen CPU's scan is stuck, so the
+            // periodic [stuck] dump (gated on scan count) can never
+            // fire from that CPU. Dump the frozen collection's tasks
+            // from here (the timer context on a HEALTHY CPU) — rate
+            // limited to once per 20 reports.
+            static FROZEN_DUMP_COUNT: [core::sync::atomic::AtomicU64; 64] = {
+                #[allow(clippy::declare_interior_mutable_const)]
+                const ZERO: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
+                [ZERO; 64]
+            };
+            let idx = (cpu as usize).min(63);
+            let n = FROZEN_DUMP_COUNT[idx].fetch_add(1, AtOrd::Relaxed);
+            if n % 20 == 0 {
+                tc.force_dump_stuck_state_irqsafe();
+            }
         }
     }
 }

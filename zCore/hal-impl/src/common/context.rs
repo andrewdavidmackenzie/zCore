@@ -80,6 +80,16 @@ pub struct UserContext {
     pub vector_regs: VectorRegs,
     #[cfg(target_arch = "x86_64")]
     pub debug_regs: DebugRegs,
+    /// #967/#799: debug registers were written while the thread's user
+    /// excursion was in flight (`zx_thread_write_state(DEBUG_REGS)`
+    /// from another thread, e.g. while suspended at a syscall
+    /// boundary) — the hardware DRs must be reloaded at the next
+    /// kernel→user transition. Without this, a watchpoint armed
+    /// mid-excursion never takes effect and tests waiting for its
+    /// exception hang forever (the deterministic
+    /// Threads.DebugRegistersWatchpointSyscallPanicRepro full-suite
+    /// CI hang).
+    pub debug_dirty: bool,
 }
 
 impl UserContext {
@@ -91,6 +101,70 @@ impl UserContext {
             vector_regs: VectorRegs::default(),
             #[cfg(target_arch = "x86_64")]
             debug_regs: DebugRegs::default(),
+            debug_dirty: false,
+        }
+    }
+
+    /// #967/#799: disarm hardware watchpoints when entering the kernel
+    /// from user mode (syscall boundary). Kernel code — including the
+    /// guarded user-buffer copies, which write through the watched
+    /// USER linear addresses — must not trigger a user watchpoint as a
+    /// kernel-mode #DB (zCore does not implement kernel-mode debug
+    /// exception delivery; Fuchsia delivers those to user, tracked in
+    /// zCore's #799).
+    ///
+    /// x86_64 only; other architectures have no debug-register
+    /// semantics here.
+    #[cfg(target_arch = "x86_64")]
+    pub fn debug_regs_enter_kernel() {
+        // SAFETY: register write only.
+        unsafe {
+            core::arch::asm!(
+                "xor {0:e}, {0:e}",
+                "mov dr7, {0}",
+                out(reg) _,
+                options(nostack, preserves_flags)
+            );
+        }
+    }
+
+    /// Non-x86_64 stub — no debug-register semantics.
+    #[cfg(not(target_arch = "x86_64"))]
+    pub fn debug_regs_enter_kernel() {}
+
+    /// Non-x86_64 stub — no debug-register semantics.
+    #[cfg(not(target_arch = "x86_64"))]
+    pub fn debug_regs_leave_kernel(&mut self) {}
+
+    /// #967/#799: re-arm hardware watchpoints at the kernel→user
+    /// transition (syscall return), reloading DR0-DR3/DR6/DR7 from
+    /// this context. Loads whenever breakpoints are enabled or a
+    /// `write_state(DEBUG_REGS)` marked them dirty mid-excursion;
+    /// clears the dirty flag.
+    #[cfg(target_arch = "x86_64")]
+    pub fn debug_regs_leave_kernel(&mut self) {
+        if self.debug_dirty || self.debug_regs.dr7 & 0xFF != 0 {
+            let dr = &self.debug_regs;
+            // SAFETY: loads DR0-DR3/DR6/DR7 from this context's own
+            // debug_regs — register writes only.
+            unsafe {
+                core::arch::asm!(
+                    "mov dr0, {0}",
+                    "mov dr1, {1}",
+                    "mov dr2, {2}",
+                    "mov dr3, {3}",
+                    "mov dr6, {4}",
+                    "mov dr7, {5}",
+                    in(reg) dr.dr[0],
+                    in(reg) dr.dr[1],
+                    in(reg) dr.dr[2],
+                    in(reg) dr.dr[3],
+                    in(reg) dr.dr6,
+                    in(reg) dr.dr7,
+                    options(nostack)
+                );
+            }
+            self.debug_dirty = false;
         }
     }
 

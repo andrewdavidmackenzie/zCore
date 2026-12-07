@@ -298,6 +298,12 @@ impl ContextAccessState for UserContext {
                 // Bits 11-12 reserved (0), bit 13 GD disabled, bits 14-15 reserved (0).
                 let user_dr7 = u64::from_ne_bytes(buf[40..48].try_into().unwrap());
                 dr.dr7 = (0x0000_0700u32 | (user_dr7 as u32 & 0xFFFF_00FF)) as u64;
+                // #967/#799: the write may land while the thread's user
+                // excursion is in flight (e.g. suspended at a syscall
+                // boundary) — mark the context so the next kernel→user
+                // transition reloads the hardware DRs. Without this a
+                // watchpoint armed mid-excursion never takes effect.
+                self.debug_dirty = true;
             }
             #[allow(unreachable_patterns)]
             _ => return Err(ZxError::NOT_SUPPORTED),

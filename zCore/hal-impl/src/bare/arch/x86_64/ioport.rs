@@ -11,9 +11,29 @@ const IOPB_SIZE: usize = 8192;
 #[repr(C)]
 pub struct TssWithIopb {
     pub tss: TaskStateSegment,
+    /// #967: dedicated, 8-byte-aligned per-CPU IrqLock-depth slot.
+    ///
+    /// The old slot (TSS.rsp2, gs:0x14) was 4 mod 8: every `lock
+    /// inc/dec` on it was an 8-byte RMW at a misaligned address,
+    /// which emulators cannot execute as an inline host atomic —
+    /// each one took the exclusive-step slow path
+    /// (`cpu_exec_step_atomic` → `start_exclusive`), and under load
+    /// two CPUs demanding exclusivity concurrently deadlocked the
+    /// whole machine (the deterministic core-tests full-suite hang
+    /// at Threads.DebugRegistersWatchpointSyscallPanicRepro). This
+    /// field sits right after the TSS at a naturally aligned offset.
+    pub depth: u64,
     iopb: [u8; IOPB_SIZE],
     terminator: u8,
 }
+
+/// The per-CPU IrqLock-depth slot's offset from the kernel GS base
+/// (the TSS): `PER_CPU_TSS` is `TssWithIopb`, `depth` follows the
+/// TSS. Tied to the struct layout by the static assert below.
+pub const PER_CPU_DEPTH_OFFSET: usize = core::mem::size_of::<TaskStateSegment>();
+
+const _: () = assert!(PER_CPU_DEPTH_OFFSET.is_multiple_of(8));
+const _: () = assert!(core::mem::size_of::<TaskStateSegment>() == 0x68);
 
 static mut PER_CPU_TSS: [Option<&'static mut TssWithIopb>; 64] = {
     const NONE: Option<&'static mut TssWithIopb> = None;
@@ -30,11 +50,14 @@ static GLOBAL_IOPB: [AtomicU8; IOPB_SIZE] = {
 pub fn create_tss_with_iopb(cpu_id: u8, trap_stack_top: u64) -> &'static TssWithIopb {
     let ext = Box::leak(Box::new(TssWithIopb {
         tss: TaskStateSegment::new(),
+        depth: 0,
         iopb: [0xFF; IOPB_SIZE],
         terminator: 0xFF,
     }));
     ext.tss.privilege_stack_table[0] = VirtAddr::new(trap_stack_top);
-    ext.tss.iomap_base = core::mem::size_of::<TaskStateSegment>() as u16;
+    // The IOPB starts after the dedicated depth slot (#967).
+    ext.tss.iomap_base =
+        (core::mem::size_of::<TaskStateSegment>() + core::mem::size_of::<u64>()) as u16;
     for i in 0..IOPB_SIZE {
         ext.iopb[i] = GLOBAL_IOPB[i].load(Ordering::Relaxed);
     }
