@@ -308,7 +308,15 @@ impl From<MMUFlags> for PTF {
         if f.is_empty() {
             return flags;
         }
-        if f.contains(MMUFlags::READ) {
+        if f.contains(MMUFlags::READ) || f.contains(MMUFlags::EXECUTE) {
+            // EXECUTE implies VALID too: aarch64 stage-1 descriptors
+            // have no EL0 execute-without-read encoding (AP offers
+            // none), so execute-only mappings are expressed as RX —
+            // what Fuchsia's aarch64 kernel does for its X-only text
+            // segments. Without VALID here, an X-only mapping writes
+            // an invalid descriptor and every access translation-
+            // faults (#523 aarch64 phase C: userboot's text segment
+            // is PF_X only).
             flags |= PTF::VALID;
         }
         if !f.contains(MMUFlags::WRITE) {

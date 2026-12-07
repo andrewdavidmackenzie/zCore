@@ -25,8 +25,36 @@ pub struct UserContext {
     /// Software Thread ID Register, tpidr_el0
     pub tpidr: usize,
     /// General registers
-    /// Must be last in this struct
     pub general: GeneralRegs,
+    /// FPU/SIMD state, saved by the user trap path into the area
+    /// above the GPR frame ([frame+0x130, frame+0x340)). The
+    /// kernel's Rust code uses NEON (auto-vectorized memcpy/zeroing),
+    /// so a trap from user mode clobbers these unless saved; without
+    /// the save, user code resumes with kernel register garbage
+    /// (#523: scudo's vectorized BatchGroup init stored a kernel
+    /// RegBlock base/len into its heap).
+    /// Must be last in this struct.
+    pub fpu: FpuState,
+}
+
+/// FPU/SIMD register state: q0-q31 (as 64 u64 lanes), then FPCR and
+/// FPSR. Layout matches trap.S's save/restore offsets.
+#[derive(Debug, Clone, Copy, Eq, PartialEq)]
+#[repr(C)]
+pub struct FpuState {
+    pub q: [u64; 64],
+    pub fpcr: u64,
+    pub fpsr: u64,
+}
+
+impl Default for FpuState {
+    fn default() -> Self {
+        Self {
+            q: [0; 64],
+            fpcr: 0,
+            fpsr: 0,
+        }
+    }
 }
 
 /// General registers

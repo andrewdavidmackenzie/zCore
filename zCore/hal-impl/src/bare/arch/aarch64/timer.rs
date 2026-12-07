@@ -44,6 +44,18 @@ pub fn set_oneshot_timer(deadline: Duration) {
 pub fn init() {
     let backstop = timer_now() + Duration::from_millis(10);
 
+    // Enable EL0 reads of the physical and virtual counters
+    // (CNTKCTL_EL1.EL0PCTEN | EL0VCTEN). Fuchsia's vDSO reads the
+    // counters directly from user mode for its fasttime clock paths
+    // (`mrs CNTVCT_EL0`); without these bits every such read traps
+    // to EL1 as an unknown exception (#523 aarch64 phase C).
+    unsafe {
+        let mut cntkctl: u64;
+        core::arch::asm!("mrs {}, cntkctl_el1", out(reg) cntkctl);
+        cntkctl |= 0x3;
+        core::arch::asm!("msr cntkctl_el1, {}", in(reg) cntkctl);
+    }
+
     #[cfg(feature = "board-jollac2")]
     {
         CNTV_CTL_EL0.write(CNTV_CTL_EL0::ENABLE::SET);
@@ -69,4 +81,10 @@ pub fn init() {
         CNTP_CTL_EL0.write(CNTP_CTL_EL0::ENABLE::SET);
         set_oneshot_timer(backstop);
     }
+}
+
+/// The ARM generic timer frequency (CNTFRQ_EL0) in Hz — the rate of
+/// the ticks the vDSO's fasttime paths read from user mode.
+pub fn frequency() -> u32 {
+    CNTFRQ_EL0.get() as u32
 }
