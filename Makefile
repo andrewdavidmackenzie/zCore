@@ -652,10 +652,17 @@ core-tests: core-tests-build
 
 # Run all tests: boot smoke, libc conformance, and the petal
 # user-mode test suite (single QEMU boot).
-# Full local test run: every host-side suite that can run on this machine,
-# plus the QEMU suites for the host architecture only (see TEST_ARCH above).
-# Other architectures are covered by `make pre-push` / CI.
-test:
+# ── Tests and checks that run on this machine ────────────────────────
+#
+# `make test` is the complete local suite for the host architecture: the
+# same checks `make pre-push` runs, minus QEMU guests for a *foreign*
+# architecture (running an aarch64/riscv64 guest on an x86_64 host, or an
+# x86_64 guest on an aarch64 host, is slow TCG emulation with little local
+# value). `make pre-push` is therefore `test` plus exactly those foreign
+# guests — no step runs twice.
+#
+# Host-side unit-test suites (shared by test and pre-push*).
+host-tests:
 	@echo "==> Host unit tests (workspace)..."
 	cargo test $(addprefix -p ,$(HOST_TEST_PKGS)) --no-fail-fast
 	cargo test -p zcore-fs --features std --no-fail-fast
@@ -665,15 +672,47 @@ test:
 	cargo test -p hal-impl --features libos --no-fail-fast
 	@echo "==> Zircon syscall tests (libos)..."
 	cargo test -p zircon-tests --no-fail-fast -- --test-threads=1
-ifneq ($(TEST_ARCH),)
-	@echo "==> QEMU tests for host arch $(TEST_ARCH) (other arches skipped)..."
+
+# Compile-only coverage for every product/board/flavour. These need no
+# guest, so they run on any host.
+build-checks:
+	@echo "==> Workspace build..."
+	cargo build
+	@echo "==> Bare-metal builds (all arches)..."
+	$(MAKE) build CONFIG=busybox.qemu-aarch64 ARCH=aarch64
+	cargo zcore-build -m busybox.qemu-riscv64
+	$(MAKE) build CONFIG=busybox.qemu-x86_64 ARCH=x86_64
+	cargo bin -m petal.qemu-x86_64
+	cargo bin -m busybox.qemu-aarch64
+	@echo "==> LibOS (Linux + Zircon)..."
+	cargo zcore-build -m busybox.libos
+	cargo zcore-build -m petal.libos
+	@echo "==> Hardware targets (build-only)..."
+	cargo bin -m petal.raspi400
+	cargo bin -m petal.x86-laptop
+	@echo "==> Feature combinations..."
+	$(MAKE) check-all-features
+
+# QEMU suites for the host architecture only.
+host-qemu-tests:
+ifeq ($(TEST_ARCH),)
+	@echo "==> Unknown host arch '$(HOST_MACHINE)': skipping QEMU tests"
+else
+	@echo "==> QEMU tests for host arch $(TEST_ARCH)..."
 	$(MAKE) boot-test libc-test CONFIG=$(TEST_CONFIG)
 	$(MAKE) petal-tests ARCH=$(TEST_ARCH)
 	$(MAKE) zircon-boot-test ARCH=$(TEST_ARCH)
 	$(MAKE) rust-tests RUST_TESTS_ARCH=$(TEST_ARCH)
-else
-	@echo "==> Unknown host arch '$(HOST_MACHINE)': skipping QEMU tests"
+ifeq ($(TEST_ARCH),x86_64)
+ifneq ($(TEST_SKIP_CORE_TESTS),1)
+	@echo "==> Fuchsia core-tests (x86_64, host arch; TEST_SKIP_CORE_TESTS=1 to skip)..."
+	$(MAKE) core-tests
 endif
+endif
+endif
+
+test: build-checks host-tests host-qemu-tests
+	@echo "==> Test run complete for host arch '$(TEST_ARCH)'."
 
 # ── Bare-metal Rust zircon-tests ─────────────────────────────────────
 # Build and run the Rust zircon-tests suite inside QEMU on bare-metal.
@@ -929,82 +968,44 @@ other-test:
 # Run this before every push to avoid CI failures.
 # Fast pre-push: clippy + fmt + builds (no QEMU tests).
 # Catches ~90% of CI failures in ~3 minutes.
+# Fast subset: clippy, build, host unit tests, bare-metal builds. No QEMU.
 pre-push-quick:
-	@echo "==> [1/10] Clippy (all selections + personalities)..."
+	@echo "==> [1/5] Clippy (all selections + personalities)..."
 	cargo check-style
-	@echo "==> [2/10] Workspace build..."
+	@echo "==> [2/5] Workspace build..."
 	cargo build
-	@echo "==> [3/10] Unit tests..."
-	cargo test $(addprefix -p ,$(HOST_TEST_PKGS)) --no-fail-fast
-	cargo test -p zcore-fs --features std --no-fail-fast
-	@echo "==> [4/10] zircon-object host tests (libos + aspace-separate)..."
-	cargo test -p zircon-object --features libos,aspace-separate,invariant-checks --no-fail-fast -- --test-threads=1
-	@echo "==> [5/10] hal-impl host tests (libos)..."
-	cargo test -p hal-impl --features libos --no-fail-fast
-	@echo "==> [6/10] Zircon syscall tests (libos)..."
-	cargo test -p zircon-tests --no-fail-fast -- --test-threads=1
-	@echo "==> [7/10] Bare-metal aarch64..."
+	@echo "==> [3/5] Host unit tests..."
+	$(MAKE) host-tests
+	@echo "==> [4/5] Bare-metal builds + hardware targets..."
 	$(MAKE) build CONFIG=busybox.qemu-aarch64 ARCH=aarch64
-	@echo "==> [8/10] Bare-metal x86_64..."
 	$(MAKE) build CONFIG=busybox.qemu-x86_64 ARCH=x86_64
-	@echo "==> [9/10] Hardware targets..."
 	cargo bin -m petal.raspi400
 	cargo bin -m petal.x86-laptop
-	@echo "==> [10/10] Done."
+	@echo "==> [5/5] Done."
 	@echo "==> Quick pre-push checks passed."
 
 # Full pre-push: everything CI checks (slow — includes QEMU boot tests).
 # Requires: qemu-system-aarch64, qemu-system-x86_64.
-pre-push:
-	@echo "==> [1/21] Clippy (all selections + personalities)..."
-	cargo check-style
-	@echo "==> [2/21] Workspace build..."
-	cargo build
-	@echo "==> [3/21] Unit tests..."
-	cargo test $(addprefix -p ,$(HOST_TEST_PKGS)) --no-fail-fast
-	cargo test -p zcore-fs --features std --no-fail-fast
-	@echo "==> [4/21] zircon-object host tests (libos + aspace-separate)..."
-	cargo test -p zircon-object --features libos,aspace-separate,invariant-checks --no-fail-fast -- --test-threads=1
-	@echo "==> [5/21] hal-impl host tests (libos)..."
-	cargo test -p hal-impl --features libos --no-fail-fast
-	@echo "==> [6/21] Zircon syscall tests (libos)..."
-	cargo test -p zircon-tests --no-fail-fast -- --test-threads=1
-	@echo "==> [7/21] Bare-metal aarch64 (build + rootfs)..."
-	$(MAKE) build CONFIG=busybox.qemu-aarch64 ARCH=aarch64
-	@echo "==> [8/21] Boot smoke test (aarch64)..."
+# Full CI mirror: everything `make test` does for this host, plus the
+# QEMU guests for the *other* architectures (which `test` skips).
+pre-push: test
+	@echo "==> Foreign-arch QEMU suites (skipped by 'test')..."
+ifeq ($(TEST_ARCH),x86_64)
 	$(MAKE) boot-test CONFIG=busybox.qemu-aarch64 ARCH=aarch64
-	@echo "==> [9/21] Bare-metal riscv64..."
-	cargo zcore-build -m busybox.qemu-riscv64
-	@echo "==> [9.5/21] Boot smoke test (riscv64)..."
 	tools/scripts/riscv64-boot-test.sh busybox.qemu-riscv64
-	@echo "==> [10/21] Bare-metal x86_64 (build + rootfs)..."
-	$(MAKE) build CONFIG=busybox.qemu-x86_64 ARCH=x86_64
-	@echo "==> [11/21] Boot smoke test (x86_64)..."
-	$(MAKE) boot-test CONFIG=busybox.qemu-x86_64 ARCH=x86_64
-	@echo "==> [12/21] Bare-metal x86_64 zircon..."
-	cargo bin -m petal.qemu-x86_64
-	@echo "==> [13/21] Dual flavour (build-only)..."
-	cargo bin -m busybox.qemu-aarch64
-	@echo "==> [14/21] LibOS (Linux + Zircon)..."
-	cargo zcore-build -m busybox.libos
-	cargo zcore-build -m petal.libos
-	@echo "==> [15/21] Hardware targets (build-only)..."
-	cargo bin -m petal.raspi400
-	cargo bin -m petal.x86-laptop
-	@echo "==> [16/21] Zircon boot test (aarch64)..."
 	$(MAKE) zircon-boot-test ARCH=aarch64
 	@tools/scripts/zircon-rootfs-test.sh zircon-hello.qemu-aarch64 aarch64
-	@echo "==> [17/21] Zircon boot test (x86_64)..."
-	$(MAKE) zircon-boot-test ARCH=x86_64
-	@echo "==> [18/21] Libc tests (aarch64 + x86_64)..."
 	$(MAKE) libc-test CONFIG=busybox.qemu-aarch64 ARCH=aarch64
-	$(MAKE) libc-test CONFIG=busybox.qemu-x86_64 ARCH=x86_64
-	@echo "==> [19/21] Check all feature combinations..."
-	$(MAKE) check-all-features
-	@echo "==> [20/21] Petal user-mode test suite (aarch64 + x86_64)..."
 	$(MAKE) petal-tests ARCH=aarch64
+else ifeq ($(TEST_ARCH),aarch64)
+	$(MAKE) boot-test CONFIG=busybox.qemu-x86_64 ARCH=x86_64
+	tools/scripts/riscv64-boot-test.sh busybox.qemu-riscv64
+	$(MAKE) zircon-boot-test ARCH=x86_64
+	$(MAKE) libc-test CONFIG=busybox.qemu-x86_64 ARCH=x86_64
 	$(MAKE) petal-tests ARCH=x86_64
-	@echo "==> [21/21] Done."
+else
+	@echo "==> Unknown host arch '$(HOST_MACHINE)': no foreign-arch suites defined"
+endif
 	@echo "==> All pre-push checks passed."
 
 # Run clippy for all selections (catches cross-platform issues).
