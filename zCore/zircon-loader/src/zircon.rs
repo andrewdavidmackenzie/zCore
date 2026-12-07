@@ -1094,6 +1094,12 @@ async fn handler_user_trap(
         // (baremetal-test) calls the Syscall interface directly,
         // bypassing this trap handler, and passes kernel addresses.
         hal_impl::thread::user_syscall_enter();
+        // #967/#799: disarm user watchpoints for the duration of the
+        // syscall — kernel code (including the guarded user-buffer
+        // copies, which write through the watched USER linear
+        // addresses) must not trigger them as kernel-mode #DBs
+        // (kernel-mode debug-exception delivery is unimplemented).
+        UserContext::debug_regs_enter_kernel();
         // #903: park at the syscall boundary while suspended. Syscall
         // returns go straight back to user mode through the trap
         // frame — they do not pass through run_user's wait_for_run —
@@ -1114,6 +1120,11 @@ async fn handler_user_trap(
         }
         let result = run_syscall(thread, thread_fn, ctx, num, args).await;
         hal_impl::thread::user_syscall_leave();
+        // #967/#799: re-arm the thread's watchpoints before returning
+        // to user mode — reloading any state written by a
+        // mid-excursion zx_thread_write_state(DEBUG_REGS) (which the
+        // once-per-excursion load in UserContext::run would miss).
+        let _ = thread.with_context(UserContext::debug_regs_leave_kernel);
         return result;
     }
     thread.put_context(ctx);

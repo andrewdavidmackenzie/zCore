@@ -103,6 +103,9 @@ pub fn init_executor_runtimes(bsp_id: u8, ap_ids: &[u32]) {
     // KernelMutex holder diagnostics (#862/#523 deadlock hunt): name
     // the CPU that holds a stuck lock.
     lock::set_cpu_id_fn(|| super::cpu::cpu_id() as usize);
+    // #967: lock-free error sink for the spinlock re-entry tripwire —
+    // the early console (reporting must not take the console lock).
+    lock::set_early_error_fn(crate::hal_fn::console::console_write_early);
     // Register cross-CPU wakeup via IPI so that waking a task on a
     // halted CPU immediately breaks it out of HLT instead of waiting
     // for the next timer tick (up to 10ms at 100 Hz).
@@ -1114,7 +1117,7 @@ pub fn replace_bsp_tss_with_iopb() {
     }
 }
 
-/// Number of CPUs whose per-CPU IrqLock-depth slot (TSS.rsp2, set as
+/// Number of CPUs whose per-CPU IrqLock-depth slot (the dedicated depth slot, set as
 /// the kernel GS base) is valid. The LAST CPU to come online enables
 /// the lock crate's gs-based fast path globally — a single global flag
 /// is safe only when every online CPU's GS base points at its TSS,
@@ -1196,7 +1199,7 @@ pub fn init_ap_gdt_idt() {
         // Set GS_BASE to this AP's TSS (per-CPU).
         #[allow(const_item_mutation)]
         GsBase::MSR.write(&ext.tss as *const _ as u64);
-        // Per-CPU IrqLock-depth slot (TSS.rsp2, gs:0x14) is valid on
+        // Per-CPU IrqLock-depth slot (the dedicated depth slot, gs:0x14) is valid on
         // this CPU from here on. See gs_slot_online for the protocol.
         gs_slot_online();
 
