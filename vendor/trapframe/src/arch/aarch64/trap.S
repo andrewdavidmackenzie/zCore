@@ -107,6 +107,36 @@ trap_from_kernel:
     b       trap_return
 
 trap_from_user:
+    # Save the FPU/SIMD state (q0-q31, FPCR, FPSR) into the
+    # UserContext.fpu area above the GPR frame ([sp+0x130,
+    # sp+0x340)). sp still points at the GPR frame base here. The
+    # kernel's Rust code uses NEON (auto-vectorized memcpy/zeroing),
+    # and trap_return only restores GPRs — without this save, user
+    # code resumes with kernel register garbage in q0-q31 (#523:
+    # scudo's vectorized BatchGroup init stored a kernel RegBlock
+    # base/len into its heap). Mirrors what trap_from_kernel has
+    # always done for its own frame.
+    stp     q0,  q1,  [sp, #0x130]
+    stp     q2,  q3,  [sp, #0x150]
+    stp     q4,  q5,  [sp, #0x170]
+    stp     q6,  q7,  [sp, #0x190]
+    stp     q8,  q9,  [sp, #0x1b0]
+    stp     q10, q11, [sp, #0x1d0]
+    stp     q12, q13, [sp, #0x1f0]
+    stp     q14, q15, [sp, #0x210]
+    stp     q16, q17, [sp, #0x230]
+    stp     q18, q19, [sp, #0x250]
+    stp     q20, q21, [sp, #0x270]
+    stp     q22, q23, [sp, #0x290]
+    stp     q24, q25, [sp, #0x2b0]
+    stp     q26, q27, [sp, #0x2d0]
+    stp     q28, q29, [sp, #0x2f0]
+    stp     q30, q31, [sp, #0x310]
+    mrs     x1, fpcr
+    mrs     x2, fpsr
+    str     w1, [sp, #0x330]
+    str     w2, [sp, #0x338]
+
     # read tpidr and sp
     mrs     x2, tpidr_el0
     mrs     x1, sp_el0
@@ -174,6 +204,30 @@ run_user:
     ldp     x1, x2, [sp, #32]
     msr     sp_el0, x1
     msr     tpidr_el0, x2
+
+    # Restore the FPU/SIMD state from the UserContext.fpu area
+    # ([sp+0x130, sp+0x340)) — the counterpart of the save in
+    # trap_from_user. Must happen before the GPR pops below move sp.
+    ldp     q0,  q1,  [sp, #0x130]
+    ldp     q2,  q3,  [sp, #0x150]
+    ldp     q4,  q5,  [sp, #0x170]
+    ldp     q6,  q7,  [sp, #0x190]
+    ldp     q8,  q9,  [sp, #0x1b0]
+    ldp     q10, q11, [sp, #0x1d0]
+    ldp     q12, q13, [sp, #0x1f0]
+    ldp     q14, q15, [sp, #0x210]
+    ldp     q16, q17, [sp, #0x230]
+    ldp     q18, q19, [sp, #0x250]
+    ldp     q20, q21, [sp, #0x270]
+    ldp     q22, q23, [sp, #0x290]
+    ldp     q24, q25, [sp, #0x2b0]
+    ldp     q26, q27, [sp, #0x2d0]
+    ldp     q28, q29, [sp, #0x2f0]
+    ldp     q30, q31, [sp, #0x310]
+    ldr     w1, [sp, #0x330]
+    ldr     w2, [sp, #0x338]
+    msr     fpcr, x1
+    msr     fpsr, x2
 
 trap_return:
     # sp points to TrapFrame

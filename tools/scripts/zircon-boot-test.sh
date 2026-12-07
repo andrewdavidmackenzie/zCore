@@ -236,6 +236,11 @@ run_test "alloc-test" "alloc_test: PASS" || FAILED=$((FAILED + 1))
 run_test "shell" "shell: self-test PASS" || FAILED=$((FAILED + 1))
 run_test "process-mem-test" "process_mem_test: PASS" || FAILED=$((FAILED + 1))
 run_test "exception-test" "exception_test: PASS" || FAILED=$((FAILED + 1))
+# FPU/SIMD preservation across traps (aarch64 fix for #523's scudo
+# corruption; x86_64 covered by avx-test).
+if [ "$ARCH" = "aarch64" ]; then
+  run_test "fpu-test" "fpu_test: PASS" || FAILED=$((FAILED + 1))
+fi
 # vdso_call_test blocked on #241 (petal ELF loading with data sections)
 
 echo ""

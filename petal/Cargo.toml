@@ -77,6 +77,10 @@ name = "avx-test"
 path = "src/bin/avx_test.rs"
 
 [[bin]]
+name = "fpu-test"
+path = "src/bin/fpu_test.rs"
+
+[[bin]]
 name = "clock-test"
 path = "src/bin/clock_test.rs"
 
