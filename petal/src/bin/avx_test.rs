@@ -56,7 +56,18 @@ fn pattern_for(id: u8) -> [u8; 32] {
 const NUM_THREADS: usize = 16;
 
 #[cfg(target_arch = "x86_64")]
-const ITERATIONS: u32 = 100_000;
+/// Iterations per thread. This is a stress test, not a benchmark:
+/// the property under test (YMM state survives every user↔kernel
+/// transition) is exercised by any transition, so the count only
+/// trades coverage for time.
+///
+/// 100_000 × 17 threads ≈ 1.7 M transitions made the whole petal
+/// suite sit exactly at its 1800 s budget (a passing CI run took
+/// 30 m 13 s; a slightly more contended runner hit the timeout with
+/// `HANG: runner did not finish (last started: avx-test)`). 10_000
+/// keeps ~170 k transitions — ample to catch a per-switch corruption
+/// — and brings the suite comfortably back inside the budget.
+const ITERATIONS: u32 = 10_000;
 #[cfg(target_arch = "x86_64")]
 const STACK_LEN: usize = 64 * 1024;
 
