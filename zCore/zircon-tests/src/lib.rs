@@ -46,6 +46,8 @@ mod extra_tests;
 
 // ── zCore-original tests ───────────────────────────────────────────
 
+mod alloc_invariants;
+
 mod bad_syscall;
 
 mod bti_extra;
