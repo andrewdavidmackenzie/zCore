@@ -1014,12 +1014,14 @@ ifeq ($(TEST_ARCH),x86_64)
 	@tools/scripts/zircon-rootfs-test.sh zircon-hello.qemu-aarch64 aarch64
 	$(MAKE) libc-test CONFIG=busybox.qemu-aarch64 ARCH=aarch64
 	$(MAKE) petal-tests ARCH=aarch64
+	$(MAKE) rust-tests RUST_TESTS_ARCH=aarch64
 else ifeq ($(TEST_ARCH),aarch64)
 	$(MAKE) boot-test CONFIG=busybox.qemu-x86_64 ARCH=x86_64
 	tools/scripts/riscv64-boot-test.sh busybox.qemu-riscv64
 	$(MAKE) zircon-boot-test ARCH=x86_64
 	$(MAKE) libc-test CONFIG=busybox.qemu-x86_64 ARCH=x86_64
 	$(MAKE) petal-tests ARCH=x86_64
+	$(MAKE) rust-tests RUST_TESTS_ARCH=x86_64
 ifneq ($(TEST_SKIP_CORE_TESTS),1)
 	@echo "==> Fuchsia core-tests (x86_64, foreign on this host; TEST_SKIP_CORE_TESTS=1 to skip)..."
 	$(MAKE) core-tests
