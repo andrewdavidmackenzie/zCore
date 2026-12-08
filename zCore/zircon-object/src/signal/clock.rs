@@ -141,16 +141,24 @@ impl Clock {
             return Err(ZxError::INVALID_ARGS);
         }
         let auto_start = options & ZX_CLOCK_OPT_AUTO_START != 0;
+        let now = timer_now().as_nanos() as i64;
+        // zx_clock_create: an AUTO_START clock may not be configured
+        // with a backstop beyond the current reference time (it would
+        // start below its own backstop).
+        if auto_start && backstop_time > now {
+            return Err(ZxError::INVALID_ARGS);
+        }
         let inner = ClockInner {
             started: auto_start,
             backstop_time,
-            // An auto-start clock starts at the current reference time
-            // with zero offset (the identity transformation).
-            reference_mono: if auto_start {
-                timer_now().as_nanos() as i64
-            } else {
-                0
-            },
+            // zx_clock_create: "initially, the clock is a clone of
+            // clock monotonic, which makes the transformation ...
+            // the identity function". So an auto-start clock reports
+            // synthetic == monotonic from the moment it is created; a
+            // zero synthetic_offset would report ~0, below its own
+            // backstop.
+            reference_mono: if auto_start { now } else { 0 },
+            synthetic_offset: if auto_start { now } else { 0 },
             ..Default::default()
         };
         let clock = Clock {
@@ -435,6 +443,32 @@ mod tests {
         // Once started it reports the synthetic timeline instead.
         clock.update(1 << 0, &update_args_value(5_000)).unwrap();
         assert!(clock.read().unwrap() >= 5_000);
+    }
+
+    #[test]
+    fn auto_start_is_identity_and_rejects_future_backstop() {
+        // zx_clock_create: an AUTO_START clock is initially a clone of
+        // clock monotonic (identity transformation)...
+        let before = timer_now().as_nanos() as i64;
+        let clock = Clock::new(ZX_CLOCK_OPT_AUTO_START).unwrap();
+        let value = clock.read().unwrap();
+        let after = timer_now().as_nanos() as i64;
+        assert!(
+            (before..=after).contains(&value),
+            "AUTO_START clock must read monotonic time ({before}..={after}), got {value}"
+        );
+
+        // ...and a backstop greater than the current reference time is
+        // INVALID_ARGS for AUTO_START.
+        let future = timer_now().as_nanos() as i64 + 60_000_000_000;
+        assert_eq!(
+            Clock::with_backstop(ZX_CLOCK_OPT_AUTO_START, future).unwrap_err(),
+            ZxError::INVALID_ARGS
+        );
+        // A backstop in the past is fine, and the clock starts at the
+        // reference time (never below its backstop).
+        let clock = Clock::with_backstop(ZX_CLOCK_OPT_AUTO_START, 1_000).unwrap();
+        assert!(clock.read().unwrap() >= 1_000);
     }
 
     #[test]
