@@ -96,13 +96,14 @@ impl Pager {
             (size as usize).div_ceil(PAGE_SIZE)
         };
         let vmo = VmObject::new_paged_with_resizable(resizable, vmo_pages);
-        // Set content_size: for UNBOUNDED, this is the user's requested size;
-        // for regular VMOs, it's the VMO's actual (page-rounded) size.
-        if unbounded {
-            vmo.set_content_size(size as usize)?;
-        } else {
-            vmo.set_content_size(vmo.len())?;
-        }
+        // The VMO length is page-rounded, but the stream/content size is
+        // the size the caller requested (zx_pager_create_vmo's `size`,
+        // unrounded). Fuchsia keeps these separate: a zx_stream over a
+        // pager VMO must not expose the page rounding, or readers that
+        // seek to the end (e.g. the FAR archive reader locating its
+        // footer) land past the real data. This is what made pkg-cache
+        // fail with "Reading archive: failed to fill whole buffer".
+        vmo.set_content_size(size as usize)?;
         vmo.set_name("pager-vmo");
         // Associate the pager's port and key with the VMO for
         // demand-paging notifications. set_pager also marks the VMO
@@ -491,6 +492,25 @@ mod tests {
 
         // Detaching again should fail
         assert!(pager.detach_vmo(&vmo).is_err());
+    }
+
+    #[test]
+    fn content_size_is_the_requested_size_not_page_rounded() {
+        // zx_pager_create_vmo: the VMO length is rounded to pages, but
+        // the content/stream size is the requested size. A zx_stream
+        // must not expose the rounding (FAR readers seek to the end).
+        let pager = Pager::new();
+        let port = test_port();
+        let requested = (2 * PAGE_SIZE + 123) as u64;
+        let vmo = pager
+            .create_vmo(0, &port, 0, requested)
+            .expect("create_vmo failed");
+        assert_eq!(vmo.len(), 3 * PAGE_SIZE, "VMO length is page-rounded");
+        assert_eq!(
+            vmo.content_size(),
+            requested as usize,
+            "content size must be the requested (unrounded) size"
+        );
     }
 
     #[test]
