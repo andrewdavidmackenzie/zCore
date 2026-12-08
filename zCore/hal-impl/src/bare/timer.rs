@@ -18,8 +18,8 @@
 //! acquired from timer callbacks.
 
 use alloc::boxed::Box;
+use alloc::collections::VecDeque;
 use alloc::sync::Arc;
-use alloc::vec::Vec;
 use core::time::Duration;
 
 use lock::IrqLock;
@@ -54,23 +54,39 @@ static NAIVE_TIMER: spin::Lazy<IrqLock<Timer>> = spin::Lazy::new(|| IrqLock::new
 /// timer interrupt context (see below).
 pub type DeferredCallback = Arc<dyn Fn(Duration) + Send + Sync>;
 
-static DEFERRED_CALLBACKS: IrqLock<Vec<(DeferredCallback, Duration)>> = IrqLock::new(Vec::new());
+static DEFERRED_CALLBACKS: IrqLock<VecDeque<(DeferredCallback, Duration)>> =
+    IrqLock::new(VecDeque::new());
 
-/// Persistent drain buffer (#523 review): keeps the batch's
-/// allocation across drains. `mem::take` on the queue alone handed it
-/// a zero-capacity Vec every drain, so the first enqueue after EVERY
-/// drain reallocated while the queue lock was held with interrupts
-/// disabled. The buffer ping-pongs between this slot and the queue
-/// and is never freed. Taking it out releases the lock before the
-/// callbacks run (they may yield — an IrqLock must never be held
-/// across that).
-static DRAIN_BATCH: IrqLock<Option<Vec<(DeferredCallback, Duration)>>> = IrqLock::new(None);
+/// The entry a drain is currently running (#967 mode-X fix).
+///
+/// The old drain swapped the whole batch out of the queue and counted
+/// it as drained BEFORE running it — a drain suspended mid-callback
+/// (an executor preempted at a contended waker lock and never
+/// resumed) silently dropped every remaining callback in its frame:
+/// the deferred wakes for the sleeping tasks were destroyed unfired
+/// while the enqueue/drain counters still agreed. The tasks stayed
+/// parked forever with valid waker slots that no wake would ever
+/// touch (forensically confirmed: the stranded tasks' WakerTarget
+/// refcount was 1 — the callbacks' clones were gone).
+///
+/// With the in-flight slot, a lost drain leaves its entry HERE: the
+/// next drain (every CPU's idle path runs one per timer tick) re-runs
+/// it before taking new work. Timer wakes are idempotent — a slot's
+/// notified bit — so a retry costs at most a duplicate wake, never a
+/// lost one.
+static DRAIN_IN_FLIGHT: IrqLock<Option<(DeferredCallback, Duration)>> = IrqLock::new(None);
+
+/// #967 diagnostics: entries recovered from a lost drain's in-flight
+/// slot. Zero in healthy operation; nonzero proves the recovery path
+/// fired (and names the would-be hang).
+pub static DRAIN_RECOVERY_COUNT: core::sync::atomic::AtomicU64 =
+    core::sync::atomic::AtomicU64::new(0);
 
 /// Enqueue heavy work from a timer callback. Interrupt-safe,
 /// allocation-free; must be called while `NAIVE_TIMER` is held (or any
 /// interrupt context).
 pub fn enqueue_deferred_timer_callback(f: Arc<dyn Fn(Duration) + Send + Sync>, now: Duration) {
-    DEFERRED_CALLBACKS.lock().push((f, now));
+    DEFERRED_CALLBACKS.lock().push_back((f, now));
 }
 
 /// Drain deferred timer callbacks. MUST run in task context: the
@@ -78,20 +94,47 @@ pub fn enqueue_deferred_timer_callback(f: Arc<dyn Fn(Duration) + Send + Sync>, n
 /// contend KernelMutexes and yield. Returns the number of callbacks
 /// executed (callers use it to choose between yield and sleep).
 fn drain_deferred_callbacks() -> usize {
-    // Take the persistent batch buffer out (the drain task is the
-    // only taker; a concurrent taker just gets a fresh Vec).
-    let mut batch = DRAIN_BATCH.lock().take().unwrap_or_default();
-    // Swap: the queue receives the batch's empty (capacity-retaining)
-    // buffer; the batch receives the pending items.
-    core::mem::swap(&mut batch, &mut *DEFERRED_CALLBACKS.lock());
-    let n = batch.len();
-    // Run the callbacks with no locks held.
-    for (f, now) in batch.drain(..) {
+    let mut executed = 0usize;
+    // First, recover an orphaned in-flight entry: a previous drain
+    // may have been suspended mid-callback and never resumed. Its
+    // entry is still here — re-run it (idempotent) rather than lose
+    // the wake it was delivering.
+    if let Some((f, now)) = DRAIN_IN_FLIGHT.lock().take() {
+        let n = DRAIN_RECOVERY_COUNT.fetch_add(1, core::sync::atomic::Ordering::Relaxed) + 1;
+        // Rate-limited: concurrent drains routinely find each other's
+        // in-flight entries (every CPU's idle path drains each tick);
+        // a takeover then costs one idempotent duplicate. Only the
+        // rare first recovery and every 10000th after merits a line.
+        if n == 1 || n.is_multiple_of(10_000) {
+            warn!("[defer-drain] recovering an in-flight callback #{}", n);
+        }
         f(now);
+        executed += 1;
     }
-    // Stash the buffer — still holding its capacity — for the next drain.
-    *DRAIN_BATCH.lock() = Some(batch);
-    n
+    loop {
+        // Take the head entry into the in-flight slot, then release
+        // the queue lock before running it (callbacks may yield — an
+        // IrqLock must never be held across that).
+        let (f, now) = {
+            let mut queue = DEFERRED_CALLBACKS.lock();
+            let Some(entry) = queue.pop_front() else {
+                break;
+            };
+            *DRAIN_IN_FLIGHT.lock() = Some(entry.clone());
+            entry
+        };
+        // Run with no locks held. If this context is suspended here
+        // and lost, the entry stays in DRAIN_IN_FLIGHT for the next
+        // drain to retry.
+        f(now);
+        // Completed: clear the slot. A drain that also ran this entry
+        // concurrently (duplicate wake) clearing it first is fine —
+        // the entry already left the queue and both runs are
+        // idempotent.
+        *DRAIN_IN_FLIGHT.lock() = None;
+        executed += 1;
+    }
+    executed
 }
 
 /// #862 diagnostics: timer activity counters.
