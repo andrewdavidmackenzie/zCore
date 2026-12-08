@@ -18,8 +18,8 @@
 //! acquired from timer callbacks.
 
 use alloc::boxed::Box;
+use alloc::collections::VecDeque;
 use alloc::sync::Arc;
-use alloc::vec::Vec;
 use core::time::Duration;
 
 use lock::IrqLock;
@@ -54,23 +54,69 @@ static NAIVE_TIMER: spin::Lazy<IrqLock<Timer>> = spin::Lazy::new(|| IrqLock::new
 /// timer interrupt context (see below).
 pub type DeferredCallback = Arc<dyn Fn(Duration) + Send + Sync>;
 
-static DEFERRED_CALLBACKS: IrqLock<Vec<(DeferredCallback, Duration)>> = IrqLock::new(Vec::new());
+/// Per-entry lifecycle state for the deferred-callback queue.
+const ENTRY_PENDING: u8 = 0;
+const ENTRY_RUNNING: u8 = 1;
+const ENTRY_DONE: u8 = 2;
 
-/// Persistent drain buffer (#523 review): keeps the batch's
-/// allocation across drains. `mem::take` on the queue alone handed it
-/// a zero-capacity Vec every drain, so the first enqueue after EVERY
-/// drain reallocated while the queue lock was held with interrupts
-/// disabled. The buffer ping-pongs between this slot and the queue
-/// and is never freed. Taking it out releases the lock before the
-/// callbacks run (they may yield — an IrqLock must never be held
-/// across that).
-static DRAIN_BATCH: IrqLock<Option<Vec<(DeferredCallback, Duration)>>> = IrqLock::new(None);
+/// One deferred callback with its completion tracking (#967 fix).
+///
+/// Entries stay in the queue until their callback has actually run
+/// (`ENTRY_DONE`); only then does the drain's compaction remove them.
+/// A drain that is suspended mid-callback leaves its entry in
+/// `ENTRY_RUNNING` — the next drain re-runs it once it goes stale (see
+/// [`DRAIN_STALE_MS`]) rather than dropping the wake it was
+/// delivering. The old drain swapped the whole batch out of the queue
+/// and counted it as drained BEFORE running it, so a suspended (and
+/// never resumed) drain silently destroyed every remaining callback in
+/// its frame: the deferred wakes for the sleeping tasks were dropped
+/// unfired while the enqueue/drain counters still agreed (forensically
+/// confirmed on a wedged VM: the stranded tasks' WakerTarget refcount
+/// was 1 — the callbacks' clones were gone).
+struct DeferredEntry {
+    /// Monotonic id: identifies the entry across compaction while a
+    /// drain runs its callback outside the queue lock.
+    id: u64,
+    f: DeferredCallback,
+    now: Duration,
+    state: core::sync::atomic::AtomicU8,
+    /// `timer_now` (ms) when this entry last entered RUNNING — the
+    /// staleness clock for lost-drain recovery.
+    started_ms: core::sync::atomic::AtomicU64,
+}
+
+static DEFERRED_CALLBACKS: IrqLock<VecDeque<DeferredEntry>> = IrqLock::new(VecDeque::new());
+
+/// Monotonic entry id source.
+static DEFERRED_NEXT_ID: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(1);
+
+/// How long an ENTRY_RUNNING entry may sit before a later drain
+/// re-queues it (#967 lost-drain recovery). A legitimate callback
+/// finishes in microseconds-to-milliseconds; a drain that was
+/// suspended mid-callback (its executor preempted and never resumed)
+/// never does. Generous enough (25 timer ticks) that only a genuinely
+/// lost drain triggers the retry, whose cost is one duplicate
+/// delivery of an entry whose original run will never complete.
+const DRAIN_STALE_MS: u64 = 250;
+
+/// #967 diagnostics: entries re-queued from a lost drain's stalled
+/// RUNNING state. Zero in healthy operation; nonzero proves the
+/// recovery path fired (and names the would-be hang).
+pub static DRAIN_RECOVERY_COUNT: core::sync::atomic::AtomicU64 =
+    core::sync::atomic::AtomicU64::new(0);
 
 /// Enqueue heavy work from a timer callback. Interrupt-safe,
-/// allocation-free; must be called while `NAIVE_TIMER` is held (or any
-/// interrupt context).
+/// allocation-free (amortized); must be called while `NAIVE_TIMER` is
+/// held (or any interrupt context).
 pub fn enqueue_deferred_timer_callback(f: Arc<dyn Fn(Duration) + Send + Sync>, now: Duration) {
-    DEFERRED_CALLBACKS.lock().push((f, now));
+    let id = DEFERRED_NEXT_ID.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
+    DEFERRED_CALLBACKS.lock().push_back(DeferredEntry {
+        id,
+        f,
+        now,
+        state: core::sync::atomic::AtomicU8::new(ENTRY_PENDING),
+        started_ms: core::sync::atomic::AtomicU64::new(0),
+    });
 }
 
 /// Drain deferred timer callbacks. MUST run in task context: the
@@ -78,20 +124,95 @@ pub fn enqueue_deferred_timer_callback(f: Arc<dyn Fn(Duration) + Send + Sync>, n
 /// contend KernelMutexes and yield. Returns the number of callbacks
 /// executed (callers use it to choose between yield and sleep).
 fn drain_deferred_callbacks() -> usize {
-    // Take the persistent batch buffer out (the drain task is the
-    // only taker; a concurrent taker just gets a fresh Vec).
-    let mut batch = DRAIN_BATCH.lock().take().unwrap_or_default();
-    // Swap: the queue receives the batch's empty (capacity-retaining)
-    // buffer; the batch receives the pending items.
-    core::mem::swap(&mut batch, &mut *DEFERRED_CALLBACKS.lock());
-    let n = batch.len();
-    // Run the callbacks with no locks held.
-    for (f, now) in batch.drain(..) {
+    use core::sync::atomic::Ordering;
+    let now_ms = || super::arch::timer::timer_now().as_millis() as u64;
+    let mut executed = 0usize;
+    loop {
+        // Pick the next runnable entry under the lock: recover stale
+        // RUNNING entries (a lost drain's — the #967 mode-X
+        // suspension), then claim a PENDING one by moving it to
+        // RUNNING. The claim is atomic per entry, so concurrent
+        // drains never run the same entry simultaneously (except a
+        // stale recovery, by design).
+        let picked = {
+            let mut queue = DEFERRED_CALLBACKS.lock();
+            let now = now_ms();
+            // Pop the completed prefix first: during a sustained
+            // callback burst (wakes arriving faster than they drain),
+            // DONE entries would otherwise accumulate ahead of the
+            // scan and make every later pick O(queue-len) — quadratic
+            // over the burst. The head pop is O(1) per completed
+            // entry and keeps the scan short.
+            while queue
+                .front()
+                .is_some_and(|e| e.state.load(Ordering::Acquire) == ENTRY_DONE)
+            {
+                queue.pop_front();
+            }
+            for e in queue.iter() {
+                if e.state.load(Ordering::Acquire) == ENTRY_RUNNING
+                    && now.saturating_sub(e.started_ms.load(Ordering::Acquire)) > DRAIN_STALE_MS
+                {
+                    e.state.store(ENTRY_PENDING, Ordering::Release);
+                    let n = DRAIN_RECOVERY_COUNT.fetch_add(1, Ordering::Relaxed) + 1;
+                    // Rate-limited: the recovery is rare (a genuinely
+                    // lost drain); only the first and every 10000th
+                    // merits a line.
+                    if n == 1 || n.is_multiple_of(10_000) {
+                        warn!("[defer-drain] recovering a stalled callback #{}", n);
+                    }
+                }
+            }
+            // Claim the first PENDING entry whose CAS succeeds; a
+            // racing drain that claimed it first makes us try the
+            // next one.
+            let mut picked = None;
+            for e in queue.iter() {
+                if e.state.load(Ordering::Acquire) != ENTRY_PENDING {
+                    continue;
+                }
+                if e.state
+                    .compare_exchange(
+                        ENTRY_PENDING,
+                        ENTRY_RUNNING,
+                        Ordering::AcqRel,
+                        Ordering::Acquire,
+                    )
+                    .is_err()
+                {
+                    continue; // lost the race — try the next entry
+                }
+                e.started_ms.store(now, Ordering::Release);
+                picked = Some((e.id, e.f.clone(), e.now));
+                break;
+            }
+            if picked.is_none() {
+                // Nothing runnable: drop the finished entries and
+                // finish. Retain keeps the queue's capacity.
+                queue.retain(|e| e.state.load(Ordering::Acquire) != ENTRY_DONE);
+            }
+            picked
+        };
+        let Some((entry_id, f, now)) = picked else {
+            break;
+        };
+        // Run with no locks held (the callback may contend a
+        // KernelMutex and yield — an IrqLock must never be held
+        // across that). If this context is suspended here and lost,
+        // the entry stays ENTRY_RUNNING until a later drain's
+        // staleness recovery re-queues it.
         f(now);
+        // Mark completed by id — the queue may have compacted while
+        // the callback ran, so the id (not an index) identifies it.
+        {
+            let queue = DEFERRED_CALLBACKS.lock();
+            if let Some(e) = queue.iter().find(|e| e.id == entry_id) {
+                e.state.store(ENTRY_DONE, Ordering::Release);
+            }
+        }
+        executed += 1;
     }
-    // Stash the buffer — still holding its capacity — for the next drain.
-    *DRAIN_BATCH.lock() = Some(batch);
-    n
+    executed
 }
 
 /// #862 diagnostics: timer activity counters.
