@@ -248,6 +248,45 @@ Fetch individual files with `?format=TEXT` (base64) from googlesource.
 - **Drive to understand root causes.** Ask "why does this happen?" not
   "how do I hide this?" Trace the code path, understand the failure
   mode, then fix it properly.
+- **Never skip a valid test.** A failing or hanging test is a bug to fix,
+  or an environment problem to characterise and work around at the cause
+  — never a test to exclude. This is absolute: see "Test integrity" below.
+
+## Test integrity: never skip a valid test
+
+**We never deliberately skip a valid test, in any form.** No exceptions.
+
+Forbidden:
+
+- **Skip lists** of any kind (e.g. a `CORE_TESTS_SKIP` variable, a skip
+  file, a suite-level exclusion list).
+- **`#[ignore]`** on a Rust test, or `DISABLED_` on a gtest.
+- **Negative gtest filters** used to keep a test out of CI
+  (`--gtest_filter=-Suite.Test`), or dropping tests from a manifest.
+- **Commenting out** test code, deleting a test, or weakening its
+  assertions so it passes.
+- **Shortening a stress test's workload** only to get it under a CI
+  timeout. (Reducing an arbitrary iteration count *is* legitimate when
+  the property under test does not depend on the count — e.g. 1.7 M
+  context switches to 170 k when 1.7 M made the suite exceed its budget
+  — but say so explicitly and keep enough coverage to detect the bug.)
+
+When a test fails or hangs, the options are:
+
+1. **Fix the root cause** in the kernel/userspace code.
+2. If the failure is in the **environment** (e.g. a QEMU TCG bug), prove
+   that with evidence (host-side sampler, minimal reproducer) and then
+   remove the *trigger* in our code — for example, never run kernel code
+   with user watchpoints armed, rather than excluding the watchpoint
+   test.
+3. If neither is possible yet, **leave the test failing and track it**
+   in an issue with the evidence. A red test is information; a skipped
+   test is lost information.
+
+Platform guards that the test author built in (`cfg(target_arch)`,
+`#ifdef`, backend-specific tests) are fine — they express where a test is
+meaningful. They are not a licence to hide a failure on a supported
+target.
 
 ## Running Fuchsia core-tests
 
