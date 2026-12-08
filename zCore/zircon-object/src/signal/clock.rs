@@ -223,6 +223,13 @@ impl Clock {
 
             if options & OPT_VALUE != 0 {
                 let value = i64::from_le_bytes(args[8..16].try_into().unwrap());
+                // zx_clock_update: "any attempt to set the clock's value
+                // to something less than the backstop time will fail
+                // with ZX_ERR_INVALID_ARGS". Validate before mutating
+                // or publishing anything.
+                if value < inner.backstop_time {
+                    return Err(ZxError::INVALID_ARGS);
+                }
                 inner.synthetic_offset = value;
             }
 
@@ -393,17 +400,32 @@ impl Clock {
     /// choose it (query time for `get_details`, publication time for
     /// the shared page).
     fn details_bytes(inner: &ClockInner, options: u64, mono_now: i64) -> [u8; 64] {
+        // An unstarted clock reports a constant backstop time. Publish
+        // that as the transformation (zero rate, offset = backstop) so
+        // a mapped reader computes the same value as `zx_clock_read`
+        // instead of monotonic time. Once started, the live rate and
+        // offsets are published.
+        let (rate_num, rate_den, reference, synthetic) = if inner.started {
+            (
+                inner.rate_num,
+                inner.rate_den,
+                inner.reference_mono,
+                inner.synthetic_offset,
+            )
+        } else {
+            (0, 1, inner.reference_mono, inner.backstop_time)
+        };
         let mut details = [0u8; 64];
         // options (u64) at offset 0
         details[0..8].copy_from_slice(&options.to_le_bytes());
         // mono_to_synthetic numerator (u32) at offset 8
-        details[8..12].copy_from_slice(&inner.rate_num.to_le_bytes());
+        details[8..12].copy_from_slice(&rate_num.to_le_bytes());
         // mono_to_synthetic denominator (u32) at offset 12
-        details[12..16].copy_from_slice(&inner.rate_den.to_le_bytes());
+        details[12..16].copy_from_slice(&rate_den.to_le_bytes());
         // mono_to_synthetic reference offset (i64) at offset 16
-        details[16..24].copy_from_slice(&inner.reference_mono.to_le_bytes());
+        details[16..24].copy_from_slice(&reference.to_le_bytes());
         // mono_to_synthetic synthetic offset (i64) at offset 24
-        details[24..32].copy_from_slice(&inner.synthetic_offset.to_le_bytes());
+        details[24..32].copy_from_slice(&synthetic.to_le_bytes());
         // error_bound (u64) at offset 32
         details[32..40].copy_from_slice(&inner.error_bound.to_le_bytes());
         // query_ticks (i64) at offset 40
@@ -472,6 +494,41 @@ mod tests {
     }
 
     #[test]
+    fn unstarted_mappable_clock_publishes_its_backstop() {
+        // read() returns the backstop before start; the serialized
+        // transformation (mapped page / get_details) must agree: zero
+        // rate, synthetic offset = backstop.
+        let clock = Clock::with_backstop(ZX_CLOCK_OPT_MAPPABLE, 1_000).unwrap();
+        let details = clock.get_details().unwrap();
+        assert_eq!(u32::from_le_bytes(details[8..12].try_into().unwrap()), 0);
+        assert_eq!(u32::from_le_bytes(details[12..16].try_into().unwrap()), 1);
+        assert_eq!(
+            i64::from_le_bytes(details[24..32].try_into().unwrap()),
+            1_000
+        );
+        assert_eq!(clock.read().unwrap(), 1_000);
+        // Once started, the live rate is published again.
+        clock.update(1 << 0, &update_args_value(2_000)).unwrap();
+        let details = clock.get_details().unwrap();
+        assert_eq!(u32::from_le_bytes(details[8..12].try_into().unwrap()), 1);
+    }
+
+    #[test]
+    fn update_below_backstop_is_rejected() {
+        let clock = Clock::with_backstop(0, 1_000).unwrap();
+        // Setting the value below the backstop is INVALID_ARGS...
+        assert_eq!(
+            clock.update(1 << 0, &update_args_value(999)).unwrap_err(),
+            ZxError::INVALID_ARGS
+        );
+        // ...and leaves the clock unstarted (nothing was published).
+        assert_eq!(clock.read().unwrap(), 1_000);
+        // At or above the backstop is accepted and starts the clock.
+        assert!(clock.update(1 << 0, &update_args_value(1_000)).is_ok());
+        assert!(clock.read().unwrap() >= 1_000);
+    }
+
+    #[test]
     fn boot_and_mappable_options_are_accepted() {
         // component_manager creates its UTC clock as
         // `ZX_CLOCK_ARGS_VERSION(1) | ZX_CLOCK_OPT_BOOT | ZX_CLOCK_OPT_MAPPABLE`.
@@ -497,12 +554,19 @@ mod tests {
         // First 8 bytes = options (should be 0 for default clock)
         let options = u64::from_le_bytes(details[0..8].try_into().unwrap());
         assert_eq!(options, 0);
-        // Rate numerator (offset 8) defaults to 1
+        // An unstarted clock publishes a constant backstop (rate 0/1);
+        // the live 1/1 rate appears once it is started.
         let rate_num = u32::from_le_bytes(details[8..12].try_into().unwrap());
-        assert_eq!(rate_num, 1);
-        // Rate denominator (offset 12) defaults to 1
+        assert_eq!(rate_num, 0);
         let rate_den = u32::from_le_bytes(details[12..16].try_into().unwrap());
         assert_eq!(rate_den, 1);
+        clock.update(1 << 0, &[0u8; 32]).unwrap();
+        let details = clock.get_details().unwrap();
+        assert_eq!(
+            u32::from_le_bytes(details[8..12].try_into().unwrap()),
+            1,
+            "a started clock publishes its live rate"
+        );
     }
 
     /// Build a `zx_clock_update_args_v2_t` buffer setting a synthetic
