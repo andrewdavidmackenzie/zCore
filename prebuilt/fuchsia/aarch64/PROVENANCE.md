@@ -3,8 +3,8 @@
 Imported by `make fuchsia-import` (tools/scripts/fuchsia-import.sh)
 from a Fuchsia build output. Do not edit by hand.
 
-- Fuchsia revision: 435449a18c798d7a86cc0da53ea375cca656a129 (2026-12-06 [ci] Remove the batched build and watchdog workflows)
-- Build directory: `/Users/amackenz/workspace/zCore-aarch64/../fuchsia/out/bringup.qemu-arm64-balanced`
+- Fuchsia revision: unknown
+- Build directory: `/Users/amackenz/workspace/fuchsia/out/bringup.qemu-arm64-balanced`
 - Boot image: `fuchsia.zbi` (kernel item unused by zCore; userboot
   and the vDSO are carved from its kernel package)
 

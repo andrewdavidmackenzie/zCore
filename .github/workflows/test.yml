@@ -363,6 +363,28 @@ jobs:
       - name: Run core-tests
         run: make core-tests CORE_TESTS_TIMEOUT=7200
 
+  fuchsia-test-aarch64:
+    name: Fuchsia Test (aarch64)
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@nightly
+        with:
+          components: rust-src, llvm-tools-preview
+          targets: aarch64-unknown-none-softfloat
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: fuchsia-aarch64
+      - name: Install QEMU (Linux)
+        run: sudo apt-get update && sudo apt-get install -y qemu-system-arm
+      - name: Verify Fuchsia aarch64 prebuilt
+        run: test -f prebuilt/fuchsia/aarch64/fuchsia.zbi && test -f prebuilt/fuchsia/aarch64/userboot.elf && test -f prebuilt/fuchsia/aarch64/vdso.elf
+      - name: Build Fuchsia aarch64 lane
+        run: cargo zcore-build -m fuchsia-bringup.qemu-aarch64
+
   libc-test:
     name: Libc Test (aarch64, macOS)
     runs-on: macos-latest
