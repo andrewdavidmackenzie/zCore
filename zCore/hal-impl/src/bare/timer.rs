@@ -137,6 +137,18 @@ fn drain_deferred_callbacks() -> usize {
         let picked = {
             let mut queue = DEFERRED_CALLBACKS.lock();
             let now = now_ms();
+            // Pop the completed prefix first: during a sustained
+            // callback burst (wakes arriving faster than they drain),
+            // DONE entries would otherwise accumulate ahead of the
+            // scan and make every later pick O(queue-len) — quadratic
+            // over the burst. The head pop is O(1) per completed
+            // entry and keeps the scan short.
+            while queue
+                .front()
+                .is_some_and(|e| e.state.load(Ordering::Acquire) == ENTRY_DONE)
+            {
+                queue.pop_front();
+            }
             for e in queue.iter() {
                 if e.state.load(Ordering::Acquire) == ENTRY_RUNNING
                     && now.saturating_sub(e.started_ms.load(Ordering::Acquire)) > DRAIN_STALE_MS
