@@ -705,7 +705,7 @@ ifeq ($(TEST_ARCH),)
 	@echo "==> Unknown host arch '$(HOST_MACHINE)': skipping QEMU tests"
 else
 	@echo "==> QEMU tests for host arch $(TEST_ARCH)..."
-	$(MAKE) boot-test libc-test CONFIG=$(TEST_CONFIG)
+	$(MAKE) boot-test libc-test CONFIG=$(TEST_CONFIG) ARCH=$(TEST_ARCH)
 	$(MAKE) petal-tests ARCH=$(TEST_ARCH)
 	$(MAKE) zircon-boot-test ARCH=$(TEST_ARCH)
 	$(MAKE) rust-tests RUST_TESTS_ARCH=$(TEST_ARCH)
