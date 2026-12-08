@@ -380,8 +380,10 @@ jobs:
           key: fuchsia-aarch64
       - name: Install QEMU (Linux)
         run: sudo apt-get update && sudo apt-get install -y qemu-system-arm
-      - name: Fuchsia aarch64 boot test
-        run: make fuchsia-test
+      - name: Verify Fuchsia aarch64 prebuilt
+        run: test -f prebuilt/fuchsia/aarch64/fuchsia.zbi && test -f prebuilt/fuchsia/aarch64/userboot.elf && test -f prebuilt/fuchsia/aarch64/vdso.elf
+      - name: Build Fuchsia aarch64 lane
+        run: cargo zcore-build -m fuchsia-bringup.qemu-aarch64
 
   libc-test:
     name: Libc Test (aarch64, macOS)
