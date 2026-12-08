@@ -661,6 +661,12 @@ core-tests: core-tests-build
 # value). `make pre-push` is therefore `test` plus exactly those foreign
 # guests — no step runs twice.
 #
+# Style gate (fmt + clippy over every selection). CI runs the same command,
+# so it belongs to `test` and therefore to `pre-push` too.
+style-checks:
+	@echo "==> Clippy (all selections + personalities)..."
+	cargo check-style
+
 # Host-side unit-test suites (shared by test and pre-push*).
 host-tests:
 	@echo "==> Host unit tests (workspace)..."
@@ -703,6 +709,10 @@ else
 	$(MAKE) petal-tests ARCH=$(TEST_ARCH)
 	$(MAKE) zircon-boot-test ARCH=$(TEST_ARCH)
 	$(MAKE) rust-tests RUST_TESTS_ARCH=$(TEST_ARCH)
+ifeq ($(TEST_ARCH),aarch64)
+	@echo "==> Zircon rootfs test (aarch64, host arch)..."
+	@tools/scripts/zircon-rootfs-test.sh zircon-hello.qemu-aarch64 aarch64
+endif
 ifeq ($(TEST_ARCH),x86_64)
 ifneq ($(TEST_SKIP_CORE_TESTS),1)
 	@echo "==> Fuchsia core-tests (x86_64, host arch; TEST_SKIP_CORE_TESTS=1 to skip)..."
@@ -711,8 +721,15 @@ endif
 endif
 endif
 
-test: build-checks host-tests host-qemu-tests
+test: style-checks build-checks host-tests host-qemu-tests
 	@echo "==> Test run complete for host arch '$(TEST_ARCH)'."
+
+# `build-checks` and `host-qemu-tests` both build the host-arch busybox
+# config. With `make -j test` they would run concurrently and rewrite the
+# shared full-<arch>.img, truncating it under `boot-test`'s QEMU. Run the
+# prerequisites of these aggregates serially (`make -j` for the test
+# suites themselves is not a meaningful win).
+.NOTPARALLEL: test pre-push
 
 # ── Bare-metal Rust zircon-tests ─────────────────────────────────────
 # Build and run the Rust zircon-tests suite inside QEMU on bare-metal.
@@ -1003,6 +1020,10 @@ else ifeq ($(TEST_ARCH),aarch64)
 	$(MAKE) zircon-boot-test ARCH=x86_64
 	$(MAKE) libc-test CONFIG=busybox.qemu-x86_64 ARCH=x86_64
 	$(MAKE) petal-tests ARCH=x86_64
+ifneq ($(TEST_SKIP_CORE_TESTS),1)
+	@echo "==> Fuchsia core-tests (x86_64, foreign on this host; TEST_SKIP_CORE_TESTS=1 to skip)..."
+	$(MAKE) core-tests
+endif
 else
 	@echo "==> Unknown host arch '$(HOST_MACHINE)': no foreign-arch suites defined"
 endif
