@@ -21,11 +21,23 @@ impl Syscall<'_> {
     pub fn sys_clock_create(
         &self,
         options: u64,
-        _user_args: UserInPtr<u8>,
+        user_args: UserInPtr<u8>,
         mut out: UserOutPtr<HandleValue>,
     ) -> ZxResult {
         info!("clock.create: options={:#x}", options);
-        let clock = Clock::new(options)?;
+        // The argument-structure version is encoded in the high bits
+        // of `options`; version 1 supplies `zx_create_args_v1_t`
+        // (a `backstop_time`). A clock that has not been started
+        // reports this value.
+        const ZX_CLOCK_ARGS_VERSION_SHIFT: u32 = 58;
+        let version = (options >> ZX_CLOCK_ARGS_VERSION_SHIFT) & 0x3f;
+        let backstop_time = if version >= 1 {
+            let args = user_args.read_array(8)?;
+            i64::from_le_bytes(args[..8].try_into().unwrap())
+        } else {
+            0
+        };
+        let clock = Clock::with_backstop(options, backstop_time)?;
         let proc = self.thread.proc();
         // Fuchsia's default clock rights include MAP for vmar_map_clock
         // and GET/SET_PROPERTY — userspace names clocks (component_manager

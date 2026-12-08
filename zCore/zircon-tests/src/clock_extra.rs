@@ -23,21 +23,19 @@ fn clock_create_auto_start_and_read() {
     assert!(value > 0, "auto-start clock should read > 0, got {}", value);
 }
 
-/// Create a non-auto-start clock — read before start should fail.
-fn clock_read_before_start_fails() {
+/// Create a non-auto-start clock — reading before start returns the
+/// backstop time (0), not an error (`zx_clock_read` docs).
+fn clock_read_before_start_returns_backstop() {
     let ctx = TestContext::new();
     let sc = ctx.syscall();
 
     let handle = syscall_clock_create(&ctx, 0).unwrap();
 
-    let mut value: u64 = 0;
+    let mut value: u64 = u64::MAX;
     let out = UserOutPtr::from(&mut value as *mut _ as usize);
-    let result = sc.sys_clock_read(handle, out);
-    assert_eq!(
-        result,
-        Err(zircon_object::ZxError::BAD_STATE),
-        "reading un-started clock should return BAD_STATE"
-    );
+    sc.sys_clock_read(handle, out)
+        .expect("reading an un-started clock must succeed");
+    assert_eq!(value, 0, "un-started clock should report its backstop (0)");
 }
 
 /// Update a clock to start it, then read.
@@ -128,7 +126,7 @@ fn clock_adjust_needs_resource() {
 /// Run all tests in this module.
 pub fn run_all() {
     clock_create_auto_start_and_read();
-    clock_read_before_start_fails();
+    clock_read_before_start_returns_backstop();
     clock_update_starts_clock();
     clock_get_details();
     clock_adjust_utc();
