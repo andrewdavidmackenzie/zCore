@@ -82,6 +82,24 @@ pub trait VMObjectTrait: Sync + Send {
     /// Write memory from `buf` to VMO at `offset`.
     fn write(&self, offset: usize, buf: &[u8]) -> ZxResult;
 
+    /// Read a 32-bit device register at `offset`.
+    ///
+    /// MSI/MSI-X table entries and the MSI capability's mask register are
+    /// 32-bit device registers: the PCI Local Bus Specification (6.8.2)
+    /// requires them to be accessed with aligned dword operations. A
+    /// physical (device) VMO overrides this with a single volatile dword
+    /// load; memory-backed VMOs fall back to a normal read.
+    fn read_mmio32(&self, offset: usize) -> ZxResult<u32> {
+        let mut buf = [0u8; 4];
+        self.read(offset, &mut buf)?;
+        Ok(u32::from_le_bytes(buf))
+    }
+
+    /// Write a 32-bit device register at `offset`. See [`Self::read_mmio32`].
+    fn write_mmio32(&self, offset: usize, value: u32) -> ZxResult {
+        self.write(offset, &value.to_le_bytes())
+    }
+
     /// Resets the range of bytes in the VMO from `offset` to `offset+len` to 0.
     fn zero(&self, offset: usize, len: usize) -> ZxResult;
 

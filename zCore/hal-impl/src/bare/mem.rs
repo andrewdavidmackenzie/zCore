@@ -48,6 +48,44 @@ hal_fn_impl! {
             unsafe { dst.copy_from_nonoverlapping(phys_to_virt(src) as _, len) };
         }
 
+        // Device (MMIO) access: exactly-sized volatile loads/stores.
+        // A physical VMO is device memory, and `memcpy`/`memset`
+        // (`rep movs`/`rep stos`) are not guaranteed to reach MMIO —
+        // that is what left the MSI-X table entries unprogrammed
+        // (#523 D2). The hosted (libos) implementations keep the
+        // default `pmem_read`/`pmem_write` so mock memory stays
+        // synchronized with its user mapping.
+        fn pmem_read_device(paddr: PhysAddr, buf: &mut [u8]) {
+            let base = phys_to_virt(paddr);
+            for (i, b) in buf.iter_mut().enumerate() {
+                *b = unsafe { core::ptr::read_volatile((base + i) as *const u8) };
+            }
+        }
+
+        fn pmem_write_device(paddr: PhysAddr, buf: &[u8]) {
+            let base = phys_to_virt(paddr);
+            for (i, b) in buf.iter().enumerate() {
+                unsafe { core::ptr::write_volatile((base + i) as *mut u8, *b) };
+            }
+        }
+
+        fn pmem_zero_device(paddr: PhysAddr, len: usize) {
+            let base = phys_to_virt(paddr);
+            for i in 0..len {
+                unsafe { core::ptr::write_volatile((base + i) as *mut u8, 0) };
+            }
+        }
+
+        fn pmem_read_device32(paddr: PhysAddr) -> u32 {
+            let ptr = phys_to_virt(paddr) as *const u32;
+            unsafe { core::ptr::read_volatile(ptr) }
+        }
+
+        fn pmem_write_device32(paddr: PhysAddr, value: u32) {
+            let ptr = phys_to_virt(paddr) as *mut u32;
+            unsafe { core::ptr::write_volatile(ptr, value) };
+        }
+
         fn frame_flush(target: PhysAddr) {
             super::arch::mem::frame_flush(target)
         }

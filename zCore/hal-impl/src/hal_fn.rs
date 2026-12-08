@@ -70,6 +70,46 @@ hal_fn_def! {
         /// Copy content of physical memory `src` to `dst` with `len` bytes.
         pub fn pmem_copy(dst: PhysAddr, src: PhysAddr, len: usize);
 
+        /// Read device (MMIO) memory at `paddr` into `buf`.
+        ///
+        /// Device registers must be read with exactly-sized volatile
+        /// loads; bulk copies (`memcpy`) are not guaranteed to reach
+        /// MMIO. The default (hosted/libos) implementation delegates to
+        /// [`pmem_read`], which also keeps the mock physical memory
+        /// synchronized with its user mapping.
+        pub fn pmem_read_device(paddr: PhysAddr, buf: &mut [u8]) {
+            Self::pmem_read(paddr, buf)
+        }
+
+        /// Write `buf` to device (MMIO) memory at `paddr`.
+        ///
+        /// See [`pmem_read_device`]: the default delegates to
+        /// [`pmem_write`] so hosted mock memory stays coherent.
+        pub fn pmem_write_device(paddr: PhysAddr, buf: &[u8]) {
+            Self::pmem_write(paddr, buf)
+        }
+
+        /// Zero device (MMIO) memory at `[paddr, paddr + len)`.
+        pub fn pmem_zero_device(paddr: PhysAddr, len: usize) {
+            Self::pmem_zero(paddr, len)
+        }
+
+        /// Read a 32-bit device register.
+        ///
+        /// MSI/MSI-X registers require aligned dword accesses (PCI Local
+        /// Bus Spec 6.8.2). The default reads four bytes via
+        /// [`pmem_read_device`].
+        pub fn pmem_read_device32(paddr: PhysAddr) -> u32 {
+            let mut buf = [0u8; 4];
+            Self::pmem_read_device(paddr, &mut buf);
+            u32::from_le_bytes(buf)
+        }
+
+        /// Write a 32-bit device register.
+        pub fn pmem_write_device32(paddr: PhysAddr, value: u32) {
+            Self::pmem_write_device(paddr, &value.to_le_bytes())
+        }
+
         /// Flush the physical frame.
         pub fn frame_flush(target: PhysAddr);
     }
