@@ -238,8 +238,19 @@ impl Syscall<'_> {
         let seek = info.seek as usize;
         let total: usize = data.iter().map(|v| v.len()).sum();
         let to_read = total.min((info.content_size as usize).saturating_sub(seek));
-        self.pager_ensure_range(stream.vmo(), seek, seek + to_read)
-            .await?;
+        // A concurrent set_size may shrink the VMO between computing
+        // this range and demanding it: OUT_OF_RANGE from the pager
+        // means the pages are gone, which for a STREAM read is
+        // end-of-stream, not an error (StreamTestCase.ReadShrinkRace).
+        // Proceed — the read below observes the shrunk VMO and
+        // reports EOF via Stream::read_at's OUT_OF_RANGE mapping.
+        match self
+            .pager_ensure_range(stream.vmo(), seek, seek + to_read)
+            .await
+        {
+            Ok(()) | Err(ZxError::OUT_OF_RANGE) => {}
+            Err(e) => return Err(e),
+        }
         let mut actual_count = 0usize;
         for io_vec in data.iter() {
             // Read from stream in page-sized chunks and copy each
@@ -257,8 +268,15 @@ impl Syscall<'_> {
                     Err(ZxError::SHOULD_WAIT) => {
                         let pos = stream.get_info().seek as usize;
                         let remaining = total.saturating_sub(actual_count + iov_offset);
-                        self.pager_ensure_range(stream.vmo(), pos, pos + remaining)
-                            .await?;
+                        // OUT_OF_RANGE here: the VMO was shrunk past
+                        // this page — the retried read reports EOF.
+                        match self
+                            .pager_ensure_range(stream.vmo(), pos, pos + remaining)
+                            .await
+                        {
+                            Ok(()) | Err(ZxError::OUT_OF_RANGE) => {}
+                            Err(e) => return Err(e),
+                        }
                         continue;
                     }
                     Err(e) => return Err(e),
@@ -303,8 +321,19 @@ impl Syscall<'_> {
         let seek = info.seek as usize;
         let total: usize = data.iter().map(|v| v.len()).sum();
         let to_read = total.min((info.content_size as usize).saturating_sub(seek));
-        self.pager_ensure_range(stream.vmo(), seek, seek + to_read)
-            .await?;
+        // A concurrent set_size may shrink the VMO between computing
+        // this range and demanding it: OUT_OF_RANGE from the pager
+        // means the pages are gone, which for a STREAM read is
+        // end-of-stream, not an error (StreamTestCase.ReadShrinkRace).
+        // Proceed — the read below observes the shrunk VMO and
+        // reports EOF via Stream::read_at's OUT_OF_RANGE mapping.
+        match self
+            .pager_ensure_range(stream.vmo(), seek, seek + to_read)
+            .await
+        {
+            Ok(()) | Err(ZxError::OUT_OF_RANGE) => {}
+            Err(e) => return Err(e),
+        }
         let mut actual_count = 0usize;
         for io_vec in data.iter() {
             // Read from stream in page-sized chunks and copy each
@@ -318,8 +347,15 @@ impl Syscall<'_> {
                     Ok(n) => n,
                     Err(ZxError::SHOULD_WAIT) => {
                         let remaining = total.saturating_sub(actual_count + iov_offset);
-                        self.pager_ensure_range(stream.vmo(), offset, offset + remaining)
-                            .await?;
+                        // OUT_OF_RANGE here: the VMO was shrunk past
+                        // this page — the retried read reports EOF.
+                        match self
+                            .pager_ensure_range(stream.vmo(), offset, offset + remaining)
+                            .await
+                        {
+                            Ok(()) | Err(ZxError::OUT_OF_RANGE) => {}
+                            Err(e) => return Err(e),
+                        }
                         continue;
                     }
                     Err(e) => return Err(e),
