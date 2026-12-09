@@ -1137,8 +1137,9 @@ fuchsia-import:
 #   make fuchsia-bootstrap            # scripts/bootstrap.sh (once)
 #   (cd ../fuchsia && fx set core.x64 --release && fx build)
 # Then:
+FUCHSIA_IMPORT_ARCH ?= x86_64
 fuchsia-import-core:
-	@tools/scripts/fuchsia-import-core.sh $(ARCH)
+	@tools/scripts/fuchsia-import-core.sh $(FUCHSIA_IMPORT_ARCH)
 
 # One-time (or after a checkout move): make ../fuchsia buildable.
 fuchsia-bootstrap:
