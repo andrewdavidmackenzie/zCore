@@ -447,16 +447,6 @@ CORE_TESTS_LOG ?= /tmp/qemu-core-tests.log
 # one suite). No default: the full suite runs as-is.
 CORE_TESTS_FILTER ?=
 
-# Tests skipped in every core-tests run (see #983):
-# Threads.DebugRegistersWatchpointSyscallPanicRepro arms a guest x86
-# data watchpoint; QEMU TCG's cpu_check_watchpoint then spins forever
-# on the kernel-mode access — a 100%-reproducible whole-machine
-# emulator deadlock, not a kernel bug (proven with a host sampler on
-# the wedged QEMU; see the issue for the kernel-side selftest). The
-# test is correct, the emulator is not. Set CORE_TESTS_SKIP="" to run
-# it anyway (real hardware, or a fixed emulator).
-CORE_TESTS_SKIP ?= Threads.DebugRegistersWatchpointSyscallPanicRepro
-
 # ── Core-tests build pipeline ────────────────────────────────────────
 # Split into granular targets so Make skips unchanged steps.
 # Use 'make core-tests-build' to build everything, or individual
@@ -495,15 +485,6 @@ core-tests-rootfs:
 	CURRENT=$$(cat $(EXTRA_ARGS) 2>/dev/null || true); \
 	if [ -n "$(strip $(CORE_TESTS_FILTER))" ]; then \
 		DESIRED="--gtest_filter=$(CORE_TESTS_FILTER)"; \
-		if [ -n "$(strip $(CORE_TESTS_SKIP))" ]; then \
-			DESIRED="$$DESIRED:-$(CORE_TESTS_SKIP)"; \
-		fi; \
-		if [ "$$DESIRED" != "$$CURRENT" ]; then \
-			printf '%s\n' "$$DESIRED" > $(EXTRA_ARGS); \
-			REBUILD=1; \
-		fi; \
-	elif [ -n "$(strip $(CORE_TESTS_SKIP))" ]; then \
-		DESIRED="--gtest_filter=-$(CORE_TESTS_SKIP)"; \
 		if [ "$$DESIRED" != "$$CURRENT" ]; then \
 			printf '%s\n' "$$DESIRED" > $(EXTRA_ARGS); \
 			REBUILD=1; \
