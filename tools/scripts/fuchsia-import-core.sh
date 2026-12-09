@@ -92,8 +92,15 @@ cp -f "$FXFS" "$STAGE/fxfs.sparse.blk"
     echo '| artifact | bytes | sha256 |'
     echo '|---|---|---|'
     for f in fuchsia.zbi fxfs.sparse.blk; do
-        bytes="$(stat -f %z "$STAGE/$f" 2>/dev/null || stat -c %s "$STAGE/$f")"
-        sha="$(sha256sum "$STAGE/$f" | cut -d' ' -f1)"
+        # POSIX byte count (GNU stat -f means "filesystem status"; BSD
+        # stat has no -c). wc -c works on both without extra tools.
+        bytes="$(wc -c < "$STAGE/$f" | tr -d ' ')"
+        # macOS ships shasum, not sha256sum.
+        if command -v sha256sum >/dev/null 2>&1; then
+            sha="$(sha256sum "$STAGE/$f" | cut -d' ' -f1)"
+        else
+            sha="$(shasum -a 256 "$STAGE/$f" | cut -d' ' -f1)"
+        fi
         echo "| $f | $bytes | $sha |"
     done
 } > "$STAGE/PROVENANCE.md"
