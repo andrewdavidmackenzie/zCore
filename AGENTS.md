@@ -288,6 +288,15 @@ Platform guards that the test author built in (`cfg(target_arch)`,
 meaningful. They are not a licence to hide a failure on a supported
 target.
 
+**Partial local runs are fine; persistent exclusion is not.** Selecting a
+subset of tests to iterate on is normal development: `cargo test <name>`,
+`CORE_TESTS_FILTER='PortTest.*'`, and `make pre-push-quick` (a documented
+fast subset: clippy, build, host tests, bare-metal builds, no QEMU) are all
+allowed. What is forbidden is turning a *full* run into a passing one by
+leaving a test out — a committed skip list, a negative filter applied to
+the complete suite/CI, `#[ignore]`, or a workflow that no longer runs the
+test at all. The full `make pre-push` and CI must still run every test.
+
 ## Building and importing Fuchsia userspace artifacts
 
 `../fuchsia` is the Fuchsia checkout we build in (a bare git clone on the
