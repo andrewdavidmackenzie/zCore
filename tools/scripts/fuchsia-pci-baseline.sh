@@ -19,7 +19,11 @@ SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
 source "$SCRIPT_DIR/fuchsia-env.sh"
 ZBI="$REPO_ROOT/prebuilt/fuchsia/x86_64/fuchsia.zbi"
-SHIM="$FUCHSIA_ROOT/out/bringup.x64-balanced/kernel.phys32/linux-x86-boot-shim.bin"
+# The boot shim lives in the product bundle, not a fixed -balanced dir:
+# resolve it from the selected output (honours FUCHSIA_OUT and the
+# -release/-balanced/plain discovery in fuchsia-env.sh).
+SHIM="$(find "$FUCHSIA_OUT" -name linux-x86-boot-shim.bin -type f 2>/dev/null | head -1)"
+[ -n "$SHIM" ] || SHIM="$FUCHSIA_ROOT/out/bringup.x64-balanced/kernel.phys32/linux-x86-boot-shim.bin"
 
 for f in "$ZBI" "$SHIM"; do
   if [ ! -f "$f" ]; then

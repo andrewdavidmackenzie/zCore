@@ -315,12 +315,14 @@ directory so they coexist (plain `fx set` reuses `out/default` and
 would invalidate the other build):
 
 ```bash
-cd ../fuchsia
-export PATH="$PWD/scripts:$PATH"          # `fx` is scripts/fx
-USE_BAZEL_VERSION=8.5.1 fx --dir out/bringup.x64-release set bringup.x64 --release
-USE_BAZEL_VERSION=8.5.1 fx --dir out/bringup.x64-release build
-USE_BAZEL_VERSION=8.5.1 fx --dir out/core.x64-release set core.x64 --release
-USE_BAZEL_VERSION=8.5.1 fx --dir out/core.x64-release build
+(
+  cd ../fuchsia
+  export PATH="$PWD/scripts:$PATH"        # `fx` is scripts/fx
+  USE_BAZEL_VERSION=8.5.1 fx --dir out/bringup.x64-release set bringup.x64 --release
+  USE_BAZEL_VERSION=8.5.1 fx --dir out/bringup.x64-release build
+  USE_BAZEL_VERSION=8.5.1 fx --dir out/core.x64-release set core.x64 --release
+  USE_BAZEL_VERSION=8.5.1 fx --dir out/core.x64-release build
+)
 ```
 
 The first full build takes hours under TCG-less host compilation; later

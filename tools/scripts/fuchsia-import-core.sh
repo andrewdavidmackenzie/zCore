@@ -33,15 +33,36 @@
 
 set -euo pipefail
 
+# Remember an explicit override: sourcing fuchsia-env.sh fills
+# FUCHSIA_CORE_OUT with an x86_64 default, which must not override the
+# arch requested on the command line.
+EXPLICIT_CORE_OUT="${FUCHSIA_CORE_OUT:-}"
 source "$(dirname "$0")/fuchsia-env.sh"
 
 ARCH="${1:-x86_64}"
 case "$ARCH" in
-    x86_64) PRODUCT_DIR="core.x64-balanced"; PRODUCT="core.x64" ;;
-    aarch64) PRODUCT_DIR="core.qemu-arm64-balanced"; PRODUCT="core.qemu-arm64" ;;
-    *) echo "fuchsia-import-core: unknown arch '$ARCH'" >&2; exit 1 ;;
+    x86_64)
+        SPELL=x64
+        PRODUCT=core.x64
+        ;;
+    aarch64)
+        SPELL=arm64
+        # The QEMU board is what the D2/arm64 lane builds.
+        PRODUCT=core.qemu-arm64
+        ;;
+    *)
+        echo "fuchsia-import-core: unknown arch '$ARCH'" >&2
+        exit 1
+        ;;
 esac
-OUT="${FUCHSIA_CORE_OUT:-$FUCHSIA_ROOT/out/$PRODUCT_DIR}"
+if [ -n "$EXPLICIT_CORE_OUT" ]; then
+    OUT="$EXPLICIT_CORE_OUT"
+elif [ "$ARCH" = aarch64 ]; then
+    OUT="$(fuchsia_pick_out "core.qemu-$SPELL")"
+    [ -d "$OUT" ] || OUT="$(fuchsia_pick_out "core.$SPELL")"
+else
+    OUT="$(fuchsia_pick_out "core.$SPELL")"
+fi
 
 if [ ! -d "$OUT" ]; then
     echo "fuchsia-import-core: no core build at $OUT" >&2
@@ -74,9 +95,24 @@ if git -C "$FUCHSIA_ROOT" rev-parse --git-dir >/dev/null 2>&1; then
     REV="$(git -C "$FUCHSIA_ROOT" log -1 --format='%H (%cd %s)' --date=short)"
 fi
 
-# Stage everything, then move into place only when complete.
-STAGE="$(mktemp -d)"
-trap 'rm -rf "$STAGE"' EXIT
+# Stage on the DESTINATION filesystem, then swap directories, so a
+# failure (e.g. ENOSPC during the 135 MB image copy) leaves the previous
+# bundle intact instead of publishing a new zbi with a truncated image.
+DEST_PARENT="$(dirname "$DEST")"
+mkdir -p "$DEST_PARENT"
+STAGE="$DEST_PARENT/.staging.$$"
+OLD="$DEST_PARENT/.previous.$$"
+rm -rf "$STAGE" "$OLD"
+mkdir -p "$STAGE"
+cleanup() {
+    rm -rf "$STAGE"
+    # If the swap started but did not finish, put the old bundle back.
+    if [ -d "$OLD" ] && [ ! -d "$DEST" ]; then
+        mv "$OLD" "$DEST"
+    fi
+    rm -rf "$OLD"
+}
+trap cleanup EXIT
 cp -f "$ZBI" "$STAGE/fuchsia.zbi"
 cp -f "$FXFS" "$STAGE/fxfs.sparse.blk"
 
@@ -105,8 +141,14 @@ cp -f "$FXFS" "$STAGE/fxfs.sparse.blk"
     done
 } > "$STAGE/PROVENANCE.md"
 
-mkdir -p "$DEST"
-mv -f "$STAGE/fuchsia.zbi" "$DEST/fuchsia.zbi"
-mv -f "$STAGE/fxfs.sparse.blk" "$DEST/fxfs.sparse.blk"
-mv -f "$STAGE/PROVENANCE.md" "$DEST/PROVENANCE.md"
+# Publish atomically: previous bundle aside, staged bundle in, then drop
+# the previous one (the EXIT trap restores it if the swap fails).
+if [ -d "$DEST" ]; then
+    mv "$DEST" "$OLD"
+fi
+if ! mv "$STAGE" "$DEST"; then
+    echo "fuchsia-import-core: failed to publish $DEST" >&2
+    exit 1
+fi
+rm -rf "$OLD"
 echo "fuchsia-import-core: imported $(du -sh "$DEST" | cut -f1) into $DEST"
