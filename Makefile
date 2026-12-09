@@ -1088,12 +1088,12 @@ build-fuchsia:
 	@which curl >/dev/null 2>&1 || { echo "ERROR: curl not found"; exit 1; }
 	@which git >/dev/null 2>&1 || { echo "ERROR: git not found"; exit 1; }
 	@which unzip >/dev/null 2>&1 || { echo "ERROR: unzip not found"; exit 1; }
-	@if [ "$$(uname -s)" != "Linux" ]; then \
-		echo "ERROR: Fuchsia can only be built on Linux (detected: $$(uname -s))"; \
+	@if [ "$$(uname -s)" != "Linux" ] && [ "$$(uname -s)" != "Darwin" ]; then \
+		echo "ERROR: Fuchsia can only be built on Linux or Darwin (detected: $$(uname -s))"; \
 		exit 1; \
 	fi
-	@if [ "$$(uname -m)" != "x86_64" ]; then \
-		echo "ERROR: Fuchsia build requires x86_64 host (detected: $$(uname -m))"; \
+	@if [ "$$(uname -m)" != "x86_64" ] && [ "$$(uname -m)" != "arm64" ] && [ "$$(uname -m)" != "aarch64" ]; then \
+		echo "ERROR: Fuchsia build requires x86_64 or aarch64 host (detected: $$(uname -m))"; \
 		exit 1; \
 	fi
 	@if [ ! -d "$(FUCHSIA_DIR)/fuchsia/.jiri_root" ]; then \
