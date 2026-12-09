@@ -74,7 +74,7 @@ fuchsia_pick_out() {
 if [ -z "${FUCHSIA_OUT:-}" ]; then
     if [ "$FUCHSIA_ARCH" = aarch64 ]; then
         # QEMU bringup build (bringup.qemu-arm64) on arm64 hosts.
-        FUCHSIA_OUT="$(fuchsia_pick_out "bringup.qemu.$(fuchsia_arch_spelling)")"
+        FUCHSIA_OUT="$(fuchsia_pick_out "bringup.qemu-$(fuchsia_arch_spelling)")"
         [ -d "$FUCHSIA_OUT" ] || FUCHSIA_OUT="$(fuchsia_pick_out "bringup.$(fuchsia_arch_spelling)")"
     else
         FUCHSIA_OUT="$(fuchsia_pick_out "bringup.$(fuchsia_arch_spelling)")"
@@ -83,8 +83,16 @@ fi
 
 # The core product (issue #523 phase D2) is built separately from the
 # bringup image; its system_a artifacts are imported by
-# `make fuchsia-import-core`.
-FUCHSIA_CORE_OUT="${FUCHSIA_CORE_OUT:-$(fuchsia_pick_out "core.$(fuchsia_arch_spelling)")}"
+# `make fuchsia-import-core`. On arm64 the core build targets the
+# QEMU board (core.qemu-arm64) before the generic one.
+if [ -z "${FUCHSIA_CORE_OUT:-}" ]; then
+    if [ "$FUCHSIA_ARCH" = aarch64 ]; then
+        FUCHSIA_CORE_OUT="$(fuchsia_pick_out "core.qemu-$(fuchsia_arch_spelling)")"
+        [ -d "$FUCHSIA_CORE_OUT" ] || FUCHSIA_CORE_OUT="$(fuchsia_pick_out "core.$(fuchsia_arch_spelling)")"
+    else
+        FUCHSIA_CORE_OUT="$(fuchsia_pick_out "core.$(fuchsia_arch_spelling)")"
+    fi
+fi
 
 fuchsia_die() {
     echo "fuchsia: $*" >&2

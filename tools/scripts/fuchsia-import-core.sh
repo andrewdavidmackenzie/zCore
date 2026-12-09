@@ -92,7 +92,7 @@ cp -f "$FXFS" "$STAGE/fxfs.sparse.blk"
     echo '| artifact | bytes | sha256 |'
     echo '|---|---|---|'
     for f in fuchsia.zbi fxfs.sparse.blk; do
-        bytes="$(stat -c %s "$STAGE/$f")"
+        bytes="$(stat -f %z "$STAGE/$f" 2>/dev/null || stat -c %s "$STAGE/$f")"
         sha="$(sha256sum "$STAGE/$f" | cut -d' ' -f1)"
         echo "| $f | $bytes | $sha |"
     done
