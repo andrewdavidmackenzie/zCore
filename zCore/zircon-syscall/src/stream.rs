@@ -212,7 +212,7 @@ impl Syscall<'_> {
     }
 
     /// Read data from a stream at the current seek offset.   
-    pub fn sys_stream_readv(
+    pub async fn sys_stream_readv(
         &self,
         handle_value: HandleValue,
         options: u32,
@@ -230,6 +230,16 @@ impl Syscall<'_> {
         let data = vector.read_iovecs(vector_size)?;
         let proc = self.thread.proc();
         let stream = proc.get_object_with_rights::<Stream>(handle_value, Rights::READ)?;
+        // Demand-page the range this read will consume. The stream read
+        // path is synchronous, so an unsupplied pager page would surface
+        // as SHOULD_WAIT (mapped to EOF by Stream::read_at) instead of
+        // being waited for.
+        let info = stream.get_info();
+        let seek = info.seek as usize;
+        let total: usize = data.iter().map(|v| v.len()).sum();
+        let to_read = total.min((info.content_size as usize).saturating_sub(seek));
+        self.pager_ensure_range(stream.vmo(), seek, seek + to_read)
+            .await?;
         let mut actual_count = 0usize;
         for io_vec in data.iter() {
             // Read from stream in page-sized chunks and copy each
@@ -239,7 +249,20 @@ impl Syscall<'_> {
             let mut chunk_buf = [0u8; 4096];
             while iov_offset < iov_len {
                 let n = (iov_len - iov_offset).min(chunk_buf.len());
-                let read_n = stream.read(&mut chunk_buf[..n])?;
+                let read_n = match stream.read(&mut chunk_buf[..n]) {
+                    Ok(n) => n,
+                    // A page was evicted between the demand above and
+                    // this read (concurrent decommit/reclaim). Demand
+                    // it again and retry — never report EOF.
+                    Err(ZxError::SHOULD_WAIT) => {
+                        let pos = stream.get_info().seek as usize;
+                        let remaining = total.saturating_sub(actual_count + iov_offset);
+                        self.pager_ensure_range(stream.vmo(), pos, pos + remaining)
+                            .await?;
+                        continue;
+                    }
+                    Err(e) => return Err(e),
+                };
                 if read_n == 0 {
                     break;
                 }
@@ -253,7 +276,7 @@ impl Syscall<'_> {
     }
 
     /// Read data from a stream at the given offset.   
-    pub fn sys_stream_readv_at(
+    pub async fn sys_stream_readv_at(
         &self,
         handle_value: HandleValue,
         options: u32,
@@ -272,6 +295,16 @@ impl Syscall<'_> {
         let data = vector.read_iovecs(vector_size)?;
         let proc = self.thread.proc();
         let stream = proc.get_object_with_rights::<Stream>(handle_value, Rights::READ)?;
+        // Demand-page the range this read will consume. The stream read
+        // path is synchronous, so an unsupplied pager page would surface
+        // as SHOULD_WAIT (mapped to EOF by Stream::read_at) instead of
+        // being waited for.
+        let info = stream.get_info();
+        let seek = info.seek as usize;
+        let total: usize = data.iter().map(|v| v.len()).sum();
+        let to_read = total.min((info.content_size as usize).saturating_sub(seek));
+        self.pager_ensure_range(stream.vmo(), seek, seek + to_read)
+            .await?;
         let mut actual_count = 0usize;
         for io_vec in data.iter() {
             // Read from stream in page-sized chunks and copy each
@@ -281,7 +314,16 @@ impl Syscall<'_> {
             let mut chunk_buf = [0u8; 4096];
             while iov_offset < iov_len {
                 let n = (iov_len - iov_offset).min(chunk_buf.len());
-                let read_n = stream.read_at(&mut chunk_buf[..n], offset)?;
+                let read_n = match stream.read_at(&mut chunk_buf[..n], offset) {
+                    Ok(n) => n,
+                    Err(ZxError::SHOULD_WAIT) => {
+                        let remaining = total.saturating_sub(actual_count + iov_offset);
+                        self.pager_ensure_range(stream.vmo(), offset, offset + remaining)
+                            .await?;
+                        continue;
+                    }
+                    Err(e) => return Err(e),
+                };
                 if read_n == 0 {
                     break;
                 }

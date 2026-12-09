@@ -107,13 +107,17 @@ impl Stream {
         let length = count.min(content_size - offset);
         // A concurrent set_stream_size / set_size may shrink the VMO
         // between our content_size read above and the actual vmo.read().
-        // Treat OUT_OF_RANGE and SHOULD_WAIT as end-of-stream (0 bytes
-        // read) rather than propagating the error. SHOULD_WAIT can
-        // occur on pager-backed VMOs when pages are decommitted by
-        // a concurrent resize.
+        // Treat OUT_OF_RANGE as end-of-stream (0 bytes read).
+        //
+        // SHOULD_WAIT must NOT be treated as end-of-stream: it means a
+        // pager-backed page is not resident yet. Reporting EOF there is
+        // what made pkg-cache's FAR reader fail with "failed to fill
+        // whole buffer" (issue #523 D2): zx_stream_readv is synchronous
+        // and cannot wait, so the caller must demand the page and retry
+        // (see sys_stream_readv's pager_ensure_range loop).
         match self.vmo.read(offset, &mut data[..length]) {
             Ok(()) => Ok(length),
-            Err(ZxError::OUT_OF_RANGE) | Err(ZxError::SHOULD_WAIT) => Ok(0),
+            Err(ZxError::OUT_OF_RANGE) => Ok(0),
             Err(e) => Err(e),
         }
     }

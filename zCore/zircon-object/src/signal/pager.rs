@@ -514,6 +514,36 @@ mod tests {
     }
 
     #[test]
+    fn stream_read_on_unsupplied_pager_page_is_should_wait() {
+        // Issue #523 D2: a synchronous stream read over a pager VMO must
+        // report SHOULD_WAIT for a page that is not resident yet, so the
+        // caller can demand it and retry. Reporting EOF here is what made
+        // pkg-cache's FAR reader fail with "failed to fill whole buffer".
+        use crate::vm::Stream;
+        let pager = Pager::new();
+        let port = test_port();
+        let vmo = pager.create_vmo(0, &port, 0, PAGE_SIZE as u64).unwrap();
+        let stream = Stream::create(vmo.clone(), 0, 0);
+
+        let mut buf = [0xEEu8; 16];
+        assert_eq!(
+            stream.read(&mut buf).unwrap_err(),
+            ZxError::SHOULD_WAIT,
+            "an unsupplied pager page must not be reported as EOF"
+        );
+
+        // Supply the page; the same read now returns the data.
+        let src = VmObject::new_paged(1);
+        src.write(0, &[0xABu8; 16]).unwrap();
+        pager
+            .supply_pages(&vmo, 0, PAGE_SIZE as u64, &src, 0)
+            .unwrap();
+        let n = stream.read(&mut buf).unwrap();
+        assert_eq!(n, 16);
+        assert_eq!(buf, [0xABu8; 16]);
+    }
+
+    #[test]
     fn supply_pages() {
         let pager = Pager::new();
         let port = test_port();
