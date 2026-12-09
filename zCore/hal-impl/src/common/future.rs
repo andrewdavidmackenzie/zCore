@@ -26,10 +26,24 @@ impl Future for YieldFuture {
     }
 }
 
-/// Like YieldFuture but uses the YIELD_PENDING flag instead of
-/// self-waking. The executor defers re-queueing this task until
-/// after scanning for new notifications, ensuring newly-spawned
-/// tasks get priority.
+/// Like YieldFuture but defers re-queueing via the YIELD_PENDING flag
+/// so the executor scans for new notifications first (fairness:
+/// newly-notified tasks get priority over the yielding one).
+///
+/// #967 channel-B fix: the flag alone is NOT a durable re-queue. The
+/// flag is per-CPU and consumed by whatever task's poll-return runs
+/// next on that CPU — if the executor is preempted between this
+/// poll's return and the consumer, the NEXT task's poll-return steals
+/// the flag and this task is never re-queued: it strands with polls
+/// frozen, notified=0, wake_count=0, in no scheduler queue (the
+/// PortStress/Pager full-suite hang, forensically confirmed — the
+/// stranded slots' wake counters read zero because this path never
+/// touches a waker). ALSO self-wake: the notified bit is durable
+/// (it sits on the waker page until a scan takes it), so the re-queue
+/// survives any preemption. The flag remains as the fairness hint;
+/// a double re-queue is harmless (on_task_notified/on_yaw check
+/// queue membership before pushing). The libos cfg already
+/// self-waked.
 #[must_use = "`preempt_yield()` does nothing unless polled/`await`-ed"]
 #[derive(Default)]
 pub(super) struct PreemptYieldFuture {
@@ -39,15 +53,15 @@ pub(super) struct PreemptYieldFuture {
 impl Future for PreemptYieldFuture {
     type Output = ();
 
-    fn poll(mut self: Pin<&mut Self>, _cx: &mut Context) -> Poll<Self::Output> {
+    fn poll(mut self: Pin<&mut Self>, cx: &mut Context) -> Poll<Self::Output> {
         if self.flag {
             Poll::Ready(())
         } else {
             self.flag = true;
             #[cfg(not(feature = "libos"))]
             executor::set_yield_pending();
-            #[cfg(feature = "libos")]
-            _cx.waker().wake_by_ref();
+            // #967: the durable re-queue — see the struct docs.
+            cx.waker().wake_by_ref();
             Poll::Pending
         }
     }
