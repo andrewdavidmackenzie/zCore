@@ -44,16 +44,47 @@ if [ -n "${FUCHSIA_OUT:-}" ] && [ -z "${FUCHSIA_ARCH:-}" ]; then
     esac
 fi
 FUCHSIA_ARCH="${FUCHSIA_ARCH:-x86_64}"
+
+# Fuchsia's build-directory naming: product.board with Fuchsia's arch
+# spelling (x64, arm64), plus a variant suffix chosen by `fx set`
+# (e.g. --release -> "-release"; CI builders used "-balanced"). Pick the
+# first existing candidate so the scripts work with any of them, and
+# keep the -release path as the default for error messages.
+fuchsia_arch_spelling() {
+    case "$FUCHSIA_ARCH" in
+        aarch64) printf 'arm64' ;;
+        *)       printf 'x64' ;;
+    esac
+}
+
+fuchsia_pick_out() {
+    local prefix="$1" cand
+    for cand in \
+        "$FUCHSIA_ROOT/out/$prefix-release" \
+        "$FUCHSIA_ROOT/out/$prefix-balanced" \
+        "$FUCHSIA_ROOT/out/$prefix"; do
+        if [ -d "$cand" ]; then
+            printf '%s' "$cand"
+            return 0
+        fi
+    done
+    printf '%s' "$FUCHSIA_ROOT/out/$prefix-release"
+}
+
+if [ -z "${FUCHSIA_OUT:-}" ]; then
+    if [ "$FUCHSIA_ARCH" = aarch64 ]; then
+        # QEMU bringup build (bringup.qemu-arm64) on arm64 hosts.
+        FUCHSIA_OUT="$(fuchsia_pick_out "bringup.qemu.$(fuchsia_arch_spelling)")"
+        [ -d "$FUCHSIA_OUT" ] || FUCHSIA_OUT="$(fuchsia_pick_out "bringup.$(fuchsia_arch_spelling)")"
+    else
+        FUCHSIA_OUT="$(fuchsia_pick_out "bringup.$(fuchsia_arch_spelling)")"
+    fi
+fi
+
 # The core product (issue #523 phase D2) is built separately from the
 # bringup image; its system_a artifacts are imported by
 # `make fuchsia-import-core`.
-FUCHSIA_CORE_OUT="${FUCHSIA_CORE_OUT:-$FUCHSIA_ROOT/out/core.x64-balanced}"
-if [ -z "${FUCHSIA_OUT:-}" ]; then
-    case "$FUCHSIA_ARCH" in
-        aarch64) FUCHSIA_OUT="$FUCHSIA_ROOT/out/bringup.qemu-arm64-balanced" ;;
-        *)       FUCHSIA_OUT="$FUCHSIA_ROOT/out/bringup.x64-balanced" ;;
-    esac
-fi
+FUCHSIA_CORE_OUT="${FUCHSIA_CORE_OUT:-$(fuchsia_pick_out "core.$(fuchsia_arch_spelling)")}"
 
 fuchsia_die() {
     echo "fuchsia: $*" >&2
