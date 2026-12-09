@@ -112,7 +112,7 @@ jobs:
 
       - name: Install QEMU (macOS)
         if: runner.os == 'macOS'
-        run: brew install qemu
+        run: brew update && brew install qemu
 
       - name: Build kernel and rootfs
         run: make build CONFIG=busybox.qemu-aarch64 ARCH=aarch64
@@ -218,7 +218,7 @@ jobs:
 
       - name: Install QEMU (macOS)
         if: runner.os == 'macOS'
-        run: brew install qemu
+        run: brew update && brew install qemu
 
       - name: Zircon boot smoke test (ZBI mode)
         run: make zircon-boot-test ARCH=aarch64
@@ -436,7 +436,7 @@ jobs:
           key: libc-aarch64-macos
 
       - name: Install QEMU (macOS)
-        run: brew install qemu
+        run: brew update && brew install qemu
 
       - name: Build kernel and rootfs
         run: make build CONFIG=busybox.qemu-aarch64 ARCH=aarch64
