@@ -310,15 +310,22 @@ One-time bootstrap (downloads several GB of prebuilts + submodules):
 make fuchsia-bootstrap        # cd ../fuchsia && scripts/bootstrap.sh
 ```
 
-Build the products we import from:
+Build the products we import from. Give each product its own build
+directory so they coexist (plain `fx set` reuses `out/default` and
+would invalidate the other build):
 
 ```bash
 cd ../fuchsia
-fx set bringup.x64 --release   # bringup ZBI/userboot/vDSO
-fx build
-fx set core.x64 --release      # core system image (fxfs) for D2
-fx build
+export PATH="$PWD/scripts:$PATH"          # `fx` is scripts/fx
+USE_BAZEL_VERSION=8.5.1 fx --dir out/bringup.x64-release set bringup.x64 --release
+USE_BAZEL_VERSION=8.5.1 fx --dir out/bringup.x64-release build
+USE_BAZEL_VERSION=8.5.1 fx --dir out/core.x64-release set core.x64 --release
+USE_BAZEL_VERSION=8.5.1 fx --dir out/core.x64-release build
 ```
+
+The first full build takes hours under TCG-less host compilation; later
+incremental builds are minutes. `fuchsia-env.sh` discovers `-release`,
+`-balanced`, or plain output directories, so CI-style names keep working.
 
 Then snapshot the artifacts into the repo (do not reference the live
 build from zCore):
@@ -330,6 +337,39 @@ make fuchsia-import-core   # prebuilt/fuchsia/<arch>/core/{fuchsia.zbi,fxfs.spar
 
 Both scripts write a `PROVENANCE.md` (source revision + sha256) next to
 the binaries. `FUCHSIA_ROOT` / `FUCHSIA_CORE_OUT` override the defaults.
+
+### Running the D2 boot on zCore (core product)
+
+The D2 boot needs the **core** ZBI embedded in the kernel, not the
+default bringup ZBI. Set it explicitly (a plain `cargo xtask bin` embeds
+`prebuilt/fuchsia/x86_64/fuchsia.zbi` and silently boots the bringup
+userspace instead):
+
+```bash
+USERSPACE_ZBI=$PWD/prebuilt/fuchsia/x86_64/core/fuchsia.zbi \
+  cargo xtask bin -m fuchsia-bringup.qemu-x86_64
+tools/x86-bootimage/target/release/x86-bootimage \
+  target/fuchsia-bringup.qemu-x86_64/release/kernel \
+  target/fuchsia-bringup.qemu-x86_64/release/boot.img
+# QEMU wants a raw disk; the product bundle ships an Android sparse image.
+python3 tools/scripts/sparse-to-raw.py \
+  prebuilt/fuchsia/x86_64/core/fxfs.sparse.blk /tmp/core-fxfs.img
+```
+
+Attach the raw image as a virtio-blk drive (as `DISK=` in
+`/tmp` harnesses do) and look for, in order:
+
+1. `[fxfs] INFO: Mounted device_size=`
+2. `[pkg-cache] INFO: system_image package:`
+3. `[driver_manager.cm] INFO: Bootup completed.`
+
+Failures to reject: `Journal replay failed`, `FILESYSTEM CORRUPTION`,
+and `Error loading shared library ... ZX_ERR_NOT_SUPPORTED` (the latter
+is `zx_vmo_create_child` on the loader's pager-backed library VMO).
+
+The 135 MB `core/fxfs.sparse.blk` exceeds GitHub's 100 MB per-file
+limit, so it is imported locally (`make fuchsia-import-core`) and not
+committed; the bringup prebuilts are committed.
 
 Note on the fork's bootstrap: a public checkout cannot fetch
 `fuchsia_internal/*` packages (auth-only driver firmware/test data), and
