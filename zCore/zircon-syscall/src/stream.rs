@@ -237,6 +237,7 @@ impl Syscall<'_> {
         let info = stream.get_info();
         let seek = info.seek as usize;
         let total: usize = data.iter().map(|v| v.len()).sum();
+        // readv reads from the stream's current seek position.
         let to_read = total.min((info.content_size as usize).saturating_sub(seek));
         // A concurrent set_size may shrink the VMO between computing
         // this range and demanding it: OUT_OF_RANGE from the pager
@@ -267,7 +268,15 @@ impl Syscall<'_> {
                     // it again and retry — never report EOF.
                     Err(ZxError::SHOULD_WAIT) => {
                         let pos = stream.get_info().seek as usize;
-                        let remaining = total.saturating_sub(actual_count + iov_offset);
+                        // actual_count is cumulative and already includes
+                        // this iovec's progress; adding iov_offset counts
+                        // it twice and can make remaining 0 while pages
+                        // are still missing — an infinite retry loop
+                        // (CodeRabbit review). Bound by the live content
+                        // size so a shrink cannot demand past the end.
+                        let remaining = total
+                            .saturating_sub(actual_count)
+                            .min((stream.get_info().content_size as usize).saturating_sub(pos));
                         // OUT_OF_RANGE here: the VMO was shrunk past
                         // this page — the retried read reports EOF.
                         match self
@@ -318,9 +327,11 @@ impl Syscall<'_> {
         // as SHOULD_WAIT (mapped to EOF by Stream::read_at) instead of
         // being waited for.
         let info = stream.get_info();
-        let seek = info.seek as usize;
         let total: usize = data.iter().map(|v| v.len()).sum();
-        let to_read = total.min((info.content_size as usize).saturating_sub(seek));
+        // readv_at reads at the caller's `offset`, independent of the
+        // stream's seek position (CodeRabbit review). Demand exactly
+        // that range, bounded by the current content size.
+        let to_read = total.min((info.content_size as usize).saturating_sub(offset));
         // A concurrent set_size may shrink the VMO between computing
         // this range and demanding it: OUT_OF_RANGE from the pager
         // means the pages are gone, which for a STREAM read is
@@ -328,7 +339,7 @@ impl Syscall<'_> {
         // Proceed — the read below observes the shrunk VMO and
         // reports EOF via Stream::read_at's OUT_OF_RANGE mapping.
         match self
-            .pager_ensure_range(stream.vmo(), seek, seek + to_read)
+            .pager_ensure_range(stream.vmo(), offset, offset + to_read)
             .await
         {
             Ok(()) | Err(ZxError::OUT_OF_RANGE) => {}
@@ -346,7 +357,11 @@ impl Syscall<'_> {
                 let read_n = match stream.read_at(&mut chunk_buf[..n], offset) {
                     Ok(n) => n,
                     Err(ZxError::SHOULD_WAIT) => {
-                        let remaining = total.saturating_sub(actual_count + iov_offset);
+                        // See sys_stream_readv: actual_count already
+                        // includes this iovec's progress.
+                        let remaining = total
+                            .saturating_sub(actual_count)
+                            .min((stream.get_info().content_size as usize).saturating_sub(offset));
                         // OUT_OF_RANGE here: the VMO was shrunk past
                         // this page — the retried read reports EOF.
                         match self
