@@ -514,6 +514,47 @@ mod tests {
     }
 
     #[test]
+    fn reference_of_pager_vmo_is_unidirectionally_cloneable() {
+        // The ELF loader gets library blobs as REFERENCE children of the
+        // pager-backed file VMO (fuchsia.io File.GetBackingMemory) and
+        // then clones the writable segment with
+        // zx_vmo_create_child(SNAPSHOT_AT_LEAST_ON_WRITE).
+        //
+        // VMObjectSlice used to inherit the trait default
+        // `can_unidirectional_clone() == false`, so such a window
+        // reported "cannot clone" and the create_child failed with
+        // NOT_SUPPORTED (the intermittent `Error loading shared library
+        // libfostr_shared.so` during D2). Cloneability is the parent
+        // cow pages' property, not the window's.
+        let pager = Pager::new();
+        let port = test_port();
+        let vmo = pager
+            .create_vmo(0, &port, 0, (PAGE_SIZE * 2) as u64)
+            .unwrap();
+        let reference = vmo.create_reference_slice(0, vmo.len(), false).unwrap();
+
+        assert!(
+            reference.can_unidirectional_clone(),
+            "a reference over a pager VMO must be unidirectionally cloneable"
+        );
+
+        // The exact loader path: clone the reference's cow pages with
+        // SNAPSHOT_AT_LEAST_ON_WRITE; the child is parented to the
+        // reference (parent_koid) but lives in the pager's cow tree.
+        let child = reference
+            .create_child_unidirectional(0, PAGE_SIZE, false)
+            .expect("SNAPSHOT_AT_LEAST_ON_WRITE through a reference must succeed");
+        assert_eq!(child.len(), PAGE_SIZE);
+        assert!(child.can_unidirectional_clone());
+        assert!(
+            child
+                .parent()
+                .is_some_and(|p| Arc::ptr_eq(&p, &reference)),
+            "the child is parented to the reference (parent_koid semantics)"
+        );
+    }
+
+    #[test]
     fn stream_read_on_unsupplied_pager_page_is_should_wait() {
         // Issue #523 D2: a synchronous stream read over a pager VMO must
         // report SHOULD_WAIT for a page that is not resident yet, so the
