@@ -233,7 +233,7 @@ the **exact same Zircon kernel code paths** as the corresponding C++ test.
 
 The Fuchsia C++ core-tests source is at:
 - Public: `https://fuchsia.googlesource.com/fuchsia/+/refs/heads/main/zircon/system/utest/core/`
-- Local (ThinkPad): `/home/amackenz/RustroverProjects/fuchsia/fuchsia/zircon/system/utest/core/`
+- Local (ThinkPad): `/home/amackenz/RustroverProjects/fuchsia/zircon/system/utest/core/`
 
 Fetch individual files with `?format=TEXT` (base64) from googlesource.
 
@@ -287,6 +287,46 @@ Platform guards that the test author built in (`cfg(target_arch)`,
 `#ifdef`, backend-specific tests) are fine — they express where a test is
 meaningful. They are not a licence to hide a failure on a supported
 target.
+
+## Building and importing Fuchsia userspace artifacts
+
+`../fuchsia` is the Fuchsia checkout we build in (a bare git clone on the
+fork's `apple-t8122` branch, made buildable by its bootstrap script). The
+old external `fuchsia-legacy` tree has been deleted; nothing may reference
+it.
+
+One-time bootstrap (downloads several GB of prebuilts + submodules):
+
+```bash
+make fuchsia-bootstrap        # cd ../fuchsia && scripts/bootstrap.sh
+```
+
+Build the products we import from:
+
+```bash
+cd ../fuchsia
+fx set bringup.x64 --release   # bringup ZBI/userboot/vDSO
+fx build
+fx set core.x64 --release      # core system image (fxfs) for D2
+fx build
+```
+
+Then snapshot the artifacts into the repo (do not reference the live
+build from zCore):
+
+```bash
+make fuchsia-import        # prebuilt/fuchsia/<arch>/{fuchsia.zbi,userboot.elf,vdso.elf}
+make fuchsia-import-core   # prebuilt/fuchsia/<arch>/core/{fuchsia.zbi,fxfs.sparse.blk}
+```
+
+Both scripts write a `PROVENANCE.md` (source revision + sha256) next to
+the binaries. `FUCHSIA_ROOT` / `FUCHSIA_CORE_OUT` override the defaults.
+
+Note on the fork's bootstrap: a public checkout cannot fetch
+`fuchsia_internal/*` packages (auth-only driver firmware/test data), and
+CIPD package names use `<os>-<arch>` (`linux-amd64`, `mac-amd64`) while
+the tree's install paths use `linux-x64` / `mac-x64` — the generator must
+map between the two.
 
 ## Running Fuchsia core-tests
 

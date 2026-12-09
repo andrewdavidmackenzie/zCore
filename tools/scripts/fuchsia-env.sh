@@ -18,23 +18,16 @@
 # Override defaults via environment: FUCHSIA_ROOT, FUCHSIA_OUT,
 # FUCHSIA_ARCH, FUCHSIA_QEMU_BIN, FUCHSIA_MEMORY, FUCHSIA_SMP.
 #
-# The default FUCHSIA_ROOT tries the local checkout layout at
-# ../fuchsia/fuchsia/fuchsia (jiri root nested under the git-only
-# mirror) first, then a plain ../fuchsia (jiri root at the top).
+# The default FUCHSIA_ROOT is ../fuchsia — the checkout we build in
+# (a bare git clone made buildable by scripts/bootstrap.sh).
 
 # Resolve the zCore workspace root (parent of tools/).
 ZCORE_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 
 fuchsia_default_root() {
-    local candidate
-    for candidate in "$ZCORE_ROOT/../fuchsia/fuchsia/fuchsia" "$ZCORE_ROOT/../fuchsia"; do
-        if [ -d "$candidate/.jiri_root" ]; then
-            printf '%s' "$candidate"
-            return 0
-        fi
-    done
-    # Legacy default; produces a sensible error message downstream.
-    printf '%s' "$ZCORE_ROOT/../fuchsia/fuchsia/fuchsia"
+    # ../fuchsia is the checkout the artifacts are built in and imported
+    # from (git clone + scripts/bootstrap.sh). Override with FUCHSIA_ROOT.
+    printf '%s' "$ZCORE_ROOT/../fuchsia"
 }
 FUCHSIA_ROOT="${FUCHSIA_ROOT:-$(fuchsia_default_root)}"
 
@@ -51,6 +44,10 @@ if [ -n "${FUCHSIA_OUT:-}" ] && [ -z "${FUCHSIA_ARCH:-}" ]; then
     esac
 fi
 FUCHSIA_ARCH="${FUCHSIA_ARCH:-x86_64}"
+# The core product (issue #523 phase D2) is built separately from the
+# bringup image; its system_a artifacts are imported by
+# `make fuchsia-import-core`.
+FUCHSIA_CORE_OUT="${FUCHSIA_CORE_OUT:-$FUCHSIA_ROOT/out/core.x64-balanced}"
 if [ -z "${FUCHSIA_OUT:-}" ]; then
     case "$FUCHSIA_ARCH" in
         aarch64) FUCHSIA_OUT="$FUCHSIA_ROOT/out/bringup.qemu-arm64-balanced" ;;
