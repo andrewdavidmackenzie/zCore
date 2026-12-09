@@ -547,9 +547,7 @@ mod tests {
         assert_eq!(child.len(), PAGE_SIZE);
         assert!(child.can_unidirectional_clone());
         assert!(
-            child
-                .parent()
-                .is_some_and(|p| Arc::ptr_eq(&p, &reference)),
+            child.parent().is_some_and(|p| Arc::ptr_eq(&p, &reference)),
             "the child is parented to the reference (parent_koid semantics)"
         );
     }
