@@ -1589,6 +1589,15 @@ impl VMObjectPagedInner {
             return 0;
         }
         let end_idx = end_idx.min(pages);
+        // Fast path: with no parent there is nothing to fall through
+        // to, so the answer is exactly the number of committed frames
+        // in the range. Walking every page index made this O(VMO size):
+        // a 1 GiB mostly-empty VMO cost ~1.3 s per call under TCG, and
+        // ZX_INFO_PROCESS_VMOS / attribution queries call it for every
+        // VMO of a process (#523 D2 multi-second stalls).
+        if self.parent.is_none() {
+            return self.frames.range(start_idx..end_idx).count();
+        }
         let mut count = 0;
         for i in start_idx..end_idx {
             if self.frames.contains_key(&i) {
@@ -2831,6 +2840,49 @@ mod tests {
         assert_eq!(vmo1.get_info().committed_bytes as usize, 2 * PAGE_SIZE);
         // vmo2: page 0 from H1 + page 1 from H2 + page 2 written locally = 3 pages.
         assert_eq!(vmo2.get_info().committed_bytes as usize, 3 * PAGE_SIZE);
+    }
+
+    /// #523 D2: `committed_pages_in_range` must not probe every page
+    /// index of a parentless VMO. A 1 GiB mostly-empty VMO used to cost
+    /// ~1.3 s per `ZX_INFO_PROCESS_VMOS` call under TCG because every
+    /// index was visited. The fast path counts the committed frames in
+    /// the range directly; this pins the exact counting semantics.
+    #[test]
+    #[serial_test::serial]
+    fn committed_pages_in_range_counts_frames_of_parentless_vmo() {
+        let pages = 4096;
+        let vmo = VmObject::new_paged(pages);
+        vmo.test_write(3, 1);
+        vmo.test_write(100, 1);
+        vmo.test_write(pages - 1, 1);
+
+        assert_eq!(vmo.committed_pages_in_range(0, pages), 3);
+        assert_eq!(vmo.committed_pages_in_range(3, 4), 1);
+        // page 100 lies in [4, pages); only [4, 100) is empty.
+        assert_eq!(vmo.committed_pages_in_range(4, 100), 0);
+        assert_eq!(vmo.committed_pages_in_range(4, pages - 1), 1);
+        assert_eq!(vmo.committed_pages_in_range(101, pages - 1), 0);
+        // Ranges are clamped to the VMO bounds (never panic).
+        assert_eq!(vmo.committed_pages_in_range(pages - 1, pages + 1024), 1);
+        assert_eq!(vmo.committed_pages_in_range(pages, pages + 1024), 0);
+        assert_eq!(vmo.committed_pages_in_range(0, 0), 0);
+    }
+
+    /// The parent-chain walk must keep counting pages inherited by a
+    /// COW child (the fast path is parentless-only).
+    #[test]
+    #[serial_test::serial]
+    fn committed_pages_in_range_counts_inherited_pages() {
+        let parent = VmObject::new_paged(2);
+        parent.test_write(0, 7);
+
+        let child = parent.create_child(false, 0, 2 * PAGE_SIZE).unwrap();
+        assert_eq!(child.committed_pages_in_range(0, 2), 1);
+
+        // A page committed in the child adds to the inherited one.
+        child.test_write(1, 9);
+        assert_eq!(child.committed_pages_in_range(0, 2), 2);
+        assert_eq!(child.committed_pages_in_range(1, 2), 1);
     }
 
     #[test]
