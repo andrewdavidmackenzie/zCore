@@ -329,6 +329,11 @@ The first full build takes hours under TCG-less host compilation; later
 incremental builds are minutes. `fuchsia-env.sh` discovers `-release`,
 `-balanced`, or plain output directories, so CI-style names keep working.
 
+On the x86_64 development machine, build and import **x86_64 only**
+(`bringup.x64`, `core.x64`). aarch64 artifacts/prebuilts are produced by
+the separate aarch64-host lane; cross-building them here burns hours for
+a result that lane owns.
+
 Then snapshot the artifacts into the repo (do not reference the live
 build from zCore):
 
