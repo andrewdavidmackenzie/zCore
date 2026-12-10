@@ -112,6 +112,13 @@ pub(crate) fn wait_for_interrupt() {
     if !enable {
         interrupts::disable();
     }
+    // #967: the halted-vCPU delivery race happens DURING the hlt, so
+    // run the same recovery AFTER waking too — clear any vector it
+    // abandoned and re-arm the one-shot periodic tick before this CPU
+    // resumes task code. Without this the lost tick is only noticed
+    // at the NEXT hlt, after a CPU-bound thread may already be
+    // spinning un-preempted (ProcessTest.SuspendTwice).
+    crate::run_pre_hlt_hook();
 }
 
 #[cfg(not(feature = "libos"))]

@@ -40,6 +40,45 @@ pub const fn timer_interrupt_vector() -> usize {
     trap::X86_INT_APIC_TIMER
 }
 
+/// #523/#967: recover state abandoned by the QEMU TCG halted-vCPU
+/// interrupt-delivery race, and make sure preemption survives it.
+///
+/// The race can leave a local-APIC vector in-service with no handler
+/// ever entering (so its EOI is never sent and its PPR class blocks
+/// delivery of same-or-lower-priority interrupts), and — because the
+/// APIC timer is one-shot — it can also leave the periodic tick
+/// expired with no handler to re-arm it. The first half is the
+/// original #523 self-heal; the second half is what #967 found behind
+/// `ProcessTest.SuspendTwice`: the cleared timer meant the CPU ran a
+/// user thread with no preemption forever.
+///
+/// Safe to call in task context around `hlt`: every handler EOIs
+/// before `iretq`, so any in-service bit observed here is abandoned.
+pub(crate) fn recover_lost_interrupt_state() {
+    let mut stuck = 0u32;
+    ::drivers::irq::x86::Apic::with_local_apic(|lapic| {
+        for reg in 0..8 {
+            stuck |= lapic.isr_word(reg);
+        }
+        if stuck != 0 {
+            lapic.eoi();
+        }
+    });
+    // Log after the guard drops — the console logger polls the UART
+    // without a bound, and other CPUs needing EOI/timer/IPI must not
+    // spin behind it.
+    if stuck != 0 {
+        error!(
+            "[isr-stuck] CPU{}: in-service {:#x} without a handler at hlt — EOIed",
+            cpu::cpu_id(),
+            stuck
+        );
+    }
+    // A lost timer interrupt has no handler to re-arm the one-shot
+    // tick; restore it before this CPU runs task code again.
+    timer::ensure_periodic_timer_armed();
+}
+
 pub fn cmdline() -> alloc::string::String {
     KCONFIG.cmdline.into()
 }

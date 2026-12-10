@@ -117,26 +117,9 @@ pub fn init_executor_runtimes(bsp_id: u8, ap_ids: &[u32]) {
     // observed QEMU TCG halted-vCPU delivery race left the timer IRQ
     // in-service with no EOI, blocking all pending interrupts
     // (including wake IPIs) behind PPR and sleeping the CPU forever.
-    executor::set_pre_hlt_hook(|| {
-        let mut stuck = 0u32;
-        ::drivers::irq::x86::Apic::with_local_apic(|lapic| {
-            for reg in 0..8 {
-                stuck |= lapic.isr_word(reg);
-            }
-            if stuck != 0 {
-                lapic.eoi();
-            }
-        });
-        // Log after the guard drops — see interrupt.rs for the
-        // unbounded-console-poll rationale.
-        if stuck != 0 {
-            error!(
-                "[isr-stuck] CPU{}: in-service {:#x} without a handler at hlt — EOIed",
-                super::cpu::cpu_id(),
-                stuck
-            );
-        }
-    });
+    // #967: also restores the one-shot periodic tick, which a lost
+    // timer interrupt leaves expired (no handler runs to re-arm it).
+    executor::set_pre_hlt_hook(super::recover_lost_interrupt_state);
 }
 
 /// Look up the logical core index for the current CPU's APIC ID.
