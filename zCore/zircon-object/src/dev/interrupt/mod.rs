@@ -487,10 +487,23 @@ impl Interrupt {
         // every MSI the device sends). The closure runs in IRQ
         // context — handle_interrupt defers the port push / wake to
         // task context (#523/#943/#C5).
-        let interrupt_clone = interrupt.clone();
-        interrupt
-            .trait_
-            .register_handler(Box::new(move || interrupt_clone.handle_interrupt()))?;
+        //
+        // #967: the closure holds a WEAK reference, never a strong
+        // Arc. A strong self-reference keeps the dispatcher alive
+        // past its last handle, and — worse — when the IRQ manager
+        // clears/replaces its table entry (destroy/unregister) the
+        // strong Arc drop runs Interrupt::drop -> destroy ->
+        // unregister_irq_handler -> Apic::unregister ->
+        // manager_ioapic.lock() while that same manager lock is
+        // already held by this CPU: the [spin-reenter] livelock
+        // behind Resource.PcInterruptVectorPoolLeak (every other
+        // CPU then piles up behind the wedged one).
+        let interrupt_weak = interrupt.weak_self.lock().clone();
+        interrupt.trait_.register_handler(Box::new(move || {
+            if let Some(interrupt) = interrupt_weak.upgrade() {
+                interrupt.handle_interrupt();
+            }
+        }))?;
         Ok(interrupt)
     }
 
@@ -542,7 +555,6 @@ impl Interrupt {
         // Weak self-ref for the deferred delivery drain (interior
         // mutability — Arc::get_mut is blocked by the weak count).
         *interrupt.weak_self.lock() = Arc::downgrade(&interrupt);
-        let interrupt_clone = interrupt.clone();
         // Register FIRST, configure AFTER (#943/#C5): a registration
         // on a line already owned by a kernel device (the boot UART
         // on IRQ4, the APIC timer vector, …) fails here with ZERO
@@ -556,9 +568,13 @@ impl Interrupt {
         // UART's interrupts never fired again — the kernel console's
         // RX (console.cm's serial console stdin) died silently.
         // Real Zircon rejects the create without touching the line.
-        interrupt
-            .trait_
-            .register_handler(Box::new(move || interrupt_clone.handle_interrupt()))?;
+        // #967: WEAK reference, never a strong Arc — see new_msi.
+        let interrupt_weak = interrupt.weak_self.lock().clone();
+        interrupt.trait_.register_handler(Box::new(move || {
+            if let Some(interrupt) = interrupt_weak.upgrade() {
+                interrupt.handle_interrupt();
+            }
+        }))?;
         // The line is ours now. Quiesce it before reprogramming the
         // mode so it cannot fire between configure and unmask with
         // the old mode's semantics (#949: a level-low PCI GSI
