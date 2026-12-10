@@ -1,5 +1,6 @@
 use core::time::Duration;
 
+use crate::imp::timer::MAX_TIMER_INTERVAL;
 use ::drivers::irq::x86::Apic;
 
 /// MSR address for IA32_TSC_DEADLINE.
@@ -52,10 +53,6 @@ pub fn init() {
     }
 }
 
-/// The periodic preemption interval (matches `MAX_TIMER_INTERVAL`
-/// in `bare/timer.rs`).
-const PERIODIC_INTERVAL: Duration = Duration::from_millis(10);
-
 /// Is this CPU's one-shot tick still armed (i.e. has it not fired
 /// since it was programmed)?
 ///
@@ -91,7 +88,7 @@ pub fn timer_armed() -> bool {
 /// CPU that keeps re-entering `hlt` does not postpone its tick.
 pub fn ensure_periodic_timer_armed() {
     if !timer_armed() {
-        set_oneshot_timer(timer_now() + PERIODIC_INTERVAL);
+        set_oneshot_timer(timer_now() + MAX_TIMER_INTERVAL);
     }
 }
 
