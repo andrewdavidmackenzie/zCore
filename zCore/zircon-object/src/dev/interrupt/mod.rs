@@ -9,7 +9,7 @@ use {
     core::{
         future::Future,
         pin::Pin,
-        sync::atomic::{AtomicU64, Ordering},
+        sync::atomic::{AtomicBool, AtomicU64, Ordering},
         task::{Context, Poll},
     },
     lock::IrqLock,
@@ -357,6 +357,17 @@ pub struct Interrupt {
     /// after construction (Arc::get_mut is unavailable once a Weak
     /// exists — the weak count blocks it).
     weak_self: IrqLock<Weak<Interrupt>>,
+    /// #967: true only after the constructor completed registration
+    /// AND configuration/unmask. `destroy()` tears down the
+    /// controller registration only when this is set: a constructor
+    /// that fails partway (e.g. the GIC vector-0 allocate form then
+    /// rejecting ActiveLow) must not run the Drop teardown against
+    /// its stale/requested vector — that could unregister another
+    /// dispatcher's slot (the #949 pattern). Previously a strong
+    /// handler capture accidentally suppressed the teardown by
+    /// leaking the object; the weak capture (the reentrant-lock fix)
+    /// makes the teardown run, so the guard is explicit now.
+    registered: AtomicBool,
 }
 
 #[derive(Default)]
@@ -454,11 +465,15 @@ impl Interrupt {
             trait_: VirtualInterrupt::new(),
             wait_event: KObjectBase::new(),
             on_close: IrqLock::new(None),
+            registered: AtomicBool::new(false),
             weak_self: IrqLock::new(Weak::new()),
         });
         // Set the weak self-ref now that the Arc exists (interior
         // mutability — Arc::get_mut is blocked by the weak count).
         *interrupt.weak_self.lock() = Arc::downgrade(&interrupt);
+        // Virtual interrupts have no controller registration; mark
+        // complete so destroy() behaves as before.
+        interrupt.registered.store(true, Ordering::Release);
         interrupt
     }
 
@@ -480,6 +495,7 @@ impl Interrupt {
             trait_: MsiInterrupt::new(block, msi_id),
             wait_event: KObjectBase::new(),
             on_close: IrqLock::new(None),
+            registered: AtomicBool::new(false),
             weak_self: IrqLock::new(Weak::new()),
         });
         *interrupt.weak_self.lock() = Arc::downgrade(&interrupt);
@@ -504,6 +520,7 @@ impl Interrupt {
                 interrupt.handle_interrupt();
             }
         }))?;
+        interrupt.registered.store(true, Ordering::Release);
         Ok(interrupt)
     }
 
@@ -550,6 +567,7 @@ impl Interrupt {
             trait_: EventInterrupt::new(vector),
             wait_event: KObjectBase::new(),
             on_close: IrqLock::new(None),
+            registered: AtomicBool::new(false),
             weak_self: IrqLock::new(Weak::new()),
         });
         // Weak self-ref for the deferred delivery drain (interior
@@ -606,6 +624,7 @@ impl Interrupt {
             }
         }
         interrupt.trait_.unmask()?;
+        interrupt.registered.store(true, Ordering::Release);
         Ok(interrupt)
     }
 
@@ -798,8 +817,16 @@ impl Interrupt {
     /// Asserts UNTRIGGERED signal for virtual interrupts so that waiters
     /// are not stuck waiting on a destroyed interrupt.
     pub fn destroy(&self) -> ZxResult {
-        self.trait_.mask()?;
-        self.trait_.unregister_handler()?;
+        // #967: tear down the controller registration only for a
+        // COMPLETED construction. A constructor that fails partway
+        // (mask/configure rejected) returns Err with the object
+        // unregistered-but-tracked; running the Drop teardown against
+        // its requested (possibly stale, e.g. vector-0 allocate)
+        // vector could unregister another dispatcher's slot.
+        if self.registered.load(Ordering::Acquire) {
+            self.trait_.mask()?;
+            self.trait_.unregister_handler()?;
+        }
         let mut inner = self.inner.lock();
         let result = if let Some(port) = &inner.port {
             let in_queue = port.remove_interrupt(inner.packet_id);
