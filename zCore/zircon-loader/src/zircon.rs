@@ -893,7 +893,8 @@ async fn run_user(thread: CurrentThread) {
         // The details are available in the `trapframe` crate on crates.io.
         ctx.enter_uspace();
 
-        // Back from the userspace
+        // Back from the userspace: the trap reason is fresh here.
+        let trap_reason = ctx.trap_reason();
         let time = hal_impl::timer::timer_now()
             .as_nanos()
             .saturating_sub(tmp_time);
@@ -901,8 +902,17 @@ async fn run_user(thread: CurrentThread) {
         trace!("back from user: {:#x?}", ctx);
         EXCEPTIONS_USER.add(1);
 
+        // Preempt at *every* kernel-entry return, not just syscalls:
+        // the syscall path yields inside run_syscall and the interrupt
+        // path inside handler_user_trap, but a page-fault storm (a
+        // thread demand-faulting a large region: tens of thousands of
+        // minor faults back to back) never yielded. One poll could then
+        // own a CPU for 10+ seconds, starving every other ready task on
+        // it — the multi-second FIDL/component-resolution stalls on
+        // #523 D2. Fuchsia preempts at every kernel entry.
+        let yields_inside_trap = hal_impl::thread::trap_reason_self_yields(&trap_reason);
         // handle trap/interrupt/syscall
-        if let Err(e) = handler_user_trap(&thread, ctx).await {
+        if let Err(e) = handler_user_trap(&thread, ctx, trap_reason).await {
             if let ExceptionType::ThreadExiting = e.type_ {
                 break;
             }
@@ -913,6 +923,13 @@ async fn run_user(thread: CurrentThread) {
             } else {
                 thread.handle_exception(e.type_).await;
             }
+        } else if !yields_inside_trap
+            && (hal_impl::thread::take_preempt_pending()
+                || thread.quantum_exhausted()
+                || thread.should_force_preempt_yield())
+        {
+            thread.reset_quantum();
+            hal_impl::thread::preempt_yield().await;
         }
         // Mark when the thread becomes ready again (for queue_time tracking).
         ready_since = hal_impl::timer::timer_now().as_nanos();
@@ -945,10 +962,10 @@ async fn run_syscall(
     thread: &CurrentThread,
     thread_fn: ThreadFn,
     mut ctx: Box<UserContext>,
+    reason: TrapReason,
     num: usize,
     args: [usize; 8],
 ) -> Result<(), ExceptionInfo> {
-    let reason = ctx.trap_reason();
     ctx.advance_pc(reason);
     thread.put_context(ctx);
     let mut syscall = zircon_syscall::Syscall { thread, thread_fn };
@@ -1010,12 +1027,16 @@ async fn run_syscall(
     Ok(())
 }
 
+/// `reason` is decoded ONCE by the caller (`run_user`) from the trap
+/// frame just returned from user mode. Decoding it again here would
+/// re-read CR2 for a page fault, and an interrupt landing in between
+/// can overwrite CR2 (#523 review) — the classification and the
+/// preemption decision must come from the same decode.
 async fn handler_user_trap(
     thread: &CurrentThread,
     mut ctx: Box<UserContext>,
+    reason: TrapReason,
 ) -> Result<(), ExceptionInfo> {
-    let reason = ctx.trap_reason();
-
     // #862 fix: IDT entries are interrupt gates (IF cleared on trap
     // entry), and the `__from_user` path resumes this coroutine
     // WITHOUT restoring IF — everything from here until the first
@@ -1118,7 +1139,7 @@ async fn handler_user_trap(
             hal_impl::thread::user_syscall_leave();
             return Ok(());
         }
-        let result = run_syscall(thread, thread_fn, ctx, num, args).await;
+        let result = run_syscall(thread, thread_fn, ctx, reason, num, args).await;
         hal_impl::thread::user_syscall_leave();
         // #967/#799: re-arm the thread's watchpoints before returning
         // to user mode — reloading any state written by a
