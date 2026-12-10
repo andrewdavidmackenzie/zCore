@@ -233,7 +233,7 @@ the **exact same Zircon kernel code paths** as the corresponding C++ test.
 
 The Fuchsia C++ core-tests source is at:
 - Public: `https://fuchsia.googlesource.com/fuchsia/+/refs/heads/main/zircon/system/utest/core/`
-- Local (ThinkPad): `/home/amackenz/RustroverProjects/fuchsia/fuchsia/zircon/system/utest/core/`
+- Local (ThinkPad): `/home/amackenz/RustroverProjects/fuchsia/zircon/system/utest/core/`
 
 Fetch individual files with `?format=TEXT` (base64) from googlesource.
 
@@ -248,6 +248,136 @@ Fetch individual files with `?format=TEXT` (base64) from googlesource.
 - **Drive to understand root causes.** Ask "why does this happen?" not
   "how do I hide this?" Trace the code path, understand the failure
   mode, then fix it properly.
+- **Never skip a valid test.** A failing or hanging test is a bug to fix,
+  or an environment problem to characterise and work around at the cause
+  — never a test to exclude. This is absolute: see "Test integrity" below.
+
+## Test integrity: never skip a valid test
+
+**We never deliberately skip a valid test, in any form.** No exceptions.
+
+Forbidden:
+
+- **Skip lists** of any kind (e.g. a `CORE_TESTS_SKIP` variable, a skip
+  file, a suite-level exclusion list).
+- **`#[ignore]`** on a Rust test, or `DISABLED_` on a gtest.
+- **Negative gtest filters** used to keep a test out of CI
+  (`--gtest_filter=-Suite.Test`), or dropping tests from a manifest.
+- **Commenting out** test code, deleting a test, or weakening its
+  assertions so it passes.
+- **Shortening a stress test's workload** only to get it under a CI
+  timeout. (Reducing an arbitrary iteration count *is* legitimate when
+  the property under test does not depend on the count — e.g. 1.7 M
+  context switches to 170 k when 1.7 M made the suite exceed its budget
+  — but say so explicitly and keep enough coverage to detect the bug.)
+
+When a test fails or hangs, the options are:
+
+1. **Fix the root cause** in the kernel/userspace code.
+2. If the failure is in the **environment** (e.g. a QEMU TCG bug), prove
+   that with evidence (host-side sampler, minimal reproducer) and then
+   remove the *trigger* in our code — for example, never run kernel code
+   with user watchpoints armed, rather than excluding the watchpoint
+   test.
+3. If neither is possible yet, **leave the test failing and track it**
+   in an issue with the evidence. A red test is information; a skipped
+   test is lost information.
+
+Platform guards that the test author built in (`cfg(target_arch)`,
+`#ifdef`, backend-specific tests) are fine — they express where a test is
+meaningful. They are not a licence to hide a failure on a supported
+target.
+
+**Partial local runs are fine; persistent exclusion is not.** Selecting a
+subset of tests to iterate on is normal development: `cargo test <name>`,
+`CORE_TESTS_FILTER='PortTest.*'`, and `make pre-push-quick` (a documented
+fast subset: clippy, build, host tests, bare-metal builds, no QEMU) are all
+allowed. What is forbidden is turning a *full* run into a passing one by
+leaving a test out — a committed skip list, a negative filter applied to
+the complete suite/CI, `#[ignore]`, or a workflow that no longer runs the
+test at all. The full `make pre-push` and CI must still run every test.
+
+## Building and importing Fuchsia userspace artifacts
+
+`../fuchsia` is the Fuchsia checkout we build in (a bare git clone on the
+fork's `apple-t8122` branch, made buildable by its bootstrap script). The
+old external `fuchsia-legacy` tree has been deleted; nothing may reference
+it.
+
+One-time bootstrap (downloads several GB of prebuilts + submodules):
+
+```bash
+make fuchsia-bootstrap        # cd ../fuchsia && scripts/bootstrap.sh
+```
+
+Build the products we import from. Give each product its own build
+directory so they coexist (plain `fx set` reuses `out/default` and
+would invalidate the other build):
+
+```bash
+(
+  cd ../fuchsia
+  export PATH="$PWD/scripts:$PATH"        # `fx` is scripts/fx
+  USE_BAZEL_VERSION=8.5.1 fx --dir out/bringup.x64-release set bringup.x64 --release
+  USE_BAZEL_VERSION=8.5.1 fx --dir out/bringup.x64-release build
+  USE_BAZEL_VERSION=8.5.1 fx --dir out/core.x64-release set core.x64 --release
+  USE_BAZEL_VERSION=8.5.1 fx --dir out/core.x64-release build
+)
+```
+
+The first full build takes hours under TCG-less host compilation; later
+incremental builds are minutes. `fuchsia-env.sh` discovers `-release`,
+`-balanced`, or plain output directories, so CI-style names keep working.
+
+Then snapshot the artifacts into the repo (do not reference the live
+build from zCore):
+
+```bash
+make fuchsia-import        # prebuilt/fuchsia/<arch>/{fuchsia.zbi,userboot.elf,vdso.elf}
+make fuchsia-import-core   # prebuilt/fuchsia/<arch>/core/{fuchsia.zbi,fxfs.sparse.blk}
+```
+
+Both scripts write a `PROVENANCE.md` (source revision + sha256) next to
+the binaries. `FUCHSIA_ROOT` / `FUCHSIA_CORE_OUT` override the defaults.
+
+### Running the D2 boot on zCore (core product)
+
+The D2 boot needs the **core** ZBI embedded in the kernel, not the
+default bringup ZBI. Set it explicitly (a plain `cargo xtask bin` embeds
+`prebuilt/fuchsia/x86_64/fuchsia.zbi` and silently boots the bringup
+userspace instead):
+
+```bash
+USERSPACE_ZBI=$PWD/prebuilt/fuchsia/x86_64/core/fuchsia.zbi \
+  cargo xtask bin -m fuchsia-bringup.qemu-x86_64
+tools/x86-bootimage/target/release/x86-bootimage \
+  target/fuchsia-bringup.qemu-x86_64/release/kernel \
+  target/fuchsia-bringup.qemu-x86_64/release/boot.img
+# QEMU wants a raw disk; the product bundle ships an Android sparse image.
+python3 tools/scripts/sparse-to-raw.py \
+  prebuilt/fuchsia/x86_64/core/fxfs.sparse.blk /tmp/core-fxfs.img
+```
+
+Attach the raw image as a virtio-blk drive (as `DISK=` in
+`/tmp` harnesses do) and look for, in order:
+
+1. `[fxfs] INFO: Mounted device_size=`
+2. `[pkg-cache] INFO: system_image package:`
+3. `[driver_manager.cm] INFO: Bootup completed.`
+
+Failures to reject: `Journal replay failed`, `FILESYSTEM CORRUPTION`,
+and `Error loading shared library ... ZX_ERR_NOT_SUPPORTED` (the latter
+is `zx_vmo_create_child` on the loader's pager-backed library VMO).
+
+The 135 MB `core/fxfs.sparse.blk` exceeds GitHub's 100 MB per-file
+limit, so it is imported locally (`make fuchsia-import-core`) and not
+committed; the bringup prebuilts are committed.
+
+Note on the fork's bootstrap: a public checkout cannot fetch
+`fuchsia_internal/*` packages (auth-only driver firmware/test data), and
+CIPD package names use `<os>-<arch>` (`linux-amd64`, `mac-amd64`) while
+the tree's install paths use `linux-x64` / `mac-x64` — the generator must
+map between the two.
 
 ## Running Fuchsia core-tests
 

@@ -1132,6 +1132,19 @@ fuchsia-check:
 fuchsia-import:
 	@tools/scripts/fuchsia-import.sh
 
+# Import the core product's system image (zbi + fxfs) for the D2 boot
+# (issue #523). Build it first in the Fuchsia checkout (../fuchsia):
+#   make fuchsia-bootstrap            # scripts/bootstrap.sh (once)
+#   (cd ../fuchsia && fx set core.x64 --release && fx build)
+# Then:
+FUCHSIA_IMPORT_ARCH ?= x86_64
+fuchsia-import-core:
+	@tools/scripts/fuchsia-import-core.sh $(FUCHSIA_IMPORT_ARCH)
+
+# One-time (or after a checkout move): make ../fuchsia buildable.
+fuchsia-bootstrap:
+	@cd ../fuchsia && scripts/bootstrap.sh
+
 # Interactive: boot real Fuchsia bringup with the serial console on stdio.
 fuchsia-run:
 	@tools/scripts/fuchsia-run.sh

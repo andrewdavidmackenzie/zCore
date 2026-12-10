@@ -127,6 +127,18 @@ impl VMObjectTrait for VMObjectSlice {
         self.is_reference
     }
 
+    fn can_unidirectional_clone(&self) -> bool {
+        // A slice/reference is a transparent window over the parent's
+        // cow pages; cloneability is the parent's, not the window's.
+        // The trait default (`false`) made every window over a
+        // pager-backed VMO report "cannot clone", so
+        // zx_vmo_create_child(SNAPSHOT_AT_LEAST_ON_WRITE) of such a
+        // window returned NOT_SUPPORTED (intermittently observed when
+        // the ELF loader opened a library blob through a
+        // GetBackingMemory reference).
+        self.parent.can_unidirectional_clone()
+    }
+
     fn parent_offset(&self) -> usize {
         self.offset
     }

@@ -96,13 +96,14 @@ impl Pager {
             (size as usize).div_ceil(PAGE_SIZE)
         };
         let vmo = VmObject::new_paged_with_resizable(resizable, vmo_pages);
-        // Set content_size: for UNBOUNDED, this is the user's requested size;
-        // for regular VMOs, it's the VMO's actual (page-rounded) size.
-        if unbounded {
-            vmo.set_content_size(size as usize)?;
-        } else {
-            vmo.set_content_size(vmo.len())?;
-        }
+        // The VMO length is page-rounded, but the stream/content size is
+        // the size the caller requested (zx_pager_create_vmo's `size`,
+        // unrounded). Fuchsia keeps these separate: a zx_stream over a
+        // pager VMO must not expose the page rounding, or readers that
+        // seek to the end (e.g. the FAR archive reader locating its
+        // footer) land past the real data. This is what made pkg-cache
+        // fail with "Reading archive: failed to fill whole buffer".
+        vmo.set_content_size(size as usize)?;
         vmo.set_name("pager-vmo");
         // Associate the pager's port and key with the VMO for
         // demand-paging notifications. set_pager also marks the VMO
@@ -491,6 +492,94 @@ mod tests {
 
         // Detaching again should fail
         assert!(pager.detach_vmo(&vmo).is_err());
+    }
+
+    #[test]
+    fn content_size_is_the_requested_size_not_page_rounded() {
+        // zx_pager_create_vmo: the VMO length is rounded to pages, but
+        // the content/stream size is the requested size. A zx_stream
+        // must not expose the rounding (FAR readers seek to the end).
+        let pager = Pager::new();
+        let port = test_port();
+        let requested = (2 * PAGE_SIZE + 123) as u64;
+        let vmo = pager
+            .create_vmo(0, &port, 0, requested)
+            .expect("create_vmo failed");
+        assert_eq!(vmo.len(), 3 * PAGE_SIZE, "VMO length is page-rounded");
+        assert_eq!(
+            vmo.content_size(),
+            requested as usize,
+            "content size must be the requested (unrounded) size"
+        );
+    }
+
+    #[test]
+    fn reference_of_pager_vmo_is_unidirectionally_cloneable() {
+        // The ELF loader gets library blobs as REFERENCE children of the
+        // pager-backed file VMO (fuchsia.io File.GetBackingMemory) and
+        // then clones the writable segment with
+        // zx_vmo_create_child(SNAPSHOT_AT_LEAST_ON_WRITE).
+        //
+        // VMObjectSlice used to inherit the trait default
+        // `can_unidirectional_clone() == false`, so such a window
+        // reported "cannot clone" and the create_child failed with
+        // NOT_SUPPORTED (the intermittent `Error loading shared library
+        // libfostr_shared.so` during D2). Cloneability is the parent
+        // cow pages' property, not the window's.
+        let pager = Pager::new();
+        let port = test_port();
+        let vmo = pager
+            .create_vmo(0, &port, 0, (PAGE_SIZE * 2) as u64)
+            .unwrap();
+        let reference = vmo.create_reference_slice(0, vmo.len(), false).unwrap();
+
+        assert!(
+            reference.can_unidirectional_clone(),
+            "a reference over a pager VMO must be unidirectionally cloneable"
+        );
+
+        // The exact loader path: clone the reference's cow pages with
+        // SNAPSHOT_AT_LEAST_ON_WRITE; the child is parented to the
+        // reference (parent_koid) but lives in the pager's cow tree.
+        let child = reference
+            .create_child_unidirectional(0, PAGE_SIZE, false)
+            .expect("SNAPSHOT_AT_LEAST_ON_WRITE through a reference must succeed");
+        assert_eq!(child.len(), PAGE_SIZE);
+        assert!(child.can_unidirectional_clone());
+        assert!(
+            child.parent().is_some_and(|p| Arc::ptr_eq(&p, &reference)),
+            "the child is parented to the reference (parent_koid semantics)"
+        );
+    }
+
+    #[test]
+    fn stream_read_on_unsupplied_pager_page_is_should_wait() {
+        // Issue #523 D2: a synchronous stream read over a pager VMO must
+        // report SHOULD_WAIT for a page that is not resident yet, so the
+        // caller can demand it and retry. Reporting EOF here is what made
+        // pkg-cache's FAR reader fail with "failed to fill whole buffer".
+        use crate::vm::Stream;
+        let pager = Pager::new();
+        let port = test_port();
+        let vmo = pager.create_vmo(0, &port, 0, PAGE_SIZE as u64).unwrap();
+        let stream = Stream::create(vmo.clone(), 0, 0);
+
+        let mut buf = [0xEEu8; 16];
+        assert_eq!(
+            stream.read(&mut buf).unwrap_err(),
+            ZxError::SHOULD_WAIT,
+            "an unsupplied pager page must not be reported as EOF"
+        );
+
+        // Supply the page; the same read now returns the data.
+        let src = VmObject::new_paged(1);
+        src.write(0, &[0xABu8; 16]).unwrap();
+        pager
+            .supply_pages(&vmo, 0, PAGE_SIZE as u64, &src, 0)
+            .unwrap();
+        let n = stream.read(&mut buf).unwrap();
+        assert_eq!(n, 16);
+        assert_eq!(buf, [0xABu8; 16]);
     }
 
     #[test]

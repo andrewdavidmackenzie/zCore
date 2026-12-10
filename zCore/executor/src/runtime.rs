@@ -419,6 +419,19 @@ pub fn watchdog_tick() {
         const ZERO: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
         [ZERO; 64]
     };
+    /// Consecutive no-progress checks required before declaring a wipe.
+    ///
+    /// The timer fires every ~10ms, but this runs under TCG where a vCPU
+    /// can be descheduled by the host for tens of milliseconds while
+    /// making perfectly good progress. A single missed 10ms window is
+    /// not evidence of a wedge and produced false `[frozen]` lines on
+    /// healthy D2 boots (the guest continued loading libraries right
+    /// after them). Require a full second of no scans.
+    const FROZEN_STALL_CHECKPOINTS: u64 = 100;
+    static STALLS: [core::sync::atomic::AtomicU64; 64] = {
+        const ZERO: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
+        [ZERO; 64]
+    };
     let Some(map) = CPU_TASK_COLLECTIONS.get() else {
         return;
     };
@@ -427,8 +440,13 @@ pub fn watchdog_tick() {
         let idx = (cpu as usize).min(63);
         let scan_now = tc.scan_count();
         let prev = LAST_SNAPSHOT[idx].swap(scan_now, AtOrd::Relaxed);
-        if prev == scan_now {
-            // No scan progress since the last check on this CPU.
+        if prev != scan_now {
+            STALLS[idx].store(0, AtOrd::Relaxed);
+            continue;
+        }
+        let stalls = STALLS[idx].fetch_add(1, AtOrd::Relaxed) + 1;
+        if stalls >= FROZEN_STALL_CHECKPOINTS {
+            // A full second with no scan progress.
             let tasks = tc.task_num.load(AtOrd::Relaxed);
             let stats = crate::cpu_stats(cpu as usize);
             let weak = stats.weak_executors.load(AtOrd::Relaxed);

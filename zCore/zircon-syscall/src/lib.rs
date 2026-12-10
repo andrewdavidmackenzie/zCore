@@ -1043,9 +1043,11 @@ impl Syscall<'_> {
             }
             Sys::STREAM_READV => {
                 self.sys_stream_readv(a0 as _, a1 as _, a2.into(), a3 as _, a4.into())
+                    .await
             }
             Sys::STREAM_READV_AT => {
                 self.sys_stream_readv_at(a0 as _, a1 as _, a2 as _, a3.into(), a4 as _, a5.into())
+                    .await
             }
             Sys::STREAM_SEEK => self.sys_stream_seek(a0 as _, a1 as _, a2 as _, a3.into()),
             Sys::FIFO_CREATE => {

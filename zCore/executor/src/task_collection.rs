@@ -440,7 +440,7 @@ impl TaskCollection {
     /// Scan waker pages for notifications and dropped tasks.
     /// Feeds notified tasks into the scheduler and removes dropped ones.
     fn scan_notifications(&self) {
-        use core::sync::atomic::{AtomicU64, Ordering as AtOrd};
+        use core::sync::atomic::Ordering as AtOrd;
         // #862: per-collection scan count. A global counter
         // interleaves all CPUs' scans, so a hung CPU sampled its own
         // state only every ~10k*ncpus of ITS scans — far too rarely

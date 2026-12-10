@@ -319,6 +319,131 @@ impl Syscall<'_> {
         Ok(())
     }
 
+    /// Ensure the pages covering `[start, end)` of `vmo` are supplied by
+    /// its pager, requesting missing runs and blocking until supply.
+    ///
+    /// `vmo` may be pager-backed directly or a clone in a pager tree. No
+    /// data is copied: a subsequent `vmo.read` finds the pages committed
+    /// (or a zero marker, which reads as zeros).
+    ///
+    /// Used by the stream read paths. They are synchronous and cannot
+    /// block, so without this an unsupplied page surfaces as
+    /// `SHOULD_WAIT` and `Stream::read_at` reports it as end-of-stream —
+    /// which made pkg-cache's FAR reader fail with "failed to fill whole
+    /// buffer" on the `system_image` blob (#523 D2).
+    ///
+    /// This mirrors the demand loop in `sys_vmo_read`, which additionally
+    /// copies each page to the user buffer as it arrives (early wake);
+    /// streams ensure-then-read instead, so the loops are kept separate.
+    pub(crate) async fn pager_ensure_range(
+        &self,
+        vmo: &Arc<VmObject>,
+        start: usize,
+        end: usize,
+    ) -> ZxResult<()> {
+        use zircon_object::task::ThreadState;
+        use zircon_object::vm::PAGE_SIZE;
+        if start >= end || (!vmo.is_pager_backed() && !vmo.is_in_pager_tree()) {
+            return Ok(());
+        }
+        let (pager_vmo_opt, clone_to_root_offset) = if vmo.is_pager_backed() {
+            (Some(vmo.clone()), 0usize)
+        } else {
+            match vmo.find_root_pager_vmo_with_offset() {
+                Some((root, offset)) => (Some(root), offset),
+                None => (None, 0),
+            }
+        };
+        let Some(pager_vmo) = pager_vmo_opt else {
+            return Ok(());
+        };
+        let start_page = start / PAGE_SIZE;
+        let end_page = end.div_ceil(PAGE_SIZE);
+        let root_page_off = clone_to_root_offset / PAGE_SIZE;
+        let content_boundary = if vmo.is_unbounded() {
+            vmo.content_size().div_ceil(PAGE_SIZE)
+        } else {
+            usize::MAX
+        };
+        for page_idx in start_page..end_page {
+            if vmo.committed_pages_in_range(page_idx, page_idx + 1) > 0
+                || vmo.has_zero_marker(page_idx)
+            {
+                continue;
+            }
+            if page_idx >= content_boundary {
+                continue;
+            }
+            let rp = page_idx + root_page_off;
+            if pager_vmo.committed_pages_in_range(rp, rp + 1) > 0 || pager_vmo.has_zero_marker(rp) {
+                continue;
+            }
+            // Request the run of consecutive missing pages as one batch,
+            // matching `sys_vmo_read`'s (and Fuchsia's LookupCursor's)
+            // behaviour.
+            let mut run_end = page_idx + 1;
+            while run_end < end_page
+                && vmo.committed_pages_in_range(run_end, run_end + 1) == 0
+                && !vmo.has_zero_marker(run_end)
+                && pager_vmo
+                    .committed_pages_in_range(run_end + root_page_off, run_end + root_page_off + 1)
+                    == 0
+                && !pager_vmo.has_zero_marker(run_end + root_page_off)
+            {
+                run_end += 1;
+            }
+            let _ = pager_vmo.request_pages(rp * PAGE_SIZE, (run_end - page_idx) * PAGE_SIZE);
+            loop {
+                if pager_vmo.committed_pages_in_range(rp, rp + 1) > 0
+                    || pager_vmo.has_zero_marker(rp)
+                    || vmo.committed_pages_in_range(page_idx, page_idx + 1) > 0
+                    || vmo.has_zero_marker(page_idx)
+                {
+                    break;
+                }
+                if pager_vmo.get_failed_page(rp).is_some() {
+                    pager_vmo.clear_failed_page(rp);
+                    let _ = pager_vmo.request_pages(rp * PAGE_SIZE, PAGE_SIZE);
+                }
+                let future = pager_vmo.wait_for_page(rp * PAGE_SIZE);
+                pin_mut!(future);
+                self.thread.set_blocking_state(ThreadState::BlockedPager);
+                let result = self
+                    .thread
+                    .blocking_run_suspendable(
+                        future,
+                        ThreadState::BlockedPager,
+                        Duration::from_nanos(u64::MAX),
+                    )
+                    .await;
+                match result {
+                    Ok(()) => break,
+                    Err(ZxError::STOP) => return Err(ZxError::STOP),
+                    Err(ZxError::OUT_OF_RANGE) => return Err(ZxError::OUT_OF_RANGE),
+                    Err(ZxError::BAD_STATE) => return Err(ZxError::BAD_STATE),
+                    Err(ZxError::SHOULD_WAIT) => {
+                        let _ = pager_vmo.request_pages(rp * PAGE_SIZE, PAGE_SIZE);
+                        continue;
+                    }
+                    Err(ZxError::CANCELED) => {
+                        self.thread.wait_for_resume().await;
+                        if self.thread.state() == ThreadState::Dying {
+                            return Err(ZxError::STOP);
+                        }
+                        if pager_vmo.committed_pages_in_range(rp, rp + 1) > 0 {
+                            break;
+                        }
+                        pager_vmo.cancel_outstanding_requests_in_range(rp * PAGE_SIZE, PAGE_SIZE);
+                        let _ = pager_vmo.request_pages(rp * PAGE_SIZE, PAGE_SIZE);
+                        continue;
+                    }
+                    Err(e) => return Err(e),
+                }
+            }
+        }
+        Ok(())
+    }
+
     /// Write bytes to a VMO.
     pub async fn sys_vmo_write(
         &self,
