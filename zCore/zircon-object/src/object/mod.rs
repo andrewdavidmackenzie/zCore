@@ -154,11 +154,17 @@ pub trait KernelObject: DowncastSync + Debug {
     /// The `callback` is a function of `Fn(Signal) -> bool`.
     /// It returns a bool indicating whether the handle process is over.
     /// If true, the function will never be called again.
-    fn add_signal_callback(&self, callback: SignalHandler);
+    /// Returns the registration id, for [`Self::remove_signal_callback`].
+    fn add_signal_callback(&self, callback: SignalHandler) -> u64;
     /// Add a signal callback without immediate invocation (for edge-triggered).
     fn add_signal_callback_deferred(&self, callback: SignalHandler) {
         self.add_signal_callback(callback);
     }
+    /// Remove a previously registered callback by id (idempotent).
+    /// A cancelled waiter must withdraw its observer: leaked observers
+    /// accumulate to `MAX_SIGNAL_CALLBACKS`, after which new
+    /// registrations silently fail and their waiters never wake.
+    fn remove_signal_callback(&self, _id: u64) {}
     /// Return the current number of registered signal callbacks.
     fn signal_callback_count(&self) -> usize {
         0
@@ -409,7 +415,8 @@ impl KObjectBase {
     ///
     /// A satisfied one-shot is not stored; a satisfied permanent
     /// handler is stored AND delivered.
-    pub fn add_signal_callback(&self, callback: SignalHandler) {
+    pub fn add_signal_callback(&self, callback: SignalHandler) -> u64 {
+        let id = callback.id();
         let fire_now = {
             let mut inner = self.inner.lock();
             match callback.check(inner.signal) {
@@ -440,6 +447,7 @@ impl KObjectBase {
         if let Some((action, signal)) = fire_now {
             action(signal);
         }
+        id
     }
 
     /// Add a signal callback without immediate invocation.
@@ -536,12 +544,27 @@ impl dyn KernelObject {
             /// observed as a wake storm with the waiter never
             /// returning to userspace).
             latched: Arc<AtomicU32>,
+            /// Registration id of the currently-armed oneshot observer
+            /// (0 = none). Withdrawn on re-arm and on drop: a cancelled
+            /// or timed-out wait must not leave an observer behind —
+            /// leaked observers accumulate to `MAX_SIGNAL_CALLBACKS`,
+            /// after which `add_signal_callback` silently fails to
+            /// register a live waiter and that waiter never wakes.
+            callback_id: u64,
+        }
+
+        impl Drop for SignalFuture {
+            fn drop(&mut self) {
+                if self.callback_id != 0 {
+                    self.object.remove_signal_callback(self.callback_id);
+                }
+            }
         }
 
         impl Future for SignalFuture {
             type Output = Signal;
 
-            fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
+            fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
                 // A fired callback latched the assert-time state:
                 // return it even if the signal has since been cleared.
                 let latched = self.latched.load(Ordering::Acquire);
@@ -565,7 +588,13 @@ impl dyn KernelObject {
                 let signal = self.signal;
                 let waker = cx.waker().clone();
                 let latch = self.latched.clone();
-                self.object.add_signal_callback(SignalHandler::oneshot(
+                // A spurious wake re-arms: withdraw the previous
+                // observer first so polls cannot accumulate.
+                if self.callback_id != 0 {
+                    self.object.remove_signal_callback(self.callback_id);
+                    self.callback_id = 0;
+                }
+                let id = self.object.add_signal_callback(SignalHandler::oneshot(
                     move |s| {
                         if (s & signal).is_empty() {
                             Observe::No
@@ -584,6 +613,7 @@ impl dyn KernelObject {
                         waker.wake_by_ref()
                     },
                 ));
+                self.callback_id = id;
                 Poll::Pending
             }
         }
@@ -592,6 +622,7 @@ impl dyn KernelObject {
             object: self.clone(),
             signal,
             latched: Arc::new(AtomicU32::new(0)),
+            callback_id: 0,
         }
     }
 
@@ -867,8 +898,11 @@ macro_rules! impl_kobject {
             fn signal_change(&self, clear: Signal, set: Signal) {
                 self.base.signal_change(clear, set);
             }
-            fn add_signal_callback(&self, callback: $crate::object::SignalHandler) {
-                self.base.add_signal_callback(callback);
+            fn add_signal_callback(&self, callback: $crate::object::SignalHandler) -> u64 {
+                self.base.add_signal_callback(callback)
+            }
+            fn remove_signal_callback(&self, id: u64) {
+                self.base.remove_signal_callback(id);
             }
             fn signal_callback_count(&self) -> usize {
                 self.base.signal_callback_count()
@@ -1050,6 +1084,37 @@ impl DummyObject {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A dropped (cancelled / timed-out) `wait_signal` must withdraw
+    /// its oneshot observer. Leaked observers accumulate to
+    /// `MAX_SIGNAL_CALLBACKS`, after which `add_signal_callback`
+    /// silently fails to register a live waiter — and that waiter then
+    /// never wakes (#523 aarch64: `driver_manager` parked forever in
+    /// PORT_WAIT; x86 `[lostwake]` with a packet queued).
+    #[test]
+    fn dropped_wait_signal_withdraws_observer() {
+        use crate::signal::Event;
+        use core::task::{Context, Waker};
+
+        let event = Event::new();
+        let object = event.clone() as Arc<dyn KernelObject>;
+        assert_eq!(object.signal_callback_count(), 0);
+
+        // Park once: one observer registered.
+        let mut fut = Box::pin(object.wait_signal(Signal::SIGNALED));
+        let waker = Waker::noop();
+        let mut cx = Context::from_waker(waker);
+        assert!(fut.as_mut().poll(&mut cx).is_pending());
+        assert_eq!(object.signal_callback_count(), 1);
+
+        // A spurious re-poll must not accumulate observers.
+        assert!(fut.as_mut().poll(&mut cx).is_pending());
+        assert_eq!(object.signal_callback_count(), 1);
+
+        // Dropping the wait (timeout / thread death) withdraws it.
+        drop(fut);
+        assert_eq!(object.signal_callback_count(), 0);
+    }
 
     #[test]
     fn test_trait_with_dummy() {
