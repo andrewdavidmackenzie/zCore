@@ -628,12 +628,18 @@ impl Syscall<'_> {
         if count == 0 || count > 32 || !count.is_power_of_two() {
             return Err(ZxError::INVALID_ARGS);
         }
-        // Try to allocate hardware MSI vectors via the HAL.
-        // If no MSI controller is available, allocate with base_irq=0
-        // (software-only allocation for testing).
-        let base_irq = hal_impl::interrupt::msi_alloc_block(count as usize)
-            .map(|range| range.start)
-            .unwrap_or(0);
+        // Allocate hardware MSI vectors via the HAL. If the platform
+        // has no MSI controller (e.g. aarch64 GICv2 without an ITS),
+        // report NOT_SUPPORTED — matching Fuchsia. pci-bus then falls
+        // back to legacy INTx (virtio's PciBackend::ConfigureInterruptMode
+        // does exactly this). Previously this fabricated a software-only
+        // allocation with base_irq=0; drivers still proceeded to program
+        // the device's MSI-X table, and the kernel-side write to that
+        // BAR could fault-loop on aarch64 (#523 D2).
+        let base_irq = match hal_impl::interrupt::msi_alloc_block(count as usize) {
+            Ok(range) => range.start,
+            Err(_) => return Err(ZxError::NOT_SUPPORTED),
+        };
         let alloc = MsiAllocation::create(count, base_irq);
         // MSI allocation objects get BASIC rights (TRANSFER | DUPLICATE | WAIT | INSPECT).
         let handle = proc.add_handle(Handle::new(alloc, Rights::BASIC));

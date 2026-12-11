@@ -80,8 +80,8 @@ hal_fn_impl! {
 
         fn msi_alloc_block(requested_irqs: usize) -> DeviceResult<core::ops::Range<usize>> {
             // No MSI controller driver on aarch64 — the IrqScheme
-            // default returns NOT_SUPPORTED, which the syscall layer
-            // degrades to a software-only allocation.
+            // default returns NOT_SUPPORTED, which zx_msi_allocate now
+            // propagates so PCI drivers fall back to legacy INTx.
             crate::device_registry::all_irq()
                 .first()
                 .ok_or(hal::DeviceError::NotReady)?
