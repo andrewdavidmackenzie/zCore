@@ -314,12 +314,18 @@ fn shootdown(mask: u64, vpn: usize) {
         }
         let now = crate::timer::timer_now();
         if now >= deadline {
-            log::warn!(
+            // Lock-free write: this path holds SHOOTDOWN_LOCK and,
+            // in the fault path, the page-table lock. A blocking
+            // logger here can wedge on CONSOLE_WRITER (held by a CPU
+            // that is itself wedged) and then never reach the
+            // `break`, keeping the page-table lock forever. Observed
+            // live: `Bti.NoDelayedUnpin` hung with the shooter in
+            // this loop and no timeout line ever printed.
+            crate::console::console_write_fmt_early(format_args!(
                 "[tlb-shootdown] cpu{} timed out; unacked mask {:#x} — \
-                 a stale translation may persist",
-                my_cpu,
-                pending
-            );
+                 a stale translation may persist\n",
+                my_cpu, pending
+            ));
             break;
         }
         if now >= last_resent + core::time::Duration::from_millis(SHOOTDOWN_RESEND_MS) {

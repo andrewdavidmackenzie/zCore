@@ -750,7 +750,21 @@ impl Syscall<'_> {
                 // TODO: implement true ZX_VMO_CHILD_SNAPSHOT (full CoW
                 // clone with immutable parent). Currently treated as
                 // SNAPSHOT_AT_LEAST_ON_WRITE for non-pager VMOs.
-                warn!("vmo.create_child: SNAPSHOT treated as SNAPSHOT_AT_LEAST_ON_WRITE");
+                // Warn once, not per call: this is a known, expected
+                // approximation, and callers may create tens of
+                // thousands of snapshots (Bti.NoDelayedUnpin does
+                // 20k). Every warn takes the console lock with
+                // interrupts disabled, which floods the serial log
+                // and starves cross-CPU TLB shootdowns on a slow
+                // (CI) emulator.
+                static SNAPSHOT_WARNED: core::sync::atomic::AtomicBool =
+                    core::sync::atomic::AtomicBool::new(false);
+                if !SNAPSHOT_WARNED.swap(true, core::sync::atomic::Ordering::Relaxed) {
+                    warn!(
+                        "vmo.create_child: SNAPSHOT treated as \
+                         SNAPSHOT_AT_LEAST_ON_WRITE (warning once)"
+                    );
+                }
             } else if !options.contains(VmoCloneFlags::SNAPSHOT_AT_LEAST_ON_WRITE)
                 && !options.contains(VmoCloneFlags::SNAPSHOT_MODIFIED)
             {
