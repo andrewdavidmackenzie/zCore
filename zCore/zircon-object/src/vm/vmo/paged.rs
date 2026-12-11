@@ -691,14 +691,18 @@ impl VMObjectTrait for VMObjectPaged {
                 removed.push(state);
             }
         }
-        // Unmap decommitted pages from all mappings so stale PTEs
-        // don't return the old physical page data. The next access
-        // will page-fault and either re-commit or return zeros.
+        // Unmap the whole decommitted range from every mapping so
+        // stale PTEs don't return the old physical page data. One
+        // range_change per mapping, not one per page: each per-page
+        // unmap did its own cross-CPU TLB shootdown (an IPI round plus
+        // an ack wait), so decommitting 8-32 MB cost 0.5-1.0 s in
+        // ZX_VMO_OP_RANGE (#523 D2). The next access faults and either
+        // re-commits or returns zeros.
         let mut deferred = false;
-        for i in 0..page_count {
+        if page_count > 0 {
             for map in inner.mappings.iter() {
                 if let Some(map) = map.upgrade() {
-                    if map.range_change(start_page + i, 1, RangeChangeOp::Unmap) {
+                    if map.range_change(start_page, page_count, RangeChangeOp::Unmap) {
                         deferred = true;
                     }
                 }
