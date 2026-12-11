@@ -99,6 +99,7 @@ const TESTS: &[&str] = &[
     "vmo-discardable-test",
     "vmo-extra-test",
     "vmo-test",
+    "vmo-window-test",
     "wake-reports-test",
 ];
 
