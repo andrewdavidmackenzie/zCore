@@ -570,7 +570,7 @@ impl VMObjectTrait for VMObjectPaged {
 
     fn set_len(&self, len: usize) -> ZxResult {
         assert!(page_aligned(len));
-        let (old_parent, old_size, resize_deferred) = {
+        let (old_parent, old_size, resize_deferred, removed_frames, unmap_deferred) = {
             let (_guard, inner) = self.get_inner_mut();
             if inner.pin_count > 0 {
                 // Pager-backed VMOs can grow with pinned pages.
@@ -594,7 +594,7 @@ impl VMObjectTrait for VMObjectPaged {
                 }
             }
             let old_size = inner.size;
-            let (old_parent, resize_deferred) = inner.resize(len);
+            let (old_parent, resize_deferred, removed_frames) = inner.resize(len);
             // For pager-backed VMOs growing beyond old size, insert
             // zero markers for the extended pages so reads return
             // zeros without triggering pager requests.
@@ -608,20 +608,42 @@ impl VMObjectTrait for VMObjectPaged {
             // Unmap pages in mappings for the removed range. This
             // invalidates hardware page table entries so accesses to
             // the truncated region fault correctly.
+            let mut unmap_deferred = false;
             if len < old_size {
                 let start_page = len / PAGE_SIZE;
                 let removed_pages = (old_size - len) / PAGE_SIZE;
                 for map_weak in inner.mappings.iter() {
                     if let Some(map) = map_weak.upgrade() {
-                        map.range_change(start_page, removed_pages, RangeChangeOp::Unmap);
+                        if map.range_change(start_page, removed_pages, RangeChangeOp::Unmap) {
+                            // The invalidation applies at the deferred
+                            // drain; the frames must outlive it.
+                            unmap_deferred = true;
+                        }
                     }
                 }
             }
-            (old_parent, old_size, resize_deferred)
+            (
+                old_parent,
+                old_size,
+                resize_deferred,
+                removed_frames,
+                unmap_deferred,
+            )
         };
         // Drop old_parent and deferred Arcs after tree lock is released.
         drop(old_parent);
         drop(resize_deferred);
+        // Release the truncated frames only now that the mappings have
+        // been invalidated. If any unmap deferred, hand the frames to
+        // the deferred-unmap holder so the drain cannot apply the
+        // invalidation after the frames were recycled.
+        if unmap_deferred {
+            for state in removed_frames {
+                crate::vm::hold_frame_for_deferred_unmaps(state.take());
+            }
+        } else {
+            drop(removed_frames);
+        }
         let _ = old_size; // suppress unused warning
         Ok(())
     }
@@ -2633,14 +2655,28 @@ impl VMObjectPagedInner {
         }
     }
 
-    fn resize(&mut self, new_size: usize) -> (Option<Arc<VMObjectPaged>>, DeferredDrops) {
+    /// Truncate to `new_size`.
+    ///
+    /// Returns the frames removed by the truncation to the CALLER: the
+    /// caller unmaps the truncated range from every mapping and must
+    /// not release the frames before that unmap has been applied. A
+    /// frame freed while a stale PTE still maps it can be reallocated
+    /// and zeroed by its new owner, and the old mapping then reads
+    /// zeros — the #523 "reads-as-zeros" corruption family (Scudo
+    /// reports it as "corrupted chunk header ... chunk header is
+    /// zero" in a live userspace chunk).
+    fn resize(
+        &mut self,
+        new_size: usize,
+    ) -> (Option<Arc<VMObjectPaged>>, DeferredDrops, Vec<PageState>) {
         let mut old_parent = None;
         let mut deferred = DeferredDrops::default();
+        let mut removed_frames: Vec<PageState> = Vec::new();
         if new_size == 0 && new_size < self.size {
             // Decrement share_count for ALL visible parent pages
             // before clearing frames and detaching from parent.
             self.decrement_parent_share_counts(0, self.size / PAGE_SIZE);
-            self.frames.clear();
+            removed_frames.extend(core::mem::take(&mut self.frames).into_values());
             if let Some(parent) = self.parent.as_ref() {
                 deferred = parent.borrow_inner_mut().remove_child(&self.self_ref);
             }
@@ -2656,7 +2692,9 @@ impl VMObjectPagedInner {
             let mut unwanted = VecDeque::<usize>::new();
             let parent_end = (self.parent_limit - self.parent_offset) / PAGE_SIZE;
             for i in new_size / PAGE_SIZE..self.size / PAGE_SIZE {
-                self.decommit(i);
+                if let Some(state) = self.decommit(i) {
+                    removed_frames.push(state);
+                }
                 if parent_end > i {
                     unwanted.push_back(i + self.parent_offset / PAGE_SIZE);
                 }
@@ -2668,7 +2706,7 @@ impl VMObjectPagedInner {
             }
         }
         self.size = new_size;
-        (old_parent, deferred)
+        (old_parent, deferred, removed_frames)
     }
 
     fn is_contiguous(&self) -> bool {
@@ -2867,6 +2905,28 @@ mod tests {
     /// ~1.3 s per `ZX_INFO_PROCESS_VMOS` call under TCG because every
     /// index was visited. The fast path counts the committed frames in
     /// the range directly; this pins the exact counting semantics.
+    /// Shrinking a VMO must keep the retained pages intact and drop
+    /// the truncated ones; `set_len` now releases the removed frames
+    /// only after the mappings have been invalidated (a frame freed
+    /// under a live PTE is the #523 reads-as-zeros family).
+    #[test]
+    #[serial_test::serial]
+    fn resize_shrink_keeps_retained_pages_and_drops_the_rest() {
+        let pages = 4;
+        let vmo = VmObject::new_paged_with_resizable(true, pages);
+        for p in 0..pages {
+            vmo.test_write(p, p as u8 + 1);
+        }
+        assert_eq!(vmo.get_info().committed_bytes as usize, pages * PAGE_SIZE);
+
+        vmo.set_len(2 * PAGE_SIZE).unwrap();
+
+        assert_eq!(vmo.len(), 2 * PAGE_SIZE);
+        assert_eq!(vmo.get_info().committed_bytes as usize, 2 * PAGE_SIZE);
+        assert_eq!(vmo.test_read(0), 1);
+        assert_eq!(vmo.test_read(1), 2);
+    }
+
     #[test]
     #[serial_test::serial]
     fn committed_pages_in_range_counts_frames_of_parentless_vmo() {
