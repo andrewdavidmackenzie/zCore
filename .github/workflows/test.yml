@@ -366,7 +366,7 @@ jobs:
   fuchsia-test-aarch64:
     name: Fuchsia Test (aarch64)
     runs-on: ubuntu-24.04-arm
-    timeout-minutes: 15
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
         with:
@@ -384,6 +384,34 @@ jobs:
         run: test -f prebuilt/fuchsia/aarch64/fuchsia.zbi && test -f prebuilt/fuchsia/aarch64/userboot.elf && test -f prebuilt/fuchsia/aarch64/vdso.elf
       - name: Build Fuchsia aarch64 lane
         run: cargo zcore-build -m fuchsia-bringup.qemu-aarch64
+      - name: Run zCore D1 test (aarch64)
+        timeout-minutes: 20
+        run: make fuchsia-zcore-test
+
+  fuchsia-test-x86_64:
+    name: Fuchsia Test (x86_64)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@nightly
+        with:
+          components: rust-src, llvm-tools-preview
+          targets: x86_64-unknown-none
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: fuchsia-x86_64
+      - name: Install QEMU and OVMF
+        run: sudo apt-get update && sudo apt-get install -y qemu-system-x86 ovmf
+      - name: Verify Fuchsia x86_64 prebuilt
+        run: test -f prebuilt/fuchsia/x86_64/fuchsia.zbi && test -f prebuilt/fuchsia/x86_64/userboot.elf && test -f prebuilt/fuchsia/x86_64/vdso.elf
+      - name: Build Fuchsia x86_64 lane
+        run: cargo zcore-build -m fuchsia-bringup.qemu-x86_64
+      - name: Run zCore D1 test (x86_64)
+        timeout-minutes: 20
+        run: make fuchsia-zcore-test
 
   libc-test:
     name: Libc Test (aarch64, macOS)
