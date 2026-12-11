@@ -1066,9 +1066,12 @@ pub fn drain_deferred_interrupts() {
             continue;
         }
         inner.packet_id = d.port.push_interrupt(d.timestamp, d.key);
-        if interrupt.flags.contains(InterruptFlags::MASK_POSTWAIT) {
-            let _ = interrupt.trait_.mask();
-        }
+        // The level line is already masked in IRQ context by
+        // handle_interrupt (MASK_POSTWAIT). Masking again here would
+        // need a second unmask that never happens: ack() unmasks once,
+        // leaving the line permanently masked after the first IRQ.
+        // (#523 aarch64 D2: virtio-blk legacy INTx stopped after the
+        // first ack; fxfs I/O then blocked forever.)
         inner.timestamp = 0;
         inner.state = InterruptState::NeedAck;
     }
