@@ -213,23 +213,44 @@ const SHOOTDOWN_RESEND_MS: u64 = 500;
 
 #[cfg(not(feature = "libos"))]
 pub fn tlb_shootdown(table_phys: PhysAddr, vaddr: Option<usize>) {
-    use core::sync::atomic::Ordering;
-    if !TLB_SHOOTDOWN_SUPPORTED.load(Ordering::Acquire) {
-        return;
-    }
     let broadcast = match vaddr {
         None => true,
         Some(v) => v >= KERNEL_HALF_BASE,
     };
-    let my_cpu = crate::cpu::cpu_index();
-    // Broadcasts go ONLY to started CPUs (#967 review): a bit for an
-    // absent CPU could never be acked.
-    let mut mask = if broadcast {
+    let mask = if broadcast {
+        // Broadcasts go ONLY to started CPUs (#967 review): a bit for
+        // an absent CPU could never be acked.
         started_logical_mask()
     } else {
         active_cpus_for_table(table_phys)
     };
+    shootdown(mask, vaddr.unwrap_or(TLB_FLUSH_ALL));
+}
+
+/// Flush every CPU that currently has `table_phys` active — the
+/// batched-range equivalent of a full flush, WITHOUT broadcasting to
+/// CPUs that never had this table. A user address space is only
+/// active on the CPUs running its threads (usually one or two), while
+/// a broadcast wakes every CPU on the machine and waits for all of
+/// their acks — including CPUs inside long interrupt-disabled
+/// sections, which is where a batched unmap's seconds can go.
+#[cfg(not(feature = "libos"))]
+pub fn tlb_shootdown_table(table_phys: PhysAddr) {
+    shootdown(active_cpus_for_table(table_phys), TLB_FLUSH_ALL);
+}
+
+#[cfg(feature = "libos")]
+pub fn tlb_shootdown_table(_table_phys: PhysAddr) {}
+
+/// Send the shootdown IPIs and wait for every target's ack.
+fn shootdown(mask: u64, vpn: usize) {
+    use core::sync::atomic::Ordering;
+    if !TLB_SHOOTDOWN_SUPPORTED.load(Ordering::Acquire) {
+        return;
+    }
+    let my_cpu = crate::cpu::cpu_index();
     // Bitmap-width clamp for the self-exclusion shift.
+    let mut mask = mask;
     mask &= !(1u64 << my_cpu.min(63));
     // Resolve every target to its sendable APIC ID BEFORE touching
     // PENDING_ACK — un-started bits are dropped here, so the mask is
@@ -266,9 +287,7 @@ pub fn tlb_shootdown(table_phys: PhysAddr, vaddr: Option<usize>) {
     core::sync::atomic::fence(Ordering::SeqCst);
     // The reason entry is diagnostic only — the handler keys off
     // PENDING_ACK, not the queue.
-    let reason = crate::common::ipi::IpiReason::TlbShutdown {
-        vpn: vaddr.unwrap_or(TLB_FLUSH_ALL),
-    };
+    let reason = crate::common::ipi::IpiReason::TlbShutdown { vpn };
     for cpu in 0..SHOOTDOWN_BITMAP_CPUS {
         if final_mask & (1u64 << cpu) != 0 {
             // unwrap-safe: final_mask only contains translated bits.
@@ -339,8 +358,16 @@ pub fn tlb_shootdown_range(table_phys: PhysAddr, start_vaddr: usize, size: usize
             tlb_shootdown(table_phys, Some(vaddr));
             vaddr += GRANULE;
         }
-    } else {
+    } else if start_vaddr >= KERNEL_HALF_BASE {
+        // Kernel-half mappings live in the upper levels shared by
+        // every address space, and the per-CPU active-table record
+        // tracks USER tables — a table-scoped flush could miss a CPU.
+        // Keep the broadcast.
         tlb_shootdown(table_phys, None);
+    } else {
+        // One full flush, but only on the CPUs that have this table
+        // active (see tlb_shootdown_table).
+        tlb_shootdown_table(table_phys);
     }
 }
 

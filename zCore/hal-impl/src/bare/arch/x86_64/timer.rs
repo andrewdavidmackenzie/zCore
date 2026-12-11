@@ -1,5 +1,6 @@
 use core::time::Duration;
 
+use crate::imp::timer::MAX_TIMER_INTERVAL;
 use ::drivers::irq::x86::Apic;
 
 /// MSR address for IA32_TSC_DEADLINE.
@@ -49,6 +50,45 @@ pub fn init() {
         Apic::with_local_apic(|lapic| lapic.set_timer_divide(TimerDivide::Div1));
         Apic::with_local_apic(|lapic| lapic.enable_timer());
         set_oneshot_timer(timer_now() + Duration::from_millis(10));
+    }
+}
+
+/// Is this CPU's one-shot tick still armed (i.e. has it not fired
+/// since it was programmed)?
+///
+/// A lost tick matters because the timer is one-shot: if an interrupt
+/// is accepted but its handler never runs (the QEMU TCG halted-vCPU
+/// delivery race), `timer_tick` never re-arms it and the CPU keeps
+/// running tasks with no preemption at all. See
+/// `ensure_periodic_timer_armed`.
+pub fn timer_armed() -> bool {
+    if has_tsc_deadline() {
+        // The deadline MSR keeps the last written target after it
+        // fires, so "armed" means the target is still in the future.
+        let deadline =
+            unsafe { x86_64::registers::model_specific::Msr::new(IA32_TSC_DEADLINE).read() };
+        deadline != 0 && unsafe { core::arch::x86_64::_rdtsc() } < deadline
+    } else {
+        Apic::with_local_apic(|lapic| lapic.timer_current() != 0)
+    }
+}
+
+/// Re-arm this CPU's periodic tick if it has expired.
+///
+/// Called around every `hlt` (#967). The timer is one-shot and only
+/// re-armed from its own handler, so any lost timer interrupt
+/// (delivered-but-never-vectored under QEMU TCG, or an EOI of an
+/// abandoned in-service bit by the hlt recovery hook) permanently
+/// kills preemption on that CPU: the next CPU-bound user thread then
+/// spins forever and the test suite hangs (`ProcessTest.SuspendTwice`
+/// was caught live with the QEMU monitor showing LVTT one-shot,
+/// `current_count = 0`, while a user thread ran).
+///
+/// Idempotent: an already-armed tick is left untouched, so an idle
+/// CPU that keeps re-entering `hlt` does not postpone its tick.
+pub fn ensure_periodic_timer_armed() {
+    if !timer_armed() {
+        set_oneshot_timer(timer_now() + MAX_TIMER_INTERVAL);
     }
 }
 

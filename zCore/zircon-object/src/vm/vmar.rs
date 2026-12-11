@@ -2959,6 +2959,19 @@ impl VmMapping {
             let end = (vmo_offset_pages + inner.size / PAGE_SIZE).min(offset + len);
             if !(start..end).is_empty() {
                 let mut pg_table = self.page_table.lock();
+                if matches!(op, RangeChangeOp::Unmap) {
+                    // One batched range unmap: clears every PTE with only
+                    // local flushes and issues ONE cross-CPU shootdown for
+                    // the range. Per-page `unmap` here sent an IPI round
+                    // per page, so decommitting 8-32 MB took 0.5-1.0 s
+                    // (#523 D2). Unmapped pages in the range are skipped.
+                    let first = start - vmo_offset_pages;
+                    let count = end - start;
+                    pg_table
+                        .unmap_cont(inner.addr + first * PAGE_SIZE, count * PAGE_SIZE)
+                        .ignore()
+                        .unwrap();
+                }
                 for i in (start - vmo_offset_pages)..(end - vmo_offset_pages) {
                     match op {
                         RangeChangeOp::RemoveWrite => {
@@ -2978,9 +2991,8 @@ impl VmMapping {
                                     .unwrap();
                             }
                         }
-                        RangeChangeOp::Unmap => {
-                            pg_table.unmap(inner.addr + i * PAGE_SIZE).ignore().unwrap();
-                        }
+                        // Unmap was applied for the whole range above.
+                        RangeChangeOp::Unmap => {}
                     };
                 }
             }

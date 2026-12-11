@@ -18,33 +18,21 @@ hal_fn_impl! {
             // in-service with no EOI, blocking all pending interrupts
             // behind PPR). This is the OUTER hlt site (the runtime's
             // run_executor loop); the executor's idle path has the
-            // same check.
-            {
-                let mut stuck = 0u32;
-                ::drivers::irq::x86::Apic::with_local_apic(|lapic| {
-                    for reg in 0..8 {
-                        stuck |= lapic.isr_word(reg);
-                    }
-                    if stuck != 0 {
-                        lapic.eoi();
-                    }
-                });
-                // Log after the guard drops: the console logger polls
-                // the UART without a bound, and other CPUs needing
-                // EOI/timer/IPI must not spin behind it.
-                if stuck != 0 {
-                    error!(
-                        "[isr-stuck] CPU{}: in-service {:#x} without a handler at hlt — EOIed",
-                        super::cpu::cpu_id(),
-                        stuck
-                    );
-                }
-            }
+            // same check. #967: also re-arms the one-shot periodic
+            // tick if a lost timer interrupt left it expired.
+            super::recover_lost_interrupt_state();
             let enable = interrupts::are_enabled();
             interrupts::enable_and_hlt();
             if !enable {
                 interrupts::disable();
             }
+            // #967: the delivery race happens DURING the hlt, so a
+            // vector abandoned by it must be cleared (and the tick
+            // restored) before this CPU resumes task code — otherwise
+            // the next hlt is the first chance to notice, by which
+            // time a CPU-bound user thread may already be spinning
+            // with no preemption.
+            super::recover_lost_interrupt_state();
         }
 
         fn is_valid_irq(gsi: usize) -> bool {
