@@ -11,7 +11,7 @@ boot-method = "raw"
 default-product = "busybox"
 
 [qemu]
-machine = "virt"
+machine = "virt,highmem-ecam=off"
 cpu = "cortex-a72"
 memory = "2G"
 
