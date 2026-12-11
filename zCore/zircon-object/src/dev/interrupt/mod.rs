@@ -559,10 +559,25 @@ impl Interrupt {
             )),
             _ => return Err(ZxError::NOT_SUPPORTED),
         };
+        // Zircon's InterruptEventDispatcher forces auto-unmask-pre-wait
+        // and mask-post-wait for level-triggered lines
+        // (interrupt_event_dispatcher.cc: if tm == LEVEL ->
+        // INTERRUPT_UNMASK_PREWAIT | INTERRUPT_MASK_POSTWAIT).
+        // Without this a level-sensitive line (PCI INTx, etc.) is never
+        // masked in IRQ context: the GIC re-delivers it immediately and
+        // the deferred-delivery queue grows until the kernel OOMs
+        // (#523 aarch64 D2: virtio-block legacy INTx on IRQ 36).
+        let mut flags = InterruptFlags::empty();
+        if matches!(
+            mode,
+            InterruptOptions::MODE_LEVEL_LOW | InterruptOptions::MODE_LEVEL_HIGH
+        ) {
+            flags |= InterruptFlags::MASK_POSTWAIT | InterruptFlags::UNMASK_PREWAIT;
+        }
         let interrupt = Arc::new(Interrupt {
             base: KObjectBase::new(),
             has_vcpu: false,
-            flags: InterruptFlags::empty(),
+            flags,
             inner: Default::default(),
             trait_: EventInterrupt::new(vector),
             wait_event: KObjectBase::new(),
