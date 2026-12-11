@@ -51,6 +51,10 @@ pub fn init() {
         Apic::with_local_apic(|lapic| lapic.enable_timer());
         set_oneshot_timer(timer_now() + Duration::from_millis(10));
     }
+    // The TSC frequency is calibrated lazily by the first
+    // timer_now() call above; report it once from here (safe: not
+    // inside the logger's timestamp path).
+    super::cpu::report_tsc_detection();
 }
 
 /// Is this CPU's one-shot tick still armed (i.e. has it not fired

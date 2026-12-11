@@ -194,10 +194,19 @@ mod bitmap {
 
     pub fn frame_alloc(frame_count: usize, align_log2: usize) -> Option<PhysAddr> {
         use bitmap_allocator::BitAlloc;
-        let ret = FRAME_ALLOCATOR
-            .lock()
-            .alloc_contiguous(None, frame_count, align_log2)
-            .map(|idx| PhysAddr::new(idx << PAGE_BITS));
+        let ret = match crate::common::mem::frame_op(frame_count, align_log2) {
+            // Single unaligned frame: O(1) first-free-bit path. The
+            // contiguous search restarts at bit 0 and holds the frame
+            // lock for tens of ms under a fragmented map.
+            crate::common::mem::FrameOp::Single => FRAME_ALLOCATOR
+                .lock()
+                .alloc()
+                .map(|idx| PhysAddr::new(idx << PAGE_BITS)),
+            crate::common::mem::FrameOp::Contiguous => FRAME_ALLOCATOR
+                .lock()
+                .alloc_contiguous(None, frame_count, align_log2)
+                .map(|idx| PhysAddr::new(idx << PAGE_BITS)),
+        };
         log::trace!(
             "frame_alloc_contiguous(): {ret:x?} ~ {end_ret:x?}, align_log2={align_log2}",
             end_ret = ret.map(|x| x.0 + frame_count * (1 << PAGE_BITS)),
