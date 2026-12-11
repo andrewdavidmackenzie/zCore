@@ -26,9 +26,11 @@ hal_fn_impl! {
                     x86::io::outb(0x3F8, b);
                 }
             }
-            // Framebuffer console output.
+            // Framebuffer console output. Best-effort: this is the
+            // panic/early-console path, and blocking on FB_CONSOLE
+            // would defeat its purpose.
             #[cfg(feature = "fb-console")]
-            fb_console::write_str(s);
+            fb_console::write_str_best_effort(s);
         }
     }
 }

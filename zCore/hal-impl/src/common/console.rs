@@ -37,6 +37,26 @@ pub fn console_write_fmt(fmt: Arguments) {
     CONSOLE_WRITER.lock().write_fmt(fmt).unwrap();
 }
 
+/// Writes formatted data to the console WITHOUT taking `CONSOLE_WRITER`.
+///
+/// For contexts that must never block on the console lock: IRQ
+/// handlers, and code already holding a lock whose holder may have
+/// been the one interrupted while holding `CONSOLE_WRITER`. A blocked
+/// logger there wedges the CPU with interrupts disabled — e.g. a TLB
+/// shootdown timeout warning blocked on the console lock never reaches
+/// its `break`, so the shooter keeps the page-table lock forever.
+/// Output may interleave between CPUs; that is preferable to a deadlock.
+pub fn console_write_fmt_early(fmt: Arguments) {
+    struct EarlyWriter;
+    impl core::fmt::Write for EarlyWriter {
+        fn write_str(&mut self, s: &str) -> core::fmt::Result {
+            crate::hal_fn::console::console_write_early(s);
+            Ok(())
+        }
+    }
+    let _ = EarlyWriter.write_fmt(fmt);
+}
+
 // --- Console input ---
 
 /// Maximum capacity of the console input buffer.

@@ -59,9 +59,15 @@ impl Iommu {
         }
         let p_addr = vmo.commit_page(offset / PAGE_SIZE, flags)?;
         if vmo.is_paged() {
+            // One page per call: the caller needs each frame's ACTUAL
+            // address, and pages of a non-contiguous VMO are not
+            // adjacent (returning the whole range would make
+            // `map_into_iommu` synthesize `first + i*PAGE_SIZE`, i.e.
+            // wrong device addresses). The pinned VMO in the Bti tests
+            // is only 4 pages, so this is not the performance issue.
             Ok((p_addr.0, PAGE_SIZE))
         } else {
-            Ok((p_addr.0, pages(size)))
+            Ok((p_addr.0, pages(size) * PAGE_SIZE))
         }
     }
 

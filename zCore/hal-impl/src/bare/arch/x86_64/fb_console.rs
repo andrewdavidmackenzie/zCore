@@ -106,12 +106,27 @@ pub fn init() {
 
 /// Write a string to the framebuffer console.
 pub fn write_str(s: &str) {
-    let mut console = FB_CONSOLE.lock();
-    let console = match console.as_mut() {
-        Some(c) => c,
-        None => return,
-    };
+    let mut guard = FB_CONSOLE.lock();
+    if let Some(console) = guard.as_mut() {
+        write_locked(console, s);
+    }
+}
 
+/// Best-effort framebuffer write for deadlock-sensitive callers (the
+/// lock-free early console used by the panic handler and by the TLB
+/// shootdown timeout): skip the framebuffer if `FB_CONSOLE` is held.
+/// Serial output has already been emitted by the caller; blocking here
+/// could keep a shooter holding `SHOOTDOWN_LOCK` and the page-table
+/// lock forever.
+pub fn write_str_best_effort(s: &str) {
+    if let Some(mut guard) = FB_CONSOLE.try_lock() {
+        if let Some(console) = guard.as_mut() {
+            write_locked(console, s);
+        }
+    }
+}
+
+fn write_locked(console: &mut FbConsole, s: &str) {
     for byte in s.bytes() {
         // Suppress ANSI escape sequences (e.g. "\x1b[31m" color codes).
         // Format: ESC [ <parameter bytes 0x30-0x3F>* <final byte 0x40-0x7E>
