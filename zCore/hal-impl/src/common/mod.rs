@@ -7,6 +7,7 @@ pub(super) mod defs;
 pub(super) mod future;
 pub(super) mod mem;
 pub(super) mod thread;
+pub mod tsc;
 pub(super) mod vdso;
 pub(super) mod vm;
 
