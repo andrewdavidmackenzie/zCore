@@ -63,6 +63,42 @@ fn alignment_vmar_map_test() {
     vmar.unmap(addr, PAGE_SIZE).unwrap();
 }
 
+/// #523 D2: `zx_vmar_map` must not eagerly commit the mapped pages.
+///
+/// Fuchsia maps lazily. Committing every page at map time allocates and
+/// zeroes a frame (plus installs a PTE and flushes the TLB) per page,
+/// so a large mapping (Scudo arenas, netstack buffers, blob caches) cost
+/// tens of milliseconds inside one syscall and monopolised its CPU.
+///
+/// libos keeps the eager commit because the host process cannot
+/// demand-fault into zCore's page-fault path.
+fn map_does_not_commit_pages() {
+    let _ctx = TestContext::new();
+    let job = Job::new_parentless_job();
+    let proc = Process::create(&job, "lazy-map").unwrap();
+    let vmar = proc.vmar();
+
+    let pages = 64;
+    let vmo = VmObject::new_paged(pages);
+    assert_eq!(vmo.get_info().committed_bytes, 0);
+
+    let flags = MMUFlags::READ | MMUFlags::WRITE;
+    let addr = vmar
+        .map(None, vmo.clone(), 0, pages * PAGE_SIZE, flags)
+        .unwrap();
+    assert_eq!(addr % PAGE_SIZE, 0);
+
+    if cfg!(target_os = "none") {
+        assert_eq!(
+            vmo.get_info().committed_bytes,
+            0,
+            "zx_vmar_map must not commit pages (they fault in on access)"
+        );
+    }
+
+    vmar.unmap(addr, pages * PAGE_SIZE).unwrap();
+}
+
 /// C++: TEST(Vmar, AllocateAtLowAddressTest)
 /// Allocate at the lowest offset in the VMAR and verify address.
 fn allocate_at_low_address_test() {
@@ -1389,6 +1425,7 @@ pub fn run_all() {
     invalid_args_test();
     map_in_compact_test();
     map_in_upper_limit_test();
+    map_does_not_commit_pages();
     map_over_destroyed_test();
     map_range_stream_size_wraparound();
     map_specific_overwrite_test();
