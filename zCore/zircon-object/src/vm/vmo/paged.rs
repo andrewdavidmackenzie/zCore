@@ -2475,6 +2475,27 @@ impl VMObjectPagedInner {
         }
         let end_idx = end_idx.min(pages);
         let mut result = Attribution::default();
+        if end_idx <= start_idx {
+            return result;
+        }
+
+        // Fast path: a node with no parent can only attribute its own
+        // frames. Walk the frame map (cost proportional to committed
+        // pages) instead of the byte range (cost proportional to the
+        // VMO size). The old per-page loop made `ZX_INFO_VMO` /
+        // `ZX_INFO_PROCESS` cost seconds for a multi-GB VMO with a
+        // small committed set, while holding the VMO lock and stalling
+        // every page fault and mapping on it.
+        //
+        // The result is identical: a parent-less node has no frames
+        // outside `self.frames`, so a page either has a local frame
+        // (share_count + 1) or contributes nothing.
+        if self.parent.is_none() {
+            for (_idx, page) in self.frames.range(start_idx..end_idx) {
+                result.add_page((page.share_count as u64) + 1);
+            }
+            return result;
+        }
 
         for i in start_idx..end_idx {
             // Case 1: local frame in this (visible) leaf node.
@@ -2963,6 +2984,36 @@ mod tests {
         child.test_write(1, 9);
         assert_eq!(child.committed_pages_in_range(0, 2), 2);
         assert_eq!(child.committed_pages_in_range(1, 2), 1);
+    }
+
+    /// A parent-less VMO's attribution must be proportional to its
+    /// *committed* pages, not to its size.
+    ///
+    /// `ZX_INFO_VMO` (and task stats, which attribute every mapping)
+    /// used to loop over every page index, doing a frame-map lookup
+    /// and a parent-chain walk each — seconds under the VMO lock for a
+    /// multi-GB sparse VMO, stalling every fault and mapping on it.
+    #[test]
+    #[serial_test::parallel]
+    fn attribution_cost_scales_with_committed_pages() {
+        // 1 GiB = 256 K page indices; one committed page.
+        let vmo = VmObject::new_paged(1024 * 1024 * 1024);
+        vmo.test_write(0, 0x5a);
+
+        let start = std::time::Instant::now();
+        let info = vmo.get_info();
+        let elapsed = start.elapsed();
+
+        assert_eq!(info.committed_bytes, PAGE_SIZE as u64);
+        assert_eq!(info.committed_private_bytes, PAGE_SIZE as u64);
+        assert_eq!(info.committed_scaled_bytes, PAGE_SIZE as u64);
+        // The frame-map walk is O(1) here (microseconds); the per-index
+        // walk is O(256 K) and takes seconds in a debug build.
+        assert!(
+            elapsed < std::time::Duration::from_millis(100),
+            "ZX_INFO_VMO on a sparse 1 GiB VMO took {elapsed:?}; attribution \
+             must walk committed frames, not page indices"
+        );
     }
 
     #[test]
