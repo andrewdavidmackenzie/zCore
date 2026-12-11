@@ -29,7 +29,7 @@ use naive_timer::Timer;
 /// preemption). Even when no software timers are pending, we ensure
 /// the hardware fires at least every 10ms so the executor can
 /// re-evaluate task priorities.
-const MAX_TIMER_INTERVAL: Duration = Duration::from_millis(10);
+pub(crate) const MAX_TIMER_INTERVAL: Duration = Duration::from_millis(10);
 
 static NAIVE_TIMER: spin::Lazy<IrqLock<Timer>> = spin::Lazy::new(|| IrqLock::new(Timer::default()));
 

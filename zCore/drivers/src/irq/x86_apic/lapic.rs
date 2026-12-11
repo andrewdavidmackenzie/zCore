@@ -187,6 +187,14 @@ impl LocalApic {
         unsafe { self.inner.set_timer_divide(divide) }
     }
 
+    /// Current value of the initial-count timer (one-shot mode). Zero
+    /// means the programmed tick has expired (or the timer is idle).
+    pub fn timer_current(&mut self) -> u32 {
+        // SAFETY: reads this CPU's local APIC timer count through an
+        // exclusively-held object.
+        unsafe { self.inner.timer_current() }
+    }
+
     pub fn set_timer_initial(&mut self, initial: u32) {
         // SAFETY: writes this CPU's CPU-local timer registers.
         unsafe { self.inner.set_timer_initial(initial) }
