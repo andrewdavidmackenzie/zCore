@@ -87,8 +87,19 @@ pub fn timer_armed() -> bool {
 /// Idempotent: an already-armed tick is left untouched, so an idle
 /// CPU that keeps re-entering `hlt` does not postpone its tick.
 pub fn ensure_periodic_timer_armed() {
+    // Mask interrupts across the check and the re-arm. If a timer
+    // interrupt landed between them, its handler would arm the next
+    // tick and this write would then postpone that live tick
+    // (delaying software timers due before it). Restore the prior
+    // state — callers may already be in an interrupt-disabled
+    // section (e.g. the pre-hlt hook under an IrqLock).
+    let irq_was_enabled = crate::interrupt::intr_get();
+    crate::interrupt::intr_off();
     if !timer_armed() {
         set_oneshot_timer(timer_now() + MAX_TIMER_INTERVAL);
+    }
+    if irq_was_enabled {
+        crate::interrupt::intr_on();
     }
 }
 
