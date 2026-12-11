@@ -464,6 +464,18 @@ impl VMObjectTrait for VMObjectPaged {
             block_size_log2: PAGE_SIZE_LOG2 as u8,
         };
         let mut unwanted = VecDeque::new();
+        // Pages whose PTEs must be invalidated, as contiguous
+        // (start_page, page_count) runs. Collected and applied once
+        // after the loop: unmapping one page at a time issued a
+        // cross-CPU TLB shootdown per page, so ZERO of 8-32 MB cost
+        // 0.5-1.0 s (#523 D2).
+        let mut unmap_runs: alloc::vec::Vec<(usize, usize)> = alloc::vec::Vec::new();
+        let mut removed_frames: alloc::vec::Vec<PageState> = alloc::vec::Vec::new();
+        let push_unmap =
+            |page: usize, runs: &mut alloc::vec::Vec<(usize, usize)>| match runs.last_mut() {
+                Some((start, count)) if *start + *count == page => *count += 1,
+                _ => runs.push((page, 1)),
+            };
         for block in iter {
             //let paddr = self.commit_page(block.block, MMUFlags::READ)?;
             if block.len() == PAGE_SIZE && !inner.is_contiguous() {
@@ -484,12 +496,9 @@ impl VMObjectTrait for VMObjectPaged {
                     // reflect that this VMO no longer references it.
                     // Walk up to find the hidden node that owns the page.
                     inner.decrement_parent_share_counts(block.block, block.block + 1);
-                    // Unmap so subsequent accesses see the zero marker.
-                    for map in inner.mappings.iter() {
-                        if let Some(map) = map.upgrade() {
-                            map.range_change(block.block, 1, RangeChangeOp::Unmap);
-                        }
-                    }
+                    // Unmap so subsequent accesses see the zero marker
+                    // (batched below).
+                    push_unmap(block.block, &mut unmap_runs);
                     continue;
                 }
                 // Page has a local frame — need to handle it.
@@ -519,29 +528,36 @@ impl VMObjectTrait for VMObjectPaged {
                         inner.zero_markers.insert(block.block);
                     }
                     unwanted.push_back(block.block + inner.parent_offset / PAGE_SIZE);
-                    let removed = inner.frames.remove(&block.block);
-                    let mut deferred = false;
-                    for map in inner.mappings.iter() {
-                        if let Some(map) = map.upgrade() {
-                            if map.range_change(block.block, 1, RangeChangeOp::Unmap) {
-                                deferred = true;
-                            }
-                        }
+                    if let Some(state) = inner.frames.remove(&block.block) {
+                        removed_frames.push(state);
                     }
-                    // #523: hold the removed frame if any unmap
-                    // deferred — the stale PTE must not outlive the
-                    // frame's ownership.
-                    if deferred {
-                        if let Some(state) = removed {
-                            crate::vm::hold_frame_for_deferred_unmaps(state.take());
-                        }
-                    }
-                    // else: `removed` drops here — PTEs invalidated.
+                    push_unmap(block.block, &mut unmap_runs);
                 }
             } else if inner.committed_pages_in_range(block.block, block.block + 1) != 0 {
                 // check whether this page is initialized, otherwise nothing should be done
                 let paddr = inner.commit_page(block.block, MMUFlags::WRITE)?;
                 hal_impl::mem::pmem_zero(paddr + block.begin, block.len());
+            }
+        }
+        // Apply the batched PTEs invalidation: one range_change per
+        // contiguous run and mapping.
+        if !unmap_runs.is_empty() {
+            let mut deferred = false;
+            for (start, count) in &unmap_runs {
+                for map in inner.mappings.iter() {
+                    if let Some(map) = map.upgrade() {
+                        if map.range_change(*start, *count, RangeChangeOp::Unmap) {
+                            deferred = true;
+                        }
+                    }
+                }
+            }
+            // #523: hold every removed frame if any unmap deferred —
+            // a stale PTE must not outlive the frame's ownership.
+            if deferred {
+                for state in removed_frames.drain(..) {
+                    crate::vm::hold_frame_for_deferred_unmaps(state.take());
+                }
             }
         }
         inner.release_unwanted_pages_in_parent(unwanted);
@@ -691,14 +707,18 @@ impl VMObjectTrait for VMObjectPaged {
                 removed.push(state);
             }
         }
-        // Unmap decommitted pages from all mappings so stale PTEs
-        // don't return the old physical page data. The next access
-        // will page-fault and either re-commit or return zeros.
+        // Unmap the whole decommitted range from every mapping so
+        // stale PTEs don't return the old physical page data. One
+        // range_change per mapping, not one per page: each per-page
+        // unmap did its own cross-CPU TLB shootdown (an IPI round plus
+        // an ack wait), so decommitting 8-32 MB cost 0.5-1.0 s in
+        // ZX_VMO_OP_RANGE (#523 D2). The next access faults and either
+        // re-commits or returns zeros.
         let mut deferred = false;
-        for i in 0..page_count {
+        if page_count > 0 {
             for map in inner.mappings.iter() {
                 if let Some(map) = map.upgrade() {
-                    if map.range_change(start_page + i, 1, RangeChangeOp::Unmap) {
+                    if map.range_change(start_page, page_count, RangeChangeOp::Unmap) {
                         deferred = true;
                     }
                 }
