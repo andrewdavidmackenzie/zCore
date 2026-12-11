@@ -330,15 +330,21 @@ jobs:
   zircon-core-tests-x86:
     name: Zircon Core Tests (x86_64)
     runs-on: ubuntu-latest
-    # #523: the suite's TCG runtime is bimodal — ~25 min when the
-    # runner is fast, up to ~75 min when the 8-vCPU guest is
-    # oversubscribed on a contended shared runner (the wake/dispatch
-    # latency per channel round-trip rises ~10x; slow tests like
-    # SchedulerProfileTest.DeadlinePiUtilizationPanicRepro degrade
-    # from ~400s to ~3000s). 4h covers the worst observed instance
-    # with margin; genuinely hung tests still fail at the QEMU
-    # timeout with full diagnostics.
-    timeout-minutes: 240
+    # #523: the suite's TCG runtime is bimodal. Measured over 127
+    # successful jobs: p50 38 min, p90 62 min, and a slow tail up to
+    # 107m41s on the "Run core-tests" step (whole job 111m04s) when
+    # the 8-vCPU guest is oversubscribed on a contended shared runner
+    # (the wake/dispatch latency per channel round-trip rises ~10x;
+    # slow tests like SchedulerProfileTest.DeadlinePiUtilizationPanicRepro
+    # degrade from ~400s to ~3000s). Hangs are real and common: 52 of
+    # 200 recent jobs sat until the QEMU timeout, so the in-guest limit
+    # is what makes a hang expensive.
+    #
+    # 135 min = build (~2-3 min) + CORE_TESTS_TIMEOUT (110 min) + margin.
+    # CORE_TESTS_TIMEOUT=6600 is the smallest round limit that keeps
+    # every observed passing run (slowest 107m41s); 100 min would fail
+    # the two ~107-minute outliers, 90 min would fail 9 of 126.
+    timeout-minutes: 135
     steps:
       - uses: actions/checkout@v4
         with:
@@ -361,7 +367,22 @@ jobs:
         run: make core-tests-build
 
       - name: Run core-tests
-        run: make core-tests CORE_TESTS_TIMEOUT=7200
+        run: make core-tests CORE_TESTS_TIMEOUT=6600
+
+      # A hung run's value is in the guest log: the last test started,
+      # the [stuck] task dumps and the kernel diagnostics. Without this
+      # the job log is truncated to the tail and the evidence is lost
+      # with the runner.
+      - name: Upload core-tests log on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: core-tests-x86_64-log
+          path: |
+            /tmp/qemu-core-tests.log
+            /tmp/qemu-core-tests.log.clean
+          if-no-files-found: ignore
+          retention-days: 7
 
   fuchsia-test-aarch64:
     name: Fuchsia Test (aarch64)
