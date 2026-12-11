@@ -225,13 +225,20 @@ impl<L: PageTableLevel, PTE: GenericPTE> PageTableImpl<L, PTE> {
     /// per-page ([`GenericPageTable::unmap`]) or batched
     /// ([`GenericPageTable::unmap_cont`]).
     fn unmap_local(&mut self, vaddr: VirtAddr) -> PagingResult<(PhysAddr, PageSize)> {
+        let r = self.unmap_local_noflush(vaddr)?;
+        crate::vm::flush_tlb(Some(vaddr));
+        Ok(r)
+    }
+
+    /// Clear one PTE without the local TLB flush; the caller owns the
+    /// flush (used by the batched range unmap).
+    fn unmap_local_noflush(&mut self, vaddr: VirtAddr) -> PagingResult<(PhysAddr, PageSize)> {
         let (entry, size) = self.get_entry_mut(vaddr)?;
         if entry.is_unused() {
             return Err(PagingError::NotMapped);
         }
         let paddr = entry.addr();
         entry.clear();
-        crate::vm::flush_tlb(Some(vaddr));
         Ok((paddr, size))
     }
 }
@@ -248,6 +255,16 @@ impl<L: PageTableLevel, PTE: GenericPTE> GenericPageTable for PageTableImpl<L, P
         }
         entry.set_addr(PhysAddr::new(page.size.align_down(paddr.0)));
         entry.set_flags(flags, page.size.is_huge());
+        // Installing a PTE where none existed needs no local
+        // invalidation on x86_64: `get_entry_mut_or_create` above
+        // errors on an existing entry, so no leaf translation for
+        // `vaddr` can be cached. A stale *paging-structure* cache entry
+        // for a newly created intermediate table yields a spurious
+        // fault that resolves on retry. Skipping it removes one INVPG
+        // per page from the eager-map path (thousands per large
+        // mapping, expensive under TCG). Other arches may cache
+        // translation faults and must invalidate.
+        #[cfg(not(target_arch = "x86_64"))]
         crate::vm::flush_tlb(Some(page.vaddr));
         trace!(
             "PageTable map: {:x?} -> {:x?}, flags={:?} in {:#x?}",
@@ -314,10 +331,20 @@ impl<L: PageTableLevel, PTE: GenericPTE> GenericPageTable for PageTableImpl<L, P
     /// (per-page shootdowns would multiply the IPI rounds by the page
     /// count; a full-mapping unmap can be thousands of pages).
     fn unmap_cont(&mut self, start_vaddr: VirtAddr, size: usize) -> PagingResult {
+        // A whole-TLB flush costs more than a few page invalidations,
+        // so only batch the local flush for large ranges.
+        const BATCH_LOCAL_FLUSH_PAGES: usize = 64;
+        const GRANULE: usize = 4096; // smallest page size on every arch
+        let batch_local = size / GRANULE > BATCH_LOCAL_FLUSH_PAGES;
         let mut vaddr = start_vaddr;
         let end_vaddr = vaddr + size;
         while vaddr < end_vaddr {
-            let page_size = match self.unmap_local(vaddr) {
+            let unmapped = if batch_local {
+                self.unmap_local_noflush(vaddr)
+            } else {
+                self.unmap_local(vaddr)
+            };
+            let page_size = match unmapped {
                 Ok((_, s)) => {
                     assert!(s.is_aligned(vaddr));
                     s as usize
@@ -327,6 +354,13 @@ impl<L: PageTableLevel, PTE: GenericPTE> GenericPageTable for PageTableImpl<L, P
             };
             vaddr += page_size;
             assert!(vaddr <= end_vaddr);
+        }
+        // One local flush for a large range. `tlb_shootdown_range`
+        // reaches the OTHER CPUs only (the sender is excluded), so the
+        // local TLB must be flushed here; the per-page flush cost one
+        // INVPG per page for every unmapped range.
+        if batch_local {
+            crate::vm::flush_tlb(None);
         }
         crate::common::vm::tlb_shootdown_range(self.table_phys(), start_vaddr, size);
         Ok(())
