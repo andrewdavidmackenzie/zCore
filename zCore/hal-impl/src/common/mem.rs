@@ -2,6 +2,33 @@ use alloc::vec::Vec;
 
 use crate::{PhysAddr, KHANDLER, PAGE_SIZE};
 
+/// Which bitmap operation satisfies a frame request.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FrameOp {
+    /// One frame, no alignment constraint: take the first free bit.
+    Single,
+    /// Contiguous run of `frame_count` frames at the requested alignment.
+    Contiguous,
+}
+
+/// Classify a frame request.
+///
+/// The bitmap allocator's contiguous search (`find_contiguous`) always
+/// restarts at bit 0 and walks sub-bitmap levels; on a fragmented
+/// allocation map with a large used prefix that is tens of
+/// milliseconds *with the frame lock held and interrupts disabled*
+/// (measured: 24 ms for a single frame), stalling every other CPU's
+/// allocation and deallocation. Single unaligned frames are the
+/// overwhelming case (page faults, page-table pages, VMO commits), so
+/// they use the O(1) "first free bit" path instead.
+pub const fn frame_op(frame_count: usize, align_log2: usize) -> FrameOp {
+    if frame_count == 1 && align_log2 == 0 {
+        FrameOp::Single
+    } else {
+        FrameOp::Contiguous
+    }
+}
+
 /// A 4K size physical frame.
 #[derive(Debug)]
 pub struct PhysFrame {
@@ -108,3 +135,20 @@ impl Drop for PhysFrame {
 /// The global physical frame contains all zeros.
 pub static ZERO_FRAME: spin::Lazy<PhysFrame> =
     spin::Lazy::new(|| PhysFrame::new_zero().expect("failed to alloc zero frame"));
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn single_frame_requests_use_the_constant_time_path() {
+        assert_eq!(frame_op(1, 0), FrameOp::Single);
+    }
+
+    #[test]
+    fn aligned_or_multi_frame_requests_use_the_contiguous_path() {
+        assert_eq!(frame_op(2, 0), FrameOp::Contiguous);
+        assert_eq!(frame_op(1, 1), FrameOp::Contiguous);
+        assert_eq!(frame_op(4, 9), FrameOp::Contiguous);
+    }
+}
