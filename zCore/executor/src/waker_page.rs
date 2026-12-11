@@ -324,12 +324,12 @@ impl WakerTarget {
         // every 50k wakes on a slot so the storm's wake source is
         // named in the serial log.
         if count > 0 && count.is_multiple_of(50_000) {
-            error!(
-                "[wake-storm] slot={} wake_count={} last source: {}",
+            lock::early_error_fmt(format_args!(
+                "[wake-storm] slot={} wake_count={} last source: {}\n",
                 inner.idx,
                 count,
                 core::panic::Location::caller()
-            );
+            ));
         }
         crate::ipi_wakeup(inner.page.owner_cpu());
     }

@@ -339,20 +339,20 @@ impl TaskCollection {
     /// the frozen CPU) are skipped and reported — never waited on.
     pub fn force_dump_stuck_state_irqsafe(&self) {
         use core::sync::atomic::Ordering;
-        error!(
-            "[stuck-irq] cpu={} task_num={} (lock-free view)",
+        lock::early_error_fmt(format_args!(
+            "[stuck-irq] cpu={} task_num={} (lock-free view)\n",
             self.cpu_id,
             self.task_num.load(Ordering::Relaxed)
-        );
+        ));
         for priority in 0..MAX_PRIORITY {
             // try_lock: the frozen CPU may hold this mutex mid-scan —
             // blocking here with interrupts disabled would extend the
             // freeze to this (healthy) CPU.
             let Some(inner) = self.future_collections[priority].try_lock() else {
-                error!(
-                    "[stuck-irq] prio {} collection busy (held by the frozen CPU?) — skipped",
+                lock::early_error_fmt(format_args!(
+                    "[stuck-irq] prio {} collection busy (held by the frozen CPU?) — skipped\n",
                     priority
-                );
+                ));
                 continue;
             };
             for (slab_key, task) in inner.slab.iter() {
@@ -367,15 +367,15 @@ impl TaskCollection {
                     ),
                     None => (0, 0, 0),
                 };
-                error!(
-                    "[stuck-irq] key={:#x} id={} polls={} notified={} dropped={} borrowed={}",
+                lock::early_error_fmt(format_args!(
+                    "[stuck-irq] key={:#x} id={} polls={} notified={} dropped={} borrowed={}\n",
                     full_key,
                     task.id,
                     task.poll_count.load(Ordering::Relaxed),
                     n,
                     d,
                     b
-                );
+                ));
             }
         }
     }

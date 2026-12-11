@@ -453,15 +453,18 @@ pub fn watchdog_tick() {
             if tasks == 0 && weak == 0 {
                 continue; // legitimately idle
             }
-            error!(
-                "[frozen] cpu={} scan#{} tasks={} last_polled_task={} weak={} found={}",
+            // Lock-free: this runs in the timer IRQ. A blocking logger
+            // here can wedge on the console lock held by a CPU we are
+            // reporting, freezing the reporter too.
+            lock::early_error_fmt(format_args!(
+                "[frozen] cpu={} scan#{} tasks={} last_polled_task={} weak={} found={}\n",
                 cpu,
                 scan_now,
                 tasks,
                 stats.last_polled_task.load(AtOrd::Relaxed),
                 weak,
                 found
-            );
+            ));
             // #967 hang hunt: the frozen CPU's scan is stuck, so the
             // periodic [stuck] dump (gated on scan count) can never
             // fire from that CPU. Dump the frozen collection's tasks
