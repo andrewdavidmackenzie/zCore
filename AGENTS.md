@@ -373,6 +373,40 @@ The 135 MB `core/fxfs.sparse.blk` exceeds GitHub's 100 MB per-file
 limit, so it is imported locally (`make fuchsia-import-core`) and not
 committed; the bringup prebuilts are committed.
 
+#### aarch64 variant
+
+Same `fuchsia-bringup.qemu-aarch64` product config, with the aarch64
+core ZBI:
+
+```bash
+USERSPACE_ZBI=$PWD/prebuilt/fuchsia/aarch64/core/fuchsia.zbi \
+  cargo xtask bin -m fuchsia-bringup.qemu-aarch64
+python3 tools/scripts/sparse-to-raw.py \
+  prebuilt/fuchsia/aarch64/core/fxfs.sparse.blk /tmp/core-fxfs.img
+```
+
+Boot `target/fuchsia-bringup.qemu-aarch64/release/kernel.bin` on
+`-machine virt,highmem-ecam=off` (already the board default) with the
+raw image attached as a PCI virtio device:
+
+```bash
+-drive if=none,id=hd0,file=/tmp/core-fxfs.img,format=raw \
+-device virtio-blk-pci,drive=hd0 \
+-netdev user,id=net0 -device virtio-net-pci,netdev=net0
+```
+
+`highmem-ecam=off` is required: QEMU ≥9 otherwise puts PCIe ECAM at
+`0x40_10000000`, while the `qemu-arm64` board driver hardcodes
+`0x3f000000`. Without it `bus-pci` enumerates no devices and the
+composite-node/virtio path never runs. aarch64 has no MSI controller
+(GICv2, no ITS), so `zx_msi_allocate` returns `NOT_SUPPORTED` and
+virtio falls back to legacy INTx.
+
+`core.qemu-arm64` also pulls `//src/chromium:web_engine`, which has no
+arm64 prebuilts in this checkout. For local artifact builds only, drop
+it from `products/core/BUILD.bazel` (`CACHE_PACKAGES`) and
+`products/core/core_bazel_inputs.gni`.
+
 Note on the fork's bootstrap: a public checkout cannot fetch
 `fuchsia_internal/*` packages (auth-only driver firmware/test data), and
 CIPD package names use `<os>-<arch>` (`linux-amd64`, `mac-amd64`) while
