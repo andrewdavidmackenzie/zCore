@@ -369,6 +369,21 @@ jobs:
       - name: Run core-tests
         run: make core-tests CORE_TESTS_TIMEOUT=6600
 
+      # A hung run's value is in the guest log: the last test started,
+      # the [stuck] task dumps and the kernel diagnostics. Without this
+      # the job log is truncated to the tail and the evidence is lost
+      # with the runner.
+      - name: Upload core-tests log on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: core-tests-x86_64-log
+          path: |
+            /tmp/qemu-core-tests.log
+            /tmp/qemu-core-tests.log.clean
+          if-no-files-found: ignore
+          retention-days: 7
+
   fuchsia-test-aarch64:
     name: Fuchsia Test (aarch64)
     runs-on: ubuntu-24.04-arm
