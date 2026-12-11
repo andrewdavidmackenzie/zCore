@@ -544,13 +544,11 @@ impl VMObjectTrait for VMObjectPaged {
         if !unmap_runs.is_empty() {
             let mut deferred = false;
             for (start, count) in &unmap_runs {
-                for map in inner.mappings.iter() {
-                    if let Some(map) = map.upgrade() {
-                        if map.range_change(*start, *count, RangeChangeOp::Unmap) {
-                            deferred = true;
-                        }
+                crate::vm::vmar::for_each_live_mapping(&inner.mappings, |map| {
+                    if map.range_change(*start, *count, RangeChangeOp::Unmap) {
+                        deferred = true;
                     }
-                }
+                });
             }
             // #523: hold every removed frame if any unmap deferred —
             // a stale PTE must not outlive the frame's ownership.
@@ -738,13 +736,11 @@ impl VMObjectTrait for VMObjectPaged {
         // re-commits or returns zeros.
         let mut deferred = false;
         if page_count > 0 {
-            for map in inner.mappings.iter() {
-                if let Some(map) = map.upgrade() {
-                    if map.range_change(start_page, page_count, RangeChangeOp::Unmap) {
-                        deferred = true;
-                    }
+            crate::vm::vmar::for_each_live_mapping(&inner.mappings, |map| {
+                if map.range_change(start_page, page_count, RangeChangeOp::Unmap) {
+                    deferred = true;
                 }
-            }
+            });
         }
         if deferred {
             for state in removed {
@@ -1024,20 +1020,16 @@ impl VMObjectTrait for VMObjectPaged {
 
     fn range_change_unmap(&self, page_idx: usize, count: usize) {
         let (_guard, inner) = self.get_inner();
-        for map in inner.mappings.iter() {
-            if let Some(map) = map.upgrade() {
-                map.range_change(page_idx, count, RangeChangeOp::Unmap);
-            }
-        }
+        crate::vm::vmar::for_each_live_mapping(&inner.mappings, |map| {
+            map.range_change(page_idx, count, RangeChangeOp::Unmap);
+        });
     }
 
     fn range_change_remove_write(&self, page_idx: usize, count: usize) {
         let (_guard, inner) = self.get_inner();
-        for map in inner.mappings.iter() {
-            if let Some(map) = map.upgrade() {
-                map.range_change(page_idx, count, RangeChangeOp::RemoveWrite);
-            }
-        }
+        crate::vm::vmar::for_each_live_mapping(&inner.mappings, |map| {
+            map.range_change(page_idx, count, RangeChangeOp::RemoveWrite);
+        });
     }
 
     fn is_page_pinned(&self, page_idx: usize) -> bool {
@@ -1067,13 +1059,11 @@ impl VMObjectTrait for VMObjectPaged {
             // a stale PTE over a PMM-reusable (re-zeroed) frame
             // (#523 sandbox-race: userspace reads-as-zeros).
             let mut deferred = false;
-            for map in inner.mappings.iter() {
-                if let Some(map) = map.upgrade() {
-                    if map.range_change(page_idx, 1, RangeChangeOp::Unmap) {
-                        deferred = true;
-                    }
+            crate::vm::vmar::for_each_live_mapping(&inner.mappings, |map| {
+                if map.range_change(page_idx, 1, RangeChangeOp::Unmap) {
+                    deferred = true;
                 }
-            }
+            });
             if deferred {
                 crate::vm::hold_frame_for_deferred_unmaps(state.take());
             }
@@ -1094,11 +1084,9 @@ impl VMObjectTrait for VMObjectPaged {
 
     fn unmap_mappings(&self, start_page: usize, page_count: usize) {
         let (_guard, inner) = self.get_inner();
-        for map in inner.mappings.iter() {
-            if let Some(map) = map.upgrade() {
-                map.range_change(start_page, page_count, RangeChangeOp::Unmap);
-            }
-        }
+        crate::vm::vmar::for_each_live_mapping(&inner.mappings, |map| {
+            map.range_change(start_page, page_count, RangeChangeOp::Unmap);
+        });
     }
 
     fn shrink_parent_limit(&self, new_parent_size: usize) {
@@ -1354,11 +1342,9 @@ impl VMObjectPagedInner {
                     self.zero_markers.remove(&page_idx);
                 }
                 self.frames.insert(page_idx, PageState::new(target_frame));
-                for map in self.mappings.iter() {
-                    if let Some(map) = map.upgrade() {
-                        map.range_change(page_idx, 1, RangeChangeOp::Unmap);
-                    }
-                }
+                crate::vm::vmar::for_each_live_mapping(&self.mappings, |map| {
+                    map.range_change(page_idx, 1, RangeChangeOp::Unmap);
+                });
             } else {
                 // Walk up to parent to find or allocate the page.
                 let parent = self.parent.as_ref().unwrap().borrow_inner_mut();
@@ -1558,11 +1544,9 @@ impl VMObjectPagedInner {
             }
         }
         if need_unmap {
-            for map in self.mappings.iter() {
-                if let Some(map) = map.upgrade() {
-                    map.range_change(page_idx, 1, RangeChangeOp::Unmap);
-                }
-            }
+            crate::vm::vmar::for_each_live_mapping(&self.mappings, |map| {
+                map.range_change(page_idx, 1, RangeChangeOp::Unmap);
+            });
         }
         let frame = self.frames.get_mut(&page_idx).unwrap();
         // COW fork: when a child writes to a shared page in a hidden node,
@@ -1609,11 +1593,9 @@ impl VMObjectPagedInner {
         }
         start -= self.parent_offset;
         end -= self.parent_offset;
-        for map in self.mappings.iter() {
-            if let Some(map) = map.upgrade() {
-                map.range_change(pages(start), pages(end) - pages(start), op);
-            }
-        }
+        crate::vm::vmar::for_each_live_mapping(&self.mappings, |map| {
+            map.range_change(pages(start), pages(end) - pages(start), op);
+        });
         if let VMOType::Hidden { left, right, .. } = &self.type_ {
             for child in &[left, right] {
                 let child = child.upgrade().unwrap();
@@ -2138,11 +2120,9 @@ impl VMObjectPagedInner {
             }
         }
         // update mappings, for COW, remove write flags in PageTable
-        for map in self.mappings.iter() {
-            if let Some(map) = map.upgrade() {
-                map.range_change(pages(offset), pages(len), RangeChangeOp::RemoveWrite);
-            }
-        }
+        crate::vm::vmar::for_each_live_mapping(&self.mappings, |map| {
+            map.range_change(pages(offset), pages(len), RangeChangeOp::RemoveWrite);
+        });
         Ok(child)
     }
 
@@ -2475,6 +2455,27 @@ impl VMObjectPagedInner {
         }
         let end_idx = end_idx.min(pages);
         let mut result = Attribution::default();
+        if end_idx <= start_idx {
+            return result;
+        }
+
+        // Fast path: a node with no parent can only attribute its own
+        // frames. Walk the frame map (cost proportional to committed
+        // pages) instead of the byte range (cost proportional to the
+        // VMO size). The old per-page loop made `ZX_INFO_VMO` /
+        // `ZX_INFO_PROCESS` cost seconds for a multi-GB VMO with a
+        // small committed set, while holding the VMO lock and stalling
+        // every page fault and mapping on it.
+        //
+        // The result is identical: a parent-less node has no frames
+        // outside `self.frames`, so a page either has a local frame
+        // (share_count + 1) or contributes nothing.
+        if self.parent.is_none() {
+            for (_idx, page) in self.frames.range(start_idx..end_idx) {
+                result.add_page((page.share_count as u64) + 1);
+            }
+            return result;
+        }
 
         for i in start_idx..end_idx {
             // Case 1: local frame in this (visible) leaf node.
@@ -2963,6 +2964,36 @@ mod tests {
         child.test_write(1, 9);
         assert_eq!(child.committed_pages_in_range(0, 2), 2);
         assert_eq!(child.committed_pages_in_range(1, 2), 1);
+    }
+
+    /// A parent-less VMO's attribution must be proportional to its
+    /// *committed* pages, not to its size.
+    ///
+    /// `ZX_INFO_VMO` (and task stats, which attribute every mapping)
+    /// used to loop over every page index, doing a frame-map lookup
+    /// and a parent-chain walk each — seconds under the VMO lock for a
+    /// multi-GB sparse VMO, stalling every fault and mapping on it.
+    #[test]
+    #[serial_test::parallel]
+    fn attribution_cost_scales_with_committed_pages() {
+        // 1 GiB = 256 K page indices; one committed page.
+        let vmo = VmObject::new_paged(1024 * 1024 * 1024);
+        vmo.test_write(0, 0x5a);
+
+        let start = std::time::Instant::now();
+        let info = vmo.get_info();
+        let elapsed = start.elapsed();
+
+        assert_eq!(info.committed_bytes, PAGE_SIZE as u64);
+        assert_eq!(info.committed_private_bytes, PAGE_SIZE as u64);
+        assert_eq!(info.committed_scaled_bytes, PAGE_SIZE as u64);
+        // The frame-map walk is O(1) here (microseconds); the per-index
+        // walk is O(256 K) and takes seconds in a debug build.
+        assert!(
+            elapsed < std::time::Duration::from_millis(100),
+            "ZX_INFO_VMO on a sparse 1 GiB VMO took {elapsed:?}; attribution \
+             must walk committed frames, not page indices"
+        );
     }
 
     #[test]
