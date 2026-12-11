@@ -544,13 +544,11 @@ impl VMObjectTrait for VMObjectPaged {
         if !unmap_runs.is_empty() {
             let mut deferred = false;
             for (start, count) in &unmap_runs {
-                for map in inner.mappings.iter() {
-                    if let Some(map) = map.upgrade() {
-                        if map.range_change(*start, *count, RangeChangeOp::Unmap) {
-                            deferred = true;
-                        }
+                crate::vm::vmar::for_each_live_mapping(&inner.mappings, |map| {
+                    if map.range_change(*start, *count, RangeChangeOp::Unmap) {
+                        deferred = true;
                     }
-                }
+                });
             }
             // #523: hold every removed frame if any unmap deferred —
             // a stale PTE must not outlive the frame's ownership.
@@ -738,13 +736,11 @@ impl VMObjectTrait for VMObjectPaged {
         // re-commits or returns zeros.
         let mut deferred = false;
         if page_count > 0 {
-            for map in inner.mappings.iter() {
-                if let Some(map) = map.upgrade() {
-                    if map.range_change(start_page, page_count, RangeChangeOp::Unmap) {
-                        deferred = true;
-                    }
+            crate::vm::vmar::for_each_live_mapping(&inner.mappings, |map| {
+                if map.range_change(start_page, page_count, RangeChangeOp::Unmap) {
+                    deferred = true;
                 }
-            }
+            });
         }
         if deferred {
             for state in removed {
@@ -1024,20 +1020,16 @@ impl VMObjectTrait for VMObjectPaged {
 
     fn range_change_unmap(&self, page_idx: usize, count: usize) {
         let (_guard, inner) = self.get_inner();
-        for map in inner.mappings.iter() {
-            if let Some(map) = map.upgrade() {
-                map.range_change(page_idx, count, RangeChangeOp::Unmap);
-            }
-        }
+        crate::vm::vmar::for_each_live_mapping(&inner.mappings, |map| {
+            map.range_change(page_idx, count, RangeChangeOp::Unmap);
+        });
     }
 
     fn range_change_remove_write(&self, page_idx: usize, count: usize) {
         let (_guard, inner) = self.get_inner();
-        for map in inner.mappings.iter() {
-            if let Some(map) = map.upgrade() {
-                map.range_change(page_idx, count, RangeChangeOp::RemoveWrite);
-            }
-        }
+        crate::vm::vmar::for_each_live_mapping(&inner.mappings, |map| {
+            map.range_change(page_idx, count, RangeChangeOp::RemoveWrite);
+        });
     }
 
     fn is_page_pinned(&self, page_idx: usize) -> bool {
@@ -1067,13 +1059,11 @@ impl VMObjectTrait for VMObjectPaged {
             // a stale PTE over a PMM-reusable (re-zeroed) frame
             // (#523 sandbox-race: userspace reads-as-zeros).
             let mut deferred = false;
-            for map in inner.mappings.iter() {
-                if let Some(map) = map.upgrade() {
-                    if map.range_change(page_idx, 1, RangeChangeOp::Unmap) {
-                        deferred = true;
-                    }
+            crate::vm::vmar::for_each_live_mapping(&inner.mappings, |map| {
+                if map.range_change(page_idx, 1, RangeChangeOp::Unmap) {
+                    deferred = true;
                 }
-            }
+            });
             if deferred {
                 crate::vm::hold_frame_for_deferred_unmaps(state.take());
             }
@@ -1094,11 +1084,9 @@ impl VMObjectTrait for VMObjectPaged {
 
     fn unmap_mappings(&self, start_page: usize, page_count: usize) {
         let (_guard, inner) = self.get_inner();
-        for map in inner.mappings.iter() {
-            if let Some(map) = map.upgrade() {
-                map.range_change(start_page, page_count, RangeChangeOp::Unmap);
-            }
-        }
+        crate::vm::vmar::for_each_live_mapping(&inner.mappings, |map| {
+            map.range_change(start_page, page_count, RangeChangeOp::Unmap);
+        });
     }
 
     fn shrink_parent_limit(&self, new_parent_size: usize) {
@@ -1354,11 +1342,9 @@ impl VMObjectPagedInner {
                     self.zero_markers.remove(&page_idx);
                 }
                 self.frames.insert(page_idx, PageState::new(target_frame));
-                for map in self.mappings.iter() {
-                    if let Some(map) = map.upgrade() {
-                        map.range_change(page_idx, 1, RangeChangeOp::Unmap);
-                    }
-                }
+                crate::vm::vmar::for_each_live_mapping(&self.mappings, |map| {
+                    map.range_change(page_idx, 1, RangeChangeOp::Unmap);
+                });
             } else {
                 // Walk up to parent to find or allocate the page.
                 let parent = self.parent.as_ref().unwrap().borrow_inner_mut();
@@ -1558,11 +1544,9 @@ impl VMObjectPagedInner {
             }
         }
         if need_unmap {
-            for map in self.mappings.iter() {
-                if let Some(map) = map.upgrade() {
-                    map.range_change(page_idx, 1, RangeChangeOp::Unmap);
-                }
-            }
+            crate::vm::vmar::for_each_live_mapping(&self.mappings, |map| {
+                map.range_change(page_idx, 1, RangeChangeOp::Unmap);
+            });
         }
         let frame = self.frames.get_mut(&page_idx).unwrap();
         // COW fork: when a child writes to a shared page in a hidden node,
@@ -1609,11 +1593,9 @@ impl VMObjectPagedInner {
         }
         start -= self.parent_offset;
         end -= self.parent_offset;
-        for map in self.mappings.iter() {
-            if let Some(map) = map.upgrade() {
-                map.range_change(pages(start), pages(end) - pages(start), op);
-            }
-        }
+        crate::vm::vmar::for_each_live_mapping(&self.mappings, |map| {
+            map.range_change(pages(start), pages(end) - pages(start), op);
+        });
         if let VMOType::Hidden { left, right, .. } = &self.type_ {
             for child in &[left, right] {
                 let child = child.upgrade().unwrap();
@@ -2138,11 +2120,9 @@ impl VMObjectPagedInner {
             }
         }
         // update mappings, for COW, remove write flags in PageTable
-        for map in self.mappings.iter() {
-            if let Some(map) = map.upgrade() {
-                map.range_change(pages(offset), pages(len), RangeChangeOp::RemoveWrite);
-            }
-        }
+        crate::vm::vmar::for_each_live_mapping(&self.mappings, |map| {
+            map.range_change(pages(offset), pages(len), RangeChangeOp::RemoveWrite);
+        });
         Ok(child)
     }
 

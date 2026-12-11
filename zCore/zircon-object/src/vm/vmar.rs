@@ -3493,6 +3493,53 @@ mod tests {
         );
     }
 
+    /// Regression (#1014): a mapping reference upgraded from a VMO's
+    /// weak mapping list must be *parked*, not dropped, when it is the
+    /// last reference.
+    ///
+    /// Dropping it runs `VmMapping::drop` -> its `Arc<VmObject>` ->
+    /// `VMObjectPaged::drop`, which takes the clone-tree lock. The
+    /// invalidate loops in `zero`/`decommit`/`commit_page_internal`
+    /// upgrade these weaks while holding that same lock, so the drop
+    /// re-enters it: a permanent self-deadlock (observed as
+    /// `VmoTransferDataTestCase.RacyDropParent` wedging the executor
+    /// with `num=0xcb` for minutes).
+    #[test]
+    #[serial_test::serial]
+    fn last_mapping_reference_is_parked_for_lock_free_release() {
+        let vmar = VmAddressRegion::new_root();
+        let vmo = VmObject::new_paged(1);
+        vmar.map_at(0, vmo.clone(), PAGE_SIZE, PAGE_SIZE, MMUFlags::READ)
+            .expect("map_at");
+        // Take the VMAR's strong reference out, leaving the reference
+        // the helper upgrades as the last one (the racing-teardown
+        // shape).
+        let sole: Arc<VmMapping> = {
+            let mut guard = vmar.inner.lock();
+            let inner = guard.as_mut().expect("vmar alive");
+            assert_eq!(inner.mappings.len(), 1);
+            inner.mappings.remove(0)
+        };
+        let weaks = [Arc::downgrade(&sole)];
+        let before = ORPHANED_MAPPINGS.lock().len();
+        let mut visited = 0;
+        for_each_live_mapping(&weaks, |_| visited += 1);
+        assert_eq!(visited, 1, "the live mapping must be visited");
+        assert_eq!(
+            ORPHANED_MAPPINGS.lock().len(),
+            before + 1,
+            "the upgraded reference must be parked instead of dropped"
+        );
+        // Released in a lock-free context (the executor drain hook).
+        drop(sole);
+        release_orphaned_mappings();
+        assert_eq!(
+            ORPHANED_MAPPINGS.lock().len(),
+            before,
+            "parked mappings must be released"
+        );
+    }
+
     /// Magic value for aliased mapping tests.
     #[cfg(not(target_os = "macos"))]
     const MAGIC: usize = 0xdead_beaf;
@@ -3958,6 +4005,40 @@ static ORPHANED_MAPPINGS: lock::IrqLock<alloc::vec::Vec<alloc::sync::Arc<VmMappi
 /// hook's next iteration.
 pub fn release_orphaned_mappings() {
     release_orphaned_mappings_with(None)
+}
+
+/// Park a mapping reference for release in a lock-free context.
+///
+/// Dropping the *last* `Arc<VmMapping>` runs `VmMapping::drop`, which
+/// drops its `Arc<VmObject>`; when that is the VMO's last reference,
+/// `VMObjectPaged::drop` takes the clone-tree lock. A caller that
+/// upgraded the weak reference from `mappings` while holding that same
+/// lock (the decommit/zero/commit invalidate loops) would re-enter it:
+/// a permanent self-deadlock (`[mutex-stuck] ... reentrant=true`, the
+/// `VmoTransferDataTestCase.RacyDropParent` hang, #1014). Parking the
+/// reference defers the drop to `release_orphaned_mappings`.
+pub fn park_orphaned_mapping(mapping: alloc::sync::Arc<VmMapping>) {
+    ORPHANED_MAPPINGS.lock().push(mapping);
+}
+
+/// Visit every live mapping of `mappings`, always deferring the
+/// release of the upgraded reference instead of dropping it under the
+/// caller's VMO lock (see `park_orphaned_mapping`).
+///
+/// The reference is parked unconditionally: a concurrent VMAR teardown
+/// can drop its own strong reference between the upgrade and our drop,
+/// making ours the last one. A `strong_count` check at upgrade time
+/// cannot observe that race.
+pub(super) fn for_each_live_mapping(
+    mappings: &[alloc::sync::Weak<VmMapping>],
+    mut f: impl FnMut(&alloc::sync::Arc<VmMapping>),
+) {
+    for weak in mappings {
+        if let Some(map) = weak.upgrade() {
+            f(&map);
+            park_orphaned_mapping(map);
+        }
+    }
 }
 
 /// `release_orphaned_mappings` with a test hook invoked at the two
