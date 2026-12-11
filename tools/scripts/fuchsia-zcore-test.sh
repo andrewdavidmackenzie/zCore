@@ -187,8 +187,15 @@ buf = b''
 sent_ps = False
 ps_deadline = None
 
-PS_REQUIRED = ['bin/component_manager', 'driver_manager.cm',
-               'driver-host-root', 'sh:console']
+# The driver-host component/process name differs by arch:
+#   aarch64: driver-host-root (zCore's single boot driver host)
+#   x86_64:  driver_host.cm (and/or driver-host-root inside it)
+PS_REQUIRED = [
+    ['bin/component_manager'],
+    ['driver_manager.cm'],
+    ['driver-host-root', 'driver_host.cm', 'driver-host.cm'],
+    ['sh:console'],
+]
 # Arch-agnostic: the composite spec name depends on the PCI slot, so
 # match on the driver URL and the fact that it was matched to a spec.
 VIRTIO_REQUIRED = [
@@ -230,7 +237,10 @@ try:
 
         if sent_ps:
             rows = ps_rows(text)
-            have_ps = all(any(req in r for r in rows) for req in PS_REQUIRED)
+            have_ps = all(
+                any(any(req in r for req in group) for r in rows)
+                for group in PS_REQUIRED
+            )
             have_virtio = all(req in text for req in VIRTIO_REQUIRED)
             if have_ps and have_virtio:
                 time.sleep(2)
@@ -250,8 +260,8 @@ finally:
 
 text = open(log_path, 'rb').read().decode('utf-8', 'replace')
 rows = ps_rows(text)
-missing_ps = [r for r in PS_REQUIRED
-              if not any(r in line for line in rows)]
+missing_ps = ['/'.join(group) for group in PS_REQUIRED
+              if not any(any(req in line for req in group) for line in rows)]
 missing_virtio = [r for r in VIRTIO_REQUIRED if r not in text]
 
 def dump_diagnostics():
