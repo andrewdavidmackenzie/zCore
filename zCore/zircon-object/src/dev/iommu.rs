@@ -59,18 +59,13 @@ impl Iommu {
         }
         let p_addr = vmo.commit_page(offset / PAGE_SIZE, flags)?;
         if vmo.is_paged() {
-            // Report the WHOLE requested range as mapped, not one page.
-            // The caller (`PinnedMemoryToken::map_into_iommu`) loops
-            // `remaining -= mapped_len`; returning PAGE_SIZE made it
-            // walk every page with a separate `commit_page` (two
-            // locked VMO traversals each). A 16 MiB pin is 4096 pages,
-            // and `Bti.NoDelayedUnpin` pins 20k times: ~82M locked
-            // operations, which blew the CI budget and presented as a
-            // hang. The pages are already committed and pinned by
-            // `commit_and_pin` before this call, so the first page's
-            // address is the only one needed for this dummy (no real
-            // device translation) IOMMU.
-            Ok((p_addr.0, size))
+            // One page per call: the caller needs each frame's ACTUAL
+            // address, and pages of a non-contiguous VMO are not
+            // adjacent (returning the whole range would make
+            // `map_into_iommu` synthesize `first + i*PAGE_SIZE`, i.e.
+            // wrong device addresses). The pinned VMO in the Bti tests
+            // is only 4 pages, so this is not the performance issue.
+            Ok((p_addr.0, PAGE_SIZE))
         } else {
             Ok((p_addr.0, pages(size) * PAGE_SIZE))
         }
