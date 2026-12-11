@@ -151,4 +151,24 @@ mod tests {
         assert_eq!(frame_op(1, 1), FrameOp::Contiguous);
         assert_eq!(frame_op(4, 9), FrameOp::Contiguous);
     }
+
+    /// The fast path relies on the bitmap crate's `alloc()` handing out
+    /// distinct free bits and keeping its summary bitmap in sync: a
+    /// double-handed frame would be silent memory corruption.
+    #[test]
+    fn single_frame_alloc_returns_distinct_frames() {
+        use alloc::collections::BTreeSet;
+        use bitmap_allocator::{BitAlloc, BitAlloc4K};
+
+        // Same cascade implementation as the kernel's BitAlloc16M,
+        // small enough for a test thread's stack.
+        let mut ba = BitAlloc4K::default();
+        ba.insert(0..4096);
+        let mut seen = BTreeSet::new();
+        for _ in 0..4096 {
+            let idx = ba.alloc().expect("frames remain");
+            assert!(seen.insert(idx), "frame {idx} handed out twice");
+        }
+        assert!(ba.alloc().is_none(), "allocator over-allocated");
+    }
 }
