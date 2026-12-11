@@ -237,7 +237,10 @@ try:
 
         if sent_ps:
             rows = ps_rows(text)
-            have_ps = all(any(req in r for r in rows) for req in PS_REQUIRED)
+            have_ps = all(
+                any(any(req in r for req in group) for r in rows)
+                for group in PS_REQUIRED
+            )
             have_virtio = all(req in text for req in VIRTIO_REQUIRED)
             if have_ps and have_virtio:
                 time.sleep(2)
