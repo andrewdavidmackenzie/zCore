@@ -3521,21 +3521,24 @@ mod tests {
             inner.mappings.remove(0)
         };
         let weaks = [Arc::downgrade(&sole)];
+        // The queue is shared with earlier tests' parked references
+        // (and with any teardown a RETIRE_PENDING cycle left behind),
+        // so only assert the delta and that the release drains.
         let before = ORPHANED_MAPPINGS.lock().len();
         let mut visited = 0;
         for_each_live_mapping(&weaks, |_| visited += 1);
         assert_eq!(visited, 1, "the live mapping must be visited");
+        let parked = ORPHANED_MAPPINGS.lock().len();
         assert_eq!(
-            ORPHANED_MAPPINGS.lock().len(),
+            parked,
             before + 1,
             "the upgraded reference must be parked instead of dropped"
         );
         // Released in a lock-free context (the executor drain hook).
         drop(sole);
         release_orphaned_mappings();
-        assert_eq!(
-            ORPHANED_MAPPINGS.lock().len(),
-            before,
+        assert!(
+            ORPHANED_MAPPINGS.lock().len() < parked,
             "parked mappings must be released"
         );
     }
