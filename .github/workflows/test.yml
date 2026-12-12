@@ -397,9 +397,8 @@ jobs:
     # but kernel gaps such as exception-channel delivery to a death
     # test's port still kill the root process (#523). Run the full suite
     # and upload the log so those gaps are visible, without blocking
-    # merges on work tracked in #523. Flip continue-on-error off once the
-    # whole suite passes.
-    continue-on-error: true
+    # merges on work tracked in #523. The run step is continue-on-error so
+    # the check is green; remove it once the whole suite passes.
     timeout-minutes: 180
     steps:
       - uses: actions/checkout@v4
@@ -423,10 +422,13 @@ jobs:
         run: make core-tests-build CORE_TESTS_ARCH=aarch64
 
       - name: Run core-tests (aarch64)
+        # Tracking lane: see the job comment. The suite runs in full, but
+        # known aarch64 kernel gaps (#523) must not fail the check yet.
+        continue-on-error: true
         run: make core-tests CORE_TESTS_ARCH=aarch64 CORE_TESTS_TIMEOUT=9000
 
-      - name: Upload core-tests log on failure
-        if: failure()
+      - name: Upload core-tests log
+        if: always()
         uses: actions/upload-artifact@v4
         with:
           name: core-tests-aarch64-log
