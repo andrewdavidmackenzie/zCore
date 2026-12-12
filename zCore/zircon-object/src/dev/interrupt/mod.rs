@@ -1034,7 +1034,19 @@ static DEFERRED_DELIVERIES: IrqLock<Vec<DeferredDelivery>> = IrqLock::new(Vec::n
 static DEFERRED_SIGNALS: IrqLock<Vec<DeferredSignal>> = IrqLock::new(Vec::new());
 
 fn defer_interrupt_delivery(interrupt: Weak<Interrupt>, timestamp: i64) {
-    DEFERRED_DELIVERIES.lock().push(DeferredDelivery {
+    let mut queue = DEFERRED_DELIVERIES.lock();
+    // Coalesce: multiple triggers that arrive before the drain share one
+    // `inner.timestamp`, so at most one delivery per (interrupt, timestamp)
+    // is needed. Without this, a contended retry for one copy could replay
+    // the packet after another copy was delivered and acked (returning the
+    // interrupt to Idle).
+    if queue
+        .iter()
+        .any(|d| d.timestamp == timestamp && Weak::ptr_eq(&d.interrupt, &interrupt))
+    {
+        return;
+    }
+    queue.push(DeferredDelivery {
         interrupt,
         timestamp,
     });
@@ -1078,6 +1090,9 @@ fn apply_deferred_delivery(
         }
         inner.trigger_timestamp = timestamp;
         inner.state = InterruptState::Triggered;
+        // A waiter may have parked after unbind(); wake it so it observes
+        // the preserved trigger (destroy() does the same under this lock).
+        interrupt.wait_event.signal_set(Signal::SIGNALED);
         return true;
     };
     let key = inner.key;
@@ -1345,5 +1360,45 @@ mod tests {
         };
         assert!(need_ack);
         assert!(b.is_interrupt_packet_queued(pid));
+    }
+
+    #[test]
+    fn deferred_delivery_wakes_waiter_after_unbind() {
+        // IRQ defers -> unbind() -> wait() parks -> drain: the waiter must
+        // be woken with the preserved trigger, not left pending.
+        let interrupt = Interrupt::new_virtual();
+        let a = Port::new(1).unwrap();
+        interrupt.bind(&a, 7).unwrap();
+        interrupt.unbind(&a).unwrap();
+
+        let waker = core::task::Waker::noop();
+        let mut cx = core::task::Context::from_waker(waker);
+        let mut fut = core::pin::pin!(interrupt.wait());
+        assert!(matches!(
+            fut.as_mut().poll(&mut cx),
+            core::task::Poll::Pending
+        ));
+
+        let mut real = |p: &Arc<Port>, ts: i64, k: u64| p.try_push_interrupt(ts, k);
+        assert!(apply_deferred_delivery(&interrupt, 1234, &mut real));
+        match fut.as_mut().poll(&mut cx) {
+            core::task::Poll::Ready(Ok(ts)) => assert_eq!(ts, 1234),
+            other => panic!("waiter not woken with preserved trigger: {:?}", other),
+        }
+    }
+
+    #[test]
+    fn deferred_delivery_coalesces_duplicate_triggers() {
+        // Multiple triggers before the drain share one timestamp; without
+        // coalescing, a contended retry could replay a delivered packet.
+        DEFERRED_DELIVERIES.lock().clear();
+        let interrupt = Interrupt::new_virtual();
+        let weak = Arc::downgrade(&interrupt);
+        defer_interrupt_delivery(weak.clone(), 42);
+        defer_interrupt_delivery(weak.clone(), 42); // same trigger
+        assert_eq!(DEFERRED_DELIVERIES.lock().len(), 1);
+        defer_interrupt_delivery(weak, 43); // different trigger
+        assert_eq!(DEFERRED_DELIVERIES.lock().len(), 2);
+        DEFERRED_DELIVERIES.lock().clear();
     }
 }
