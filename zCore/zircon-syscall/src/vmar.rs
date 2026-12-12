@@ -40,7 +40,7 @@ impl Syscall<'_> {
         // try to get parent_vmar
         let perm_rights = vm_options.to_rights();
         let proc = self.thread.proc();
-        let parent = proc.get_object_with_rights::<VmAddressRegion>(parent_vmar, perm_rights)?;
+        let parent = self.get_vmar_with_pseudo(parent_vmar, perm_rights)?;
 
         if vm_options.intersects(VmOptions::PERM_RXW | VmOptions::MAP_RANGE) {
             return Err(ZxError::INVALID_ARGS);
@@ -128,7 +128,8 @@ impl Syscall<'_> {
         let align = amount_of_alignments(options)?;
         let options = VmOptions::from_bits(options & 0x00FF_FFFF).ok_or(ZxError::INVALID_ARGS)?;
         let proc = self.thread.proc();
-        let (vmar, vmar_rights) = proc.get_object_and_rights::<VmAddressRegion>(vmar_handle)?;
+        let (vmar, vmar_rights) =
+            self.get_vmar_and_rights_with_pseudo(vmar_handle, Rights::empty())?;
         let (vmo, vmo_rights) = proc.get_object_and_rights::<VmObject>(vmo_handle)?;
         if !vmo_rights.contains(Rights::MAP) {
             return Err(ZxError::ACCESS_DENIED);
@@ -290,9 +291,7 @@ impl Syscall<'_> {
     /// > This operation is logically recursive.
     pub fn sys_vmar_destroy(&self, handle_value: HandleValue) -> ZxResult {
         info!("vmar.destroy: handle={:#x?}", handle_value);
-        let proc = self.thread.proc();
-        let vmar =
-            proc.get_object_with_rights::<VmAddressRegion>(handle_value, Rights::OP_CHILDREN)?;
+        let vmar = self.get_vmar_with_pseudo(handle_value, Rights::OP_CHILDREN)?;
         vmar.destroy()?;
         Ok(())
     }
@@ -318,9 +317,9 @@ impl Syscall<'_> {
             "vmar.protect: handle={:#x}, options={:#x}, addr={:#x}, len={:#x}",
             handle_value, options, addr, len
         );
-        let proc = self.thread.proc();
         let required_rights = options.to_required_rights();
-        let (vmar, vmar_rights) = proc.get_object_and_rights::<VmAddressRegion>(handle_value)?;
+        let (vmar, vmar_rights) =
+            self.get_vmar_and_rights_with_pseudo(handle_value, Rights::empty())?;
         if !vmar_rights.contains(required_rights) {
             return Err(ZxError::ACCESS_DENIED);
         }
@@ -370,14 +369,14 @@ impl Syscall<'_> {
         if !page_aligned(addr as usize) || !page_aligned(size as usize) || size == 0 {
             return Err(ZxError::INVALID_ARGS);
         }
-        let proc = self.thread.proc();
         let required_rights = match op {
             VmarOpType::Commit | VmarOpType::Decommit | VmarOpType::Zero => Rights::WRITE,
             VmarOpType::MapRange | VmarOpType::Prefetch => Rights::READ,
             // DONT_NEED and ALWAYS_NEED require no handle rights.
             VmarOpType::DontNeed | VmarOpType::AlwaysNeed => Rights::empty(),
         };
-        let (vmar, vmar_rights) = proc.get_object_and_rights::<VmAddressRegion>(handle_value)?;
+        let (vmar, vmar_rights) =
+            self.get_vmar_and_rights_with_pseudo(handle_value, Rights::empty())?;
         if !vmar_rights.contains(required_rights) {
             return Err(ZxError::ACCESS_DENIED);
         }
@@ -503,8 +502,8 @@ impl Syscall<'_> {
             "vmar.unmap: handle_value={:#x}, addr={:#x}, len={:#x}",
             handle_value, addr, len
         );
-        let proc = self.thread.proc();
-        let (vmar, vmar_rights) = proc.get_object_and_rights::<VmAddressRegion>(handle_value)?;
+        let (vmar, vmar_rights) =
+            self.get_vmar_and_rights_with_pseudo(handle_value, Rights::empty())?;
         let len = pages(len) * PAGE_SIZE;
         // If the unmap range spans child VMARs, require OP_CHILDREN.
         if vmar.has_children_in_range(addr, len) && !vmar_rights.contains(Rights::OP_CHILDREN) {
@@ -631,7 +630,7 @@ impl Syscall<'_> {
         );
         let options = VmOptions::from_bits(options).ok_or(ZxError::INVALID_ARGS)?;
         let proc = self.thread.proc();
-        let vmar = proc.get_object::<VmAddressRegion>(handle)?;
+        let vmar = self.get_vmar_with_pseudo(handle, Rights::empty())?;
         let iob =
             proc.get_object_with_rights::<zircon_object::ipc::IoBuffer>(iob_handle, Rights::MAP)?;
 

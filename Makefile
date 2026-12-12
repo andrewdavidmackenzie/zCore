@@ -455,11 +455,33 @@ CORE_TESTS_FILTER ?=
 #   make core-tests-rootfs   — rebuild rootfs image only
 #   make core-tests-bootimg  — rebuild boot image only
 
-USERSTART_ELF := $(CURDIR)/target/userstart/x86_64-unknown-none/release/userstart
-KERNEL_ELF    := target/core-tests.qemu-x86_64/release/kernel
-ROOTFS_IMG    := target/rootfs/images/core-tests-x86_64.img
-BOOT_IMG      := target/core-tests.qemu-x86_64/release/boot.img
-EXTRA_ARGS    := target/rootfs/core-tests/x86_64/etc/extra-args
+# Target architecture for the core-tests lane. The prebuilt Fuchsia
+# core-tests-standalone lives in prebuilt/zircon-test/$(CORE_TESTS_ARCH)/
+# and the kernel/rootfs are built for the matching qemu board.
+#   make core-tests CORE_TESTS_ARCH=aarch64
+CORE_TESTS_ARCH ?= x86_64
+ifeq ($(CORE_TESTS_ARCH),aarch64)
+  CORE_TESTS_TARGET := aarch64-unknown-none-softfloat
+  CORE_TESTS_QEMU   := qemu-system-aarch64
+  AARCH64_CORES     := $(shell grep '^cores' configs/boards/qemu-aarch64.toml 2>/dev/null | awk '{print $$NF}' || echo 4)
+  # Multi-core aarch64 bringup is currently non-deterministic: the guest
+  # sometimes produces no serial output at all under -smp > 1 (a boot/console
+  # race tracked under #523).  Run the core-tests lane single-core so the CI
+  # result is deterministic; override with CORE_TESTS_SMP to reproduce.
+  CORE_TESTS_SMP    ?= 1
+else ifeq ($(CORE_TESTS_ARCH),x86_64)
+  CORE_TESTS_TARGET := x86_64-unknown-none
+  CORE_TESTS_QEMU   := qemu-system-x86_64
+else
+  $(error CORE_TESTS_ARCH must be x86_64 or aarch64)
+endif
+
+USERSTART_ELF := $(CURDIR)/target/userstart/$(CORE_TESTS_TARGET)/release/userstart
+KERNEL_ELF    := target/core-tests.qemu-$(CORE_TESTS_ARCH)/release/kernel
+KERNEL_BIN    := target/core-tests.qemu-$(CORE_TESTS_ARCH)/release/kernel.bin
+ROOTFS_IMG    := target/rootfs/images/core-tests-$(CORE_TESTS_ARCH).img
+BOOT_IMG      := target/core-tests.qemu-$(CORE_TESTS_ARCH)/release/boot.img
+EXTRA_ARGS    := target/rootfs/core-tests/$(CORE_TESTS_ARCH)/etc/extra-args
 BOOTIMAGE_BIN := tools/x86-bootimage/target/release/x86-bootimage
 
 # Step 1+2: Build userstart + kernel (cargo handles caching).
@@ -467,20 +489,25 @@ BOOTIMAGE_BIN := tools/x86-bootimage/target/release/x86-bootimage
 # Zircon-only flavour, debugging-syscalls cmdline, and ROOTPROC.
 .PHONY: core-tests-kernel
 core-tests-kernel:
-	@test -f prebuilt/zircon-test/x86_64/core-tests-standalone || \
-		{ echo "ERROR: prebuilt/zircon-test/x86_64/core-tests-standalone not found"; exit 1; }
+	@test -f prebuilt/zircon-test/$(CORE_TESTS_ARCH)/core-tests-standalone || \
+		{ echo "ERROR: prebuilt/zircon-test/$(CORE_TESTS_ARCH)/core-tests-standalone not found"; exit 1; }
 	@CARGO_ENCODED_RUSTFLAGS="-Crelocation-model=pic" \
-		cargo build -p userstart --target x86_64-unknown-none \
+		cargo build -p userstart --target $(CORE_TESTS_TARGET) \
 		--release --target-dir target/userstart -Z build-std=core,alloc
+ifeq ($(CORE_TESTS_ARCH),aarch64)
+	@USERSTART_ELF="$(USERSTART_ELF)" \
+		cargo xtask bin -m core-tests.qemu-aarch64
+else
 	@USERSTART_ELF="$(USERSTART_ELF)" \
 		cargo zcore-build -m core-tests.qemu-x86_64
+endif
 
 # Step 3: Write extra-args filter file + build rootfs SFS image.
 # Always compare the desired filter against the baked-in extra-args.
 # If they differ (or if the rootfs image is missing), rebuild.
 .PHONY: core-tests-rootfs
 core-tests-rootfs:
-	@mkdir -p target/rootfs/core-tests/x86_64/etc
+	@mkdir -p target/rootfs/core-tests/$(CORE_TESTS_ARCH)/etc
 	@REBUILD=0; \
 	CURRENT=$$(cat $(EXTRA_ARGS) 2>/dev/null || true); \
 	if [ -n "$(strip $(CORE_TESTS_FILTER))" ]; then \
@@ -497,14 +524,18 @@ core-tests-rootfs:
 	fi; \
 	if [ ! -f $(ROOTFS_IMG) ] || [ $$REBUILD -eq 1 ]; then \
 		rm -f $(ROOTFS_IMG); \
-		cargo xtask zircon-rootfs --arch x86_64 --manifest core-tests; \
+		cargo xtask zircon-rootfs --arch $(CORE_TESTS_ARCH) --manifest core-tests; \
 	fi
 
 # Step 4: Create UEFI boot image from kernel + rootfs.
 .PHONY: core-tests-bootimg
 core-tests-bootimg: core-tests-kernel core-tests-rootfs
+ifeq ($(CORE_TESTS_ARCH),aarch64)
+	@echo "aarch64: raw -kernel + -initrd (no UEFI boot image)"
+else
 	@cargo build --release --manifest-path tools/x86-bootimage/Cargo.toml
 	@$(BOOTIMAGE_BIN) $(KERNEL_ELF) $(BOOT_IMG) --ramdisk $(ROOTFS_IMG)
+endif
 
 # All steps together (backwards compatible).
 core-tests-build: core-tests-bootimg
@@ -594,19 +625,30 @@ endif
 
 # Build and run the full core-tests suite.
 core-tests: core-tests-build
-	@pkill -f 'qemu-system-x86_64.*boot\.img' 2>/dev/null; sleep 1 || true
-	@echo "==> Running QEMU (timeout=$(CORE_TESTS_TIMEOUT)s, log=$(CORE_TESTS_LOG))..."
-	# Brace-group the launch so $$! is QEMU's PID, not the
-	# find-ovmf subshell's (see core-test-run).
-	@. tools/scripts/find-ovmf.sh && OVMF=$$(find_ovmf) && \
-	{ qemu-system-x86_64 -m 4G -display none -no-reboot -nographic \
-		-machine q35 -smp $(X86_CORES) \
-		-cpu qemu64,+rdrand,+rdtscp,+sse3,+ssse3,+sse4.1,+sse4.2,+popcnt,+cx16 \
-		-serial mon:stdio \
-		-drive if=pflash,format=raw,readonly=on,file="$$OVMF" \
-		-drive "format=raw,file=target/core-tests.qemu-x86_64/release/boot.img" \
-		> $(CORE_TESTS_LOG) 2>&1 & } ; \
-	PID=$$!; \
+	@pkill -x qemu-system-x86_64 2>/dev/null || true
+	@pkill -x qemu-system-aarch64 2>/dev/null || true
+	@sleep 1
+	@echo "==> Running $(CORE_TESTS_ARCH) core-tests in QEMU (timeout=$(CORE_TESTS_TIMEOUT)s, log=$(CORE_TESTS_LOG))..."
+	# Brace-group the launch so $$! is QEMU's PID, not a subshell's.
+	@if [ "$(CORE_TESTS_ARCH)" = aarch64 ]; then \
+		( exec $(CORE_TESTS_QEMU) -m 2G -display none -no-reboot \
+			-machine virt,highmem-ecam=off -cpu cortex-a72 \
+			-smp $(CORE_TESTS_SMP) \
+			-kernel $(KERNEL_BIN) -initrd $(ROOTFS_IMG) \
+			-serial stdio > $(CORE_TESTS_LOG) 2>&1 ) & \
+		PID=$$!; \
+	else \
+		. tools/scripts/find-ovmf.sh; \
+		OVMF=$$(find_ovmf); \
+		( exec qemu-system-x86_64 -m 4G -display none -no-reboot -nographic \
+			-machine q35 -smp $(X86_CORES) \
+			-cpu qemu64,+rdrand,+rdtscp,+sse3,+ssse3,+sse4.1,+sse4.2,+popcnt,+cx16 \
+			-serial mon:stdio \
+			-drive if=pflash,format=raw,readonly=on,file="$$OVMF" \
+			-drive "format=raw,file=$(BOOT_IMG)" \
+			> $(CORE_TESTS_LOG) 2>&1 ) & \
+		PID=$$!; \
+	fi ; \
 	ELAPSED=0; \
 	TIMEOUT=$(CORE_TESTS_TIMEOUT); \
 	LAST_P=0; \

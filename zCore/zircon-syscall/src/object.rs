@@ -491,7 +491,10 @@ impl Syscall<'_> {
             Topic::Process => {
                 // ZX_INFO_PROCESS = __ZX_INFO_TOPIC(3u, 1u) — only V1 (24-byte)
                 // layout exists in Fuchsia. No V0 16-byte variant.
-                let target = proc.get_object_with_rights::<Process>(handle, Rights::INSPECT)?;
+                let target = self
+                    .get_object_with_pseudo(handle, Rights::INSPECT)?
+                    .downcast_arc::<Process>()
+                    .map_err(|_| ZxError::WRONG_TYPE)?;
                 if buffer_size < core::mem::size_of::<ProcessInfo>() {
                     actual.write_if_not_null(0)?;
                     avail.write_if_not_null(1)?;
@@ -503,8 +506,7 @@ impl Syscall<'_> {
                 avail.write_if_not_null(1)?;
             }
             Topic::Vmar => {
-                let vmar =
-                    proc.get_object_with_rights::<VmAddressRegion>(handle, Rights::INSPECT)?;
+                let vmar = self.get_vmar_with_pseudo(handle, Rights::INSPECT)?;
                 if buffer_size < core::mem::size_of::<VmarInfo>() {
                     actual.write_if_not_null(0)?;
                     avail.write_if_not_null(1)?;
@@ -530,7 +532,7 @@ impl Syscall<'_> {
                 avail.write_if_not_null(1)?;
             }
             Topic::Thread => {
-                let thread = proc.get_object_with_rights::<Thread>(handle, Rights::INSPECT)?;
+                let thread = self.get_thread_with_rights_with_pseudo(handle, Rights::INSPECT)?;
                 if buffer_size < core::mem::size_of::<ThreadInfo>() {
                     actual.write_if_not_null(0)?;
                     avail.write_if_not_null(1)?;
@@ -544,7 +546,7 @@ impl Syscall<'_> {
             Topic::ThreadExceptionReport => {
                 let mut info_ptr =
                     UserOutPtr::<ExceptionReport>::from_addr_size(buffer, buffer_size)?;
-                let thread = proc.get_object_with_rights::<Thread>(handle, Rights::INSPECT)?;
+                let thread = self.get_thread_with_rights_with_pseudo(handle, Rights::INSPECT)?;
                 info_ptr.write(thread.get_thread_exception_info()?)?;
                 actual.write_if_not_null(1)?;
                 avail.write_if_not_null(1)?;
@@ -819,7 +821,7 @@ impl Syscall<'_> {
                 avail.write_if_not_null(1)?;
             }
             Topic::ThreadStats => {
-                let thread = proc.get_object_with_rights::<Thread>(handle, Rights::INSPECT)?;
+                let thread = self.get_thread_with_rights_with_pseudo(handle, Rights::INSPECT)?;
                 // Fuchsia returns BAD_STATE for dead/dying threads.
                 let state = thread.state();
                 if state == ThreadState::Dead || state == ThreadState::Dying {

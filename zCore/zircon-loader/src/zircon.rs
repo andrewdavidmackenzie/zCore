@@ -1433,6 +1433,18 @@ async fn handler_user_trap(
                             thread.proc().vmar().is_vdso_address(pc)
                         })
                         .unwrap_or(false);
+                if !is_vdso_marker {
+                    let (pc, is_vdso) = thread
+                        .with_context(|ctx| {
+                            let pc = ctx.get_field(hal::UserContextField::InstrPointer);
+                            (pc, thread.proc().vmar().is_vdso_address(pc))
+                        })
+                        .unwrap_or((0, false));
+                    warn!(
+                        "[brk] SoftwareBreakpoint pc={:#x} vdso={} esr={:#x}",
+                        pc, is_vdso, esr
+                    );
+                }
                 if is_vdso_marker {
                     if let Err(e) = thread.with_context(|ctx| {
                         let pc = ctx.get_field(hal::UserContextField::InstrPointer);

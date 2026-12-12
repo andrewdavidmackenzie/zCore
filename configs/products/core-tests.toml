@@ -12,5 +12,5 @@ log = "warn"
 rootfs-contents = "core-tests"
 extra-cmdline = ["kernel.enable-debugging-syscalls=true"]
 
-# The prebuilt test binary is x86_64-only.
-supported-boards = ["qemu-x86_64"]
+# Prebuilt test binaries live in prebuilt/zircon-test/<arch>/.
+supported-boards = ["qemu-x86_64", "qemu-aarch64"]

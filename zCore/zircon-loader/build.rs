@@ -432,8 +432,20 @@ fn thread_self_code(arch: Arch) -> Vec<u8> {
             code
         }
         Arch::Aarch64 => {
-            // mrs x0, tpidr_el0              ; read TLS base
-            // ldr w0, [x0, #0x20]            ; load handle at offset 0x20
+            // Fuchsia's aarch64 libc places `struct pthread` *below* the
+            // thread pointer (TLS_ABOVE_TP): the 16-byte tcbhead_t and the
+            // tp_abi_t sit at the very end, and `handle_` is the first data
+            // member of the struct.  So the thread handle is at
+            //   tp - (sizeof(struct pthread) - ABI_TCBHEAD_SIZE)
+            // rather than the small positive offset used on x86_64.
+            //
+            // For the pinned aarch64 prebuilt libc, sizeof(struct pthread) is
+            // 1232 and ABI_TCBHEAD_SIZE is 16, so the handle lives at
+            // tp - 1216.  This mirrors the x86_64 `fs:[0x20]` read above.
+            //
+            // mrs x0, tpidr_el0              ; read TLS/thread pointer
+            // sub x0, x0, #1216              ; point at struct pthread base
+            // ldr w0, [x0]                   ; load handle_ (first member)
             // cbnz w0, done                  ; if non-zero, return it
             // mov w0, #0x0001                ; fallback pseudo-handle
             // movk w0, #0xFFFF, lsl #16
@@ -441,9 +453,11 @@ fn thread_self_code(arch: Arch) -> Vec<u8> {
             let mut code = Vec::new();
             // mrs x0, tpidr_el0 = 0xd53bd040
             code.extend_from_slice(&0xd53b_d040u32.to_le_bytes());
-            // ldr w0, [x0, #0x20] = 0xb9402000
-            code.extend_from_slice(&0xb940_2000u32.to_le_bytes());
-            // cbnz w0, +8 (skip 2 instructions) = 0x35000040
+            // sub x0, x0, #1216 = 0xd1130000
+            code.extend_from_slice(&0xd113_0000u32.to_le_bytes());
+            // ldr w0, [x0] = 0xb9400000
+            code.extend_from_slice(&0xb940_0000u32.to_le_bytes());
+            // cbnz w0, +12 (skip movz+movk) = 0x35000060
             code.extend_from_slice(&0x3500_0060u32.to_le_bytes());
             // movz w0, #0x0001 = 0x52800020
             code.extend_from_slice(&0x5280_0020u32.to_le_bytes());
@@ -607,8 +621,12 @@ fn generate_vdso_elf(header: &std::path::Path, output: &std::path::Path, arch: A
         // (fs:[0x20] on x86_64). Falls back to pseudo-handle 0xFFFF0001
         // during early bootstrap before libc's SetStartHandles runs.
         ("thread_self", VdsoFunc::ThreadSelf),
-        // vmar_root_self and process_self are libc globals set by
-        // ld.so.1 during processargs handling. NOT vDSO functions.
+        // The aarch64 prebuilt libzircon.so is a stub whose
+        // _zx_process_self/_zx_vmar_root_self entries must resolve to
+        // vDSO trampolines (the x86_64 prebuilt carries real code).
+        // Return the kernel-recognized pseudo-handles.
+        ("process_self", VdsoFunc::ReturnConst(0xFFFF_0002)),
+        ("vmar_root_self", VdsoFunc::ReturnConst(0xFFFF_0003)),
         // status_get_string: returns a pointer to a status string.
         // Stub returns NULL — callers must handle NULL. This is needed
         // because ld.so.1 calls it via PLT before lazy binding works.
@@ -695,7 +713,7 @@ fn generate_vdso_elf(header: &std::path::Path, output: &std::path::Path, arch: A
     let nsyms = sym_entries.len() + 1; // +1 for null symbol
 
     // Layout: [ELF header] [Phdrs] [.hash] [.dynsym] [.dynstr] [.text] [.dynamic]
-    let num_phdrs = 3u16;
+    let num_phdrs = 2u16;
     let headers_end = ehdr_size + phdr_size * num_phdrs as usize;
 
     let hash_off = headers_end;
@@ -735,7 +753,13 @@ fn generate_vdso_elf(header: &std::path::Path, output: &std::path::Path, arch: A
 
     // Program headers
     let mut ph = ehdr_size;
-    let load0_size = text_off + text_size;
+    // A single read+execute PT_LOAD covers the whole image (headers, hash,
+    // dynsym, dynstr, text and the dynamic section).  Keeping the dynamic
+    // section in an separate read-only LOAD that starts mid-page makes
+    // loaders that map each PT_LOAD with distinct permissions (Fuchsia's
+    // elfldltl in libmini-process) reject the image, and page-aligning it
+    // would push it into the reserved vDSO data pages at 0x7000/0x8000.
+    let load0_size = dynamic_off + dynamic_size;
     write_phdr(
         &mut elf,
         ph,
@@ -745,18 +769,6 @@ fn generate_vdso_elf(header: &std::path::Path, output: &std::path::Path, arch: A
         0,
         load0_size as u64,
         load0_size as u64,
-        0x1000,
-    );
-    ph += phdr_size;
-    write_phdr(
-        &mut elf,
-        ph,
-        PT_LOAD,
-        PF_R,
-        dynamic_off as u64,
-        dynamic_off as u64,
-        dynamic_size as u64,
-        dynamic_size as u64,
         0x1000,
     );
     ph += phdr_size;

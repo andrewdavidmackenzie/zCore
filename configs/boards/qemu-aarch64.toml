@@ -7,6 +7,9 @@ arch = "aarch64"
 cores = 4
 linker-script = "zCore/hal-impl/src/bare/arch/aarch64/platform/linker.ld"
 drivers = ["pl011-uart", "gic-400"]
+# The prebuilt Fuchsia core-tests-standalone binary is dynamically
+# linked (PT_INTERP + ld.so.1); the loader needs dynamic-linking.
+features = ["dynamic-linking"]
 boot-method = "raw"
 default-product = "busybox"
 

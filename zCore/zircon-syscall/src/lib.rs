@@ -184,6 +184,45 @@ impl Syscall<'_> {
         }
     }
 
+    /// Resolve a VMAR handle that may be ZX_PSEUDO_HANDLE_VMAR_ROOT_SELF,
+    /// returning the object and the effective rights.
+    fn get_vmar_and_rights_with_pseudo(
+        &self,
+        handle_value: HandleValue,
+        required: Rights,
+    ) -> ZxResult<(Arc<zircon_object::vm::VmAddressRegion>, Rights)> {
+        let (object, rights) = self.get_object_and_rights_with_pseudo(handle_value)?;
+        if !rights.contains(required) {
+            return Err(ZxError::ACCESS_DENIED);
+        }
+        let vmar = object
+            .downcast_arc::<zircon_object::vm::VmAddressRegion>()
+            .map_err(|_| ZxError::WRONG_TYPE)?;
+        Ok((vmar, rights))
+    }
+
+    /// Like [`Self::get_vmar_and_rights_with_pseudo`], dropping rights.
+    fn get_vmar_with_pseudo(
+        &self,
+        handle_value: HandleValue,
+        required: Rights,
+    ) -> ZxResult<Arc<zircon_object::vm::VmAddressRegion>> {
+        Ok(self
+            .get_vmar_and_rights_with_pseudo(handle_value, required)?
+            .0)
+    }
+
+    /// Like [`Self::get_object_with_pseudo`] for thread objects, checking rights.
+    fn get_thread_with_rights_with_pseudo(
+        &self,
+        handle_value: HandleValue,
+        required: Rights,
+    ) -> ZxResult<Arc<Thread>> {
+        self.get_object_with_pseudo(handle_value, required)?
+            .downcast_arc::<Thread>()
+            .map_err(|_| ZxError::WRONG_TYPE)
+    }
+
     /// Resolve a thread handle that may be the pseudo-handle for the current thread.
     fn get_thread_with_pseudo(&self, handle_value: HandleValue) -> ZxResult<Arc<Thread>> {
         if handle_value == ZX_PSEUDO_HANDLE_THREAD_SELF {
