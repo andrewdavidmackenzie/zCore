@@ -820,10 +820,17 @@ mod tests {
 
     #[test]
     fn unsupported_pair_is_rejected() {
-        // core-tests supports only qemu-x86_64; pairing with another
-        // board must panic with a clear message.
-        let result = std::panic::catch_unwind(|| Selection::parse("core-tests.qemu-aarch64"));
-        assert!(result.is_err(), "core-tests.qemu-aarch64 must be rejected");
+        // core-tests supports qemu-x86_64 and qemu-aarch64 only; pairing
+        // with another board must panic with a clear message.
+        let result = std::panic::catch_unwind(|| Selection::parse("core-tests.qemu-riscv64"));
+        assert!(result.is_err(), "core-tests.qemu-riscv64 must be rejected");
+    }
+
+    #[test]
+    fn core_tests_supports_both_qemu_boards() {
+        for name in ["core-tests.qemu-x86_64", "core-tests.qemu-aarch64"] {
+            Selection::parse(name);
+        }
     }
 
     #[test]

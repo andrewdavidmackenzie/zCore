@@ -438,7 +438,14 @@ fn lookup_vdso_symbol(
         let name_end = name_buf.iter().position(|&b| b == 0).unwrap_or(64);
         let sym_name = core::str::from_utf8(&name_buf[..name_end]).unwrap_or("");
 
-        if sym_name == name {
+        // The prebuilt aarch64 libzircon.so imports `_zx_*` names while
+        // the generated vDSO exports `zx_*` (and vice versa for some
+        // x86 paths). Accept either spelling.
+        let underscore_alias = name.strip_prefix('_').unwrap_or(name);
+        if sym_name == name
+            || sym_name == underscore_alias
+            || sym_name.strip_prefix('_') == Some(name)
+        {
             return Some(vdso_base + st_value);
         }
     }

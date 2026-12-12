@@ -137,6 +137,16 @@ const EI_OSABI: u64 = 7;
 /// ELF magic number.
 const ELF_MAGIC: [u8; 4] = [0x7f, b'E', b'L', b'F'];
 
+/// Whether `path` starts with the ELF magic.
+fn is_elf(path: &std::path::Path) -> bool {
+    use std::io::Read;
+    let mut magic = [0u8; 4];
+    match std::fs::File::open(path) {
+        Ok(mut f) => f.read_exact(&mut magic).is_ok() && magic == ELF_MAGIC,
+        Err(_) => false,
+    }
+}
+
 /// Patch the ELF OS/ABI byte (`e_ident[EI_OSABI]`) in an ELF binary.
 fn set_elf_osabi(path: &std::path::Path, osabi: u8) {
     use std::io::{Read, Seek, SeekFrom, Write};
@@ -496,7 +506,16 @@ pub fn build_zircon_rootfs(arch: Arch, fuchsia: bool) -> PathBuf {
             } else {
                 bin_dir.join(&name)
             };
-            if copy_if_newer(&entry.path(), &dest) {
+            let copied = copy_if_newer(&entry.path(), &dest);
+            // Fuchsia prebuilt ELFs use ELFOSABI_ZIRCON (0xFC). The
+            // imported aarch64 artifacts arrive with the GNU/Linux
+            // OSABI, and the kernel rejects them as Linux ELFs
+            // ("falling back to embedded ZBI"). Normalize every copied
+            // prebuilt ELF, matching the x86_64 artifacts.
+            if is_elf(&dest) {
+                set_elf_osabi(&dest, ELFOSABI_ZIRCON);
+            }
+            if copied {
                 println!("  {} (prebuilt) -> {}", name_str, dest.display());
             }
         }

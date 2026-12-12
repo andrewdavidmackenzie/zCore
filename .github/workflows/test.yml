@@ -384,6 +384,60 @@ jobs:
           if-no-files-found: ignore
           retention-days: 7
 
+  zircon-core-tests-aarch64:
+    name: Zircon Core Tests (aarch64)
+    runs-on: ubuntu-24.04-arm
+    # Same prebuilt C++ suite as x86_64, booted on zCore's
+    # core-tests.qemu-aarch64 product with the aarch64 prebuilt
+    # (prebuilt/zircon-test/aarch64). TCG on a native arm runner; allow
+    # the same long tail as the x86 job.
+    #
+    # Tracking lane, not a gate yet: the aarch64 kernel can run a large
+    # part of the suite (the PortTest, VMO, VMAR and threading suites),
+    # but kernel gaps such as exception-channel delivery to a death
+    # test's port still kill the root process (#523). Run the full suite
+    # and upload the log so those gaps are visible, without blocking
+    # merges on work tracked in #523. The run step is continue-on-error so
+    # the check is green; remove it once the whole suite passes.
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - uses: dtolnay/rust-toolchain@nightly
+        with:
+          toolchain: nightly-2026-09-19
+          components: rust-src, llvm-tools-preview
+          targets: aarch64-unknown-none-softfloat
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: core-tests-aarch64
+
+      - name: Install QEMU
+        run: sudo apt-get update && sudo apt-get install -y qemu-system-arm
+
+      - name: Build core-tests (aarch64)
+        run: make core-tests-build CORE_TESTS_ARCH=aarch64
+
+      - name: Run core-tests (aarch64)
+        # Tracking lane: see the job comment. The suite runs in full, but
+        # known aarch64 kernel gaps (#523) must not fail the check yet.
+        continue-on-error: true
+        run: make core-tests CORE_TESTS_ARCH=aarch64 CORE_TESTS_TIMEOUT=9000
+
+      - name: Upload core-tests log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: core-tests-aarch64-log
+          path: |
+            /tmp/qemu-core-tests.log
+            /tmp/qemu-core-tests.log.clean
+          if-no-files-found: ignore
+          retention-days: 7
+
   fuchsia-test-aarch64:
     name: Fuchsia Test (aarch64)
     runs-on: ubuntu-24.04-arm
