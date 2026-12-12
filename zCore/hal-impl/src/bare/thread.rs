@@ -155,6 +155,10 @@ hal_fn_impl! {
             executor::force_wake_task(cpu_id, task_key, task_id);
         }
 
+        fn set_task_label(cpu_id: u8, task_key: usize, task_id: usize, label: usize) {
+            executor::set_task_label(cpu_id, task_key, task_id, label);
+        }
+
         fn set_current_thread(thread: Option<Arc<dyn Any + Send + Sync>>) {
             let idx = super::cpu::cpu_index();
             *CURRENT_THREAD[idx].get_mut() = thread;

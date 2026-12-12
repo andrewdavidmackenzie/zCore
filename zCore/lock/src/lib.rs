@@ -41,6 +41,37 @@ pub fn early_error(msg: &str) {
         f(msg);
     }
 }
+
+/// Formatting variant of [`early_error`] for IRQ-context diagnostics.
+///
+/// Formats into a stack buffer (no allocation, no logging/lock path)
+/// and writes through the registered early sink. Long messages are
+/// truncated. Use this from interrupt context and from code holding a
+/// lock whose holder may be the console writer — a blocking logger
+/// there can wedge the CPU with interrupts disabled.
+#[doc(hidden)]
+pub fn early_error_fmt(args: core::fmt::Arguments<'_>) {
+    struct Buf {
+        bytes: [u8; 320],
+        len: usize,
+    }
+    impl core::fmt::Write for Buf {
+        fn write_str(&mut self, s: &str) -> core::fmt::Result {
+            let n = s.len().min(self.bytes.len() - self.len);
+            self.bytes[self.len..self.len + n].copy_from_slice(&s.as_bytes()[..n]);
+            self.len += n;
+            Ok(())
+        }
+    }
+    let mut b = Buf {
+        bytes: [0u8; 320],
+        len: 0,
+    };
+    let _ = core::fmt::write(&mut b, args);
+    if let Ok(s) = core::str::from_utf8(&b.bytes[..b.len]) {
+        early_error(s);
+    }
+}
 pub use mutex::{set_cpu_id_fn, set_yield_fn, KernelMutex, KernelMutexGuard};
 
 #[cfg(all(target_os = "none", target_arch = "x86_64"))]

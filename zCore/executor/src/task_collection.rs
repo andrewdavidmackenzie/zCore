@@ -28,6 +28,10 @@ pub struct Task {
     future: Mutex<Pin<Box<dyn Future<Output = ()> + Send>>>,
     inner: Mutex<TaskInner>,
     finish: Arc<AtomicBool>,
+    /// #862 diagnostics: opaque label supplied by the spawner (the
+    /// Zircon thread KoID), so a [stuck] dump names the stranded
+    /// thread instead of only an internal task id.
+    debug_label: AtomicUsize,
     /// #943 diagnostics: total polls of this task. The [stuck] dump
     /// prints it so a hang can distinguish "never dispatched" (frozen
     /// count despite a set notified bit — dispatch chain broken) from
@@ -74,6 +78,7 @@ impl Task {
                 intr_enable: true,
             }),
             finish: Arc::new(AtomicBool::new(false)),
+            debug_label: AtomicUsize::new(0),
             poll_count: AtomicU64::new(0),
             waker_target: Mutex::new(None),
         }
@@ -105,6 +110,14 @@ impl Task {
 
     pub fn id(&self) -> usize {
         self.id
+    }
+
+    pub fn label(&self) -> usize {
+        self.debug_label.load(Ordering::Relaxed)
+    }
+
+    pub fn set_label(&self, label: usize) {
+        self.debug_label.store(label, Ordering::Relaxed);
     }
 
     /// Set the waker target for this task. Called when the task's
@@ -339,20 +352,20 @@ impl TaskCollection {
     /// the frozen CPU) are skipped and reported — never waited on.
     pub fn force_dump_stuck_state_irqsafe(&self) {
         use core::sync::atomic::Ordering;
-        error!(
-            "[stuck-irq] cpu={} task_num={} (lock-free view)",
+        lock::early_error_fmt(format_args!(
+            "[stuck-irq] cpu={} task_num={} (lock-free view)\n",
             self.cpu_id,
             self.task_num.load(Ordering::Relaxed)
-        );
+        ));
         for priority in 0..MAX_PRIORITY {
             // try_lock: the frozen CPU may hold this mutex mid-scan —
             // blocking here with interrupts disabled would extend the
             // freeze to this (healthy) CPU.
             let Some(inner) = self.future_collections[priority].try_lock() else {
-                error!(
-                    "[stuck-irq] prio {} collection busy (held by the frozen CPU?) — skipped",
+                lock::early_error_fmt(format_args!(
+                    "[stuck-irq] prio {} collection busy (held by the frozen CPU?) — skipped\n",
                     priority
-                );
+                ));
                 continue;
             };
             for (slab_key, task) in inner.slab.iter() {
@@ -367,15 +380,16 @@ impl TaskCollection {
                     ),
                     None => (0, 0, 0),
                 };
-                error!(
-                    "[stuck-irq] key={:#x} id={} polls={} notified={} dropped={} borrowed={}",
+                lock::early_error_fmt(format_args!(
+                    "[stuck-irq] key={:#x} id={} label={} polls={} notified={} dropped={} borrowed={}\n",
                     full_key,
                     task.id,
+                    task.label(),
                     task.poll_count.load(Ordering::Relaxed),
                     n,
                     d,
                     b
-                );
+                ));
             }
         }
     }
@@ -420,9 +434,10 @@ impl TaskCollection {
                 let wt = task.waker_target.lock();
                 let target = wt.as_ref().map(|t| t.debug_target());
                 error!(
-                    "[stuck] key={:#x} id={} state={:?} prio={} polls={} notified={} dropped={} borrowed={} wake_count={} finish={} waker_target={:?}",
+                    "[stuck] key={:#x} id={} label={} state={:?} prio={} polls={} notified={} dropped={} borrowed={} wake_count={} finish={} waker_target={:?}",
                     full_key,
                     task.id,
+                    task.label(),
                     ti.state,
                     ti.priority,
                     task.poll_count.load(Ordering::Relaxed),
@@ -749,6 +764,37 @@ impl TaskCollection {
         } else {
             false
         }
+    }
+
+    /// Set a task's debug label, verified by its key and id.
+    pub fn set_label_verified(&self, key: Key, task_id: usize, label: usize) -> bool {
+        let (priority, _, _) = unpack_key(key);
+        if priority >= MAX_PRIORITY {
+            return false;
+        }
+        let inner = self.get_mut_inner(priority);
+        match inner.slab.get(unmask_priority(key)) {
+            Some(t) if t.id() == task_id => {
+                t.set_label(label);
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// Set a task's debug label by id, searching every priority
+    /// (migration-robust). Returns `true` if found.
+    pub fn set_label_by_id(&self, task_id: usize, label: usize) -> bool {
+        for priority in 0..MAX_PRIORITY {
+            let inner = self.get_mut_inner(priority);
+            for (_, t) in inner.slab.iter() {
+                if t.id() == task_id {
+                    t.set_label(label);
+                    return true;
+                }
+            }
+        }
+        false
     }
 
     /// Find a task by id anywhere in this collection and force-notify

@@ -223,6 +223,10 @@ hal_fn_def! {
         /// mode.
         pub fn force_wake_task(_cpu_id: u8, _task_key: usize, _task_id: usize) {}
 
+        /// Attach a debug label (thread KoID) to a spawned task for the
+        /// executor's stranded-task dump. No-op in libos mode.
+        pub fn set_task_label(_cpu_id: u8, _task_key: usize, _task_id: usize, _label: usize) {}
+
         /// Set tid and pid of current task.
         pub fn set_current_thread(thread: Option<Arc<dyn Any + Send + Sync>>) {}
 

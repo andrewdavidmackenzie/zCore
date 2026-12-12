@@ -117,11 +117,11 @@ pub(super) fn super_timer() {
     // Log after the guard drops — see interrupt.rs for the
     // unbounded-console-poll rationale.
     if wedged {
-        error!(
-            "[ipi-wedge] CPU{}: wake IPI #{:#x} in-service without EOI — cleared",
+        crate::console::console_write_fmt_early(format_args!(
+            "[ipi-wedge] CPU{}: wake IPI #{:#x} in-service without EOI — cleared\n",
             super::cpu::cpu_id(),
             X86_INT_IPI_WAKEUP
-        );
+        ));
     }
 }
 

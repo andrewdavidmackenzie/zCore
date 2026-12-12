@@ -306,6 +306,26 @@ pub fn force_wake_task(cpu_id: u8, key: usize, task_id: usize) {
     }
 }
 
+/// #862: attach an opaque debug label (the Zircon thread KoID) to a
+/// spawned task so the `[stuck]` dump names the stranded thread
+/// instead of only an internal task id. Migration-robust (falls back
+/// to searching all collections by task id).
+pub fn set_task_label(cpu_id: u8, key: usize, task_id: usize, label: usize) {
+    let Some(map) = CPU_TASK_COLLECTIONS.get() else {
+        return;
+    };
+    if let Some(tc) = map.get(&cpu_id) {
+        if tc.set_label_verified(key, task_id, label) {
+            return;
+        }
+    }
+    for (_, other) in map.iter() {
+        if other.set_label_by_id(task_id, label) {
+            return;
+        }
+    }
+}
+
 /// Get the local CPU's task collection for accepting stolen tasks.
 pub(crate) fn local_task_collection() -> Option<&'static Arc<TaskCollection>> {
     let tc_map = CPU_TASK_COLLECTIONS.get()?;
@@ -453,15 +473,18 @@ pub fn watchdog_tick() {
             if tasks == 0 && weak == 0 {
                 continue; // legitimately idle
             }
-            error!(
-                "[frozen] cpu={} scan#{} tasks={} last_polled_task={} weak={} found={}",
+            // Lock-free: this runs in the timer IRQ. A blocking logger
+            // here can wedge on the console lock held by a CPU we are
+            // reporting, freezing the reporter too.
+            lock::early_error_fmt(format_args!(
+                "[frozen] cpu={} scan#{} tasks={} last_polled_task={} weak={} found={}\n",
                 cpu,
                 scan_now,
                 tasks,
                 stats.last_polled_task.load(AtOrd::Relaxed),
                 weak,
                 found
-            );
+            ));
             // #967 hang hunt: the frozen CPU's scan is stuck, so the
             // periodic [stuck] dump (gated on scan count) can never
             // fire from that CPU. Dump the frozen collection's tasks

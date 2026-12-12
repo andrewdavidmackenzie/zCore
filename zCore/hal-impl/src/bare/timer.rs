@@ -338,10 +338,11 @@ hal_fn_impl! {
                 let expired = EXPIRE_COUNT.load(Ordering::Relaxed);
                 let armed = LAST_ARMED_NANOS.load(Ordering::Relaxed);
                 let gap_us = armed.saturating_sub(now.as_nanos() as u64) / 1000;
-                warn!(
-                    "[timer] ticks={} expired={} armed_gap={}us now={:?}",
+                // IRQ context: never take the console lock here.
+                crate::console::console_write_fmt_early(format_args!(
+                    "[timer] ticks={} expired={} armed_gap={}us now={:?}\n",
                     n, expired, gap_us, now
-                );
+                ));
             }
         }
     }
