@@ -306,6 +306,26 @@ pub fn force_wake_task(cpu_id: u8, key: usize, task_id: usize) {
     }
 }
 
+/// #862: attach an opaque debug label (the Zircon thread KoID) to a
+/// spawned task so the `[stuck]` dump names the stranded thread
+/// instead of only an internal task id. Migration-robust (falls back
+/// to searching all collections by task id).
+pub fn set_task_label(cpu_id: u8, key: usize, task_id: usize, label: usize) {
+    let Some(map) = CPU_TASK_COLLECTIONS.get() else {
+        return;
+    };
+    if let Some(tc) = map.get(&cpu_id) {
+        if tc.set_label_verified(key, task_id, label) {
+            return;
+        }
+    }
+    for (_, other) in map.iter() {
+        if other.set_label_by_id(task_id, label) {
+            return;
+        }
+    }
+}
+
 /// Get the local CPU's task collection for accepting stolen tasks.
 pub(crate) fn local_task_collection() -> Option<&'static Arc<TaskCollection>> {
     let tc_map = CPU_TASK_COLLECTIONS.get()?;
