@@ -306,6 +306,23 @@ pub fn force_wake_task(cpu_id: u8, key: usize, task_id: usize) {
     }
 }
 
+/// #862: record the current blocking-wait state on a task (0 = clear).
+pub fn set_task_wait(cpu_id: u8, key: usize, task_id: usize, kind: u16) {
+    let Some(map) = CPU_TASK_COLLECTIONS.get() else {
+        return;
+    };
+    if let Some(tc) = map.get(&cpu_id) {
+        if tc.set_wait_verified(key, task_id, kind) {
+            return;
+        }
+    }
+    for (_, other) in map.iter() {
+        if other.set_wait_by_id(task_id, kind) {
+            return;
+        }
+    }
+}
+
 /// #862: attach an opaque debug label (the Zircon thread KoID) to a
 /// spawned task so the `[stuck]` dump names the stranded thread
 /// instead of only an internal task id. Migration-robust (falls back

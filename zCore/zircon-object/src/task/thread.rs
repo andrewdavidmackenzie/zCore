@@ -1410,7 +1410,7 @@ impl CurrentThread {
         F: Future<Output = FT> + Unpin,
         FT: IntoResult<T>,
     {
-        let (old_state, killed, suspended) = {
+        let (old_state, killed, suspended, sched) = {
             let mut inner = self.inner.lock();
             if inner.state() == ThreadState::Dying {
                 return Err(ZxError::STOP);
@@ -1445,8 +1445,12 @@ impl CurrentThread {
                 inner.change_state(state, &self.base);
                 old
             };
-            (old_state, receiver, suspend_rx)
+            let sched = inner.task_sched;
+            (old_state, receiver, suspend_rx, sched)
         };
+        if let Some((k, c, id)) = sched {
+            hal_impl::thread::set_task_wait(c, k, id, state as u16);
+        }
         let ret = if let Some(cancel_token) = cancel_token {
             select_biased! {
                 ret = future.fuse() => ret.into_result(),
@@ -1463,6 +1467,9 @@ impl CurrentThread {
                 _ = hal_impl::thread::sleep_until(deadline).fuse() => Err(ZxError::TIMED_OUT),
             }
         };
+        if let Some((k, c, id)) = sched {
+            hal_impl::thread::set_task_wait(c, k, id, 0);
+        }
         let mut inner = self.inner.lock();
         inner.killer = None;
         inner.suspend_interrupt = None;
@@ -1519,7 +1526,7 @@ impl CurrentThread {
         F: Future<Output = FT> + Unpin,
         FT: IntoResult<T>,
     {
-        let (old_state, killed) = {
+        let (old_state, killed, sched) = {
             let mut inner = self.inner.lock();
             if inner.state() == ThreadState::Dying {
                 return Err(ZxError::STOP);
@@ -1533,8 +1540,12 @@ impl CurrentThread {
                 inner.change_state(state, &self.base);
                 old
             };
-            (old_state, receiver)
+            let sched = inner.task_sched;
+            (old_state, receiver, sched)
         };
+        if let Some((k, c, id)) = sched {
+            hal_impl::thread::set_task_wait(c, k, id, state as u16);
+        }
         let ret = if let Some(cancel_token) = cancel_token {
             select_biased! {
                 ret = future.fuse() => ret.into_result(),
@@ -1549,6 +1560,9 @@ impl CurrentThread {
                 _ = hal_impl::thread::sleep_until(deadline).fuse() => Err(ZxError::TIMED_OUT),
             }
         };
+        if let Some((k, c, id)) = sched {
+            hal_impl::thread::set_task_wait(c, k, id, 0);
+        }
         let mut inner = self.inner.lock();
         inner.killer = None;
         if inner.state() == ThreadState::Dying {
@@ -1577,7 +1591,7 @@ impl CurrentThread {
         F: Future<Output = FT> + Unpin,
         FT: IntoResult<T>,
     {
-        let (old_state, killed, suspended) = {
+        let (old_state, killed, suspended, sched) = {
             let mut inner = self.inner.lock();
             if inner.state() == ThreadState::Dying {
                 return Err(ZxError::STOP);
@@ -1603,14 +1617,21 @@ impl CurrentThread {
                 inner.change_state(state, &self.base);
                 old
             };
-            (old_state, kill_rx, suspend_rx)
+            let sched = inner.task_sched;
+            (old_state, kill_rx, suspend_rx, sched)
         };
+        if let Some((k, c, id)) = sched {
+            hal_impl::thread::set_task_wait(c, k, id, state as u16);
+        }
         let ret = select_biased! {
             ret = future.fuse() => ret.into_result(),
             _ = killed.fuse() => Err(ZxError::STOP),
             _ = suspended.fuse() => Err(ZxError::CANCELED),
             _ = hal_impl::thread::sleep_until(deadline).fuse() => Err(ZxError::TIMED_OUT),
         };
+        if let Some((k, c, id)) = sched {
+            hal_impl::thread::set_task_wait(c, k, id, 0);
+        }
         let mut inner = self.inner.lock();
         inner.killer = None;
         inner.suspend_interrupt = None;

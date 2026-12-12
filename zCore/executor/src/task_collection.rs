@@ -3,7 +3,7 @@ use alloc::sync::Arc;
 use alloc::vec;
 use alloc::vec::Vec;
 use bit_iter::BitIter;
-use core::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU16, AtomicU64, AtomicUsize, Ordering};
 use slab::Slab;
 use spin::{Mutex, MutexGuard};
 use {
@@ -32,6 +32,10 @@ pub struct Task {
     /// Zircon thread KoID), so a [stuck] dump names the stranded
     /// thread instead of only an internal task id.
     debug_label: AtomicUsize,
+    /// #862 diagnostics: the ThreadState discriminant while the task
+    /// is parked in a blocking wait (0 = not waiting). Named in the
+    /// stranded-task dump so a hang shows WHAT the thread waits on.
+    debug_wait: AtomicU16,
     /// #943 diagnostics: total polls of this task. The [stuck] dump
     /// prints it so a hang can distinguish "never dispatched" (frozen
     /// count despite a set notified bit — dispatch chain broken) from
@@ -79,6 +83,7 @@ impl Task {
             }),
             finish: Arc::new(AtomicBool::new(false)),
             debug_label: AtomicUsize::new(0),
+            debug_wait: AtomicU16::new(0),
             poll_count: AtomicU64::new(0),
             waker_target: Mutex::new(None),
         }
@@ -118,6 +123,14 @@ impl Task {
 
     pub fn set_label(&self, label: usize) {
         self.debug_label.store(label, Ordering::Relaxed);
+    }
+
+    pub fn wait(&self) -> u16 {
+        self.debug_wait.load(Ordering::Relaxed)
+    }
+
+    pub fn set_wait(&self, kind: u16) {
+        self.debug_wait.store(kind, Ordering::Relaxed);
     }
 
     /// Set the waker target for this task. Called when the task's
@@ -381,10 +394,11 @@ impl TaskCollection {
                     None => (0, 0, 0),
                 };
                 lock::early_error_fmt(format_args!(
-                    "[stuck-irq] key={:#x} id={} label={} polls={} notified={} dropped={} borrowed={}\n",
+                    "[stuck-irq] key={:#x} id={} label={} wait={} polls={} notified={} dropped={} borrowed={}\n",
                     full_key,
                     task.id,
                     task.label(),
+                    task.wait(),
                     task.poll_count.load(Ordering::Relaxed),
                     n,
                     d,
@@ -434,10 +448,11 @@ impl TaskCollection {
                 let wt = task.waker_target.lock();
                 let target = wt.as_ref().map(|t| t.debug_target());
                 error!(
-                    "[stuck] key={:#x} id={} label={} state={:?} prio={} polls={} notified={} dropped={} borrowed={} wake_count={} finish={} waker_target={:?}",
+                    "[stuck] key={:#x} id={} label={} wait={} state={:?} prio={} polls={} notified={} dropped={} borrowed={} wake_count={} finish={} waker_target={:?}",
                     full_key,
                     task.id,
                     task.label(),
+                    task.wait(),
                     ti.state,
                     ti.priority,
                     task.poll_count.load(Ordering::Relaxed),
@@ -764,6 +779,36 @@ impl TaskCollection {
         } else {
             false
         }
+    }
+
+    /// Set a task's wait kind, verified by its key and id.
+    pub fn set_wait_verified(&self, key: Key, task_id: usize, kind: u16) -> bool {
+        let (priority, _, _) = unpack_key(key);
+        if priority >= MAX_PRIORITY {
+            return false;
+        }
+        let inner = self.get_mut_inner(priority);
+        match inner.slab.get(unmask_priority(key)) {
+            Some(t) if t.id() == task_id => {
+                t.set_wait(kind);
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// Set a task's wait kind by id, searching every priority.
+    pub fn set_wait_by_id(&self, task_id: usize, kind: u16) -> bool {
+        for priority in 0..MAX_PRIORITY {
+            let inner = self.get_mut_inner(priority);
+            for (_, t) in inner.slab.iter() {
+                if t.id() == task_id {
+                    t.set_wait(kind);
+                    return true;
+                }
+            }
+        }
+        false
     }
 
     /// Set a task's debug label, verified by its key and id.
