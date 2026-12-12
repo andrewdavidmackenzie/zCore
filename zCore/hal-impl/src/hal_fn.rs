@@ -227,6 +227,10 @@ hal_fn_def! {
         /// executor's stranded-task dump. No-op in libos mode.
         pub fn set_task_label(_cpu_id: u8, _task_key: usize, _task_id: usize, _label: usize) {}
 
+        /// Record the task's current blocking-wait state (ThreadState
+        /// discriminant) for the stranded-task dump. No-op in libos.
+        pub fn set_task_wait(_cpu_id: u8, _task_key: usize, _task_id: usize, _kind: u16) {}
+
         /// Set tid and pid of current task.
         pub fn set_current_thread(thread: Option<Arc<dyn Any + Send + Sync>>) {}
 
