@@ -854,7 +854,10 @@ impl Interrupt {
                         Ok(())
                     }
                 }
-                InterruptState::Idle => {
+                InterruptState::Idle | InterruptState::Triggered => {
+                    // Triggered with a bound port means a delivery is
+                    // deferred (not yet in the port). Destroy must stop it
+                    // from being delivered later.
                     inner.state = InterruptState::Destroy;
                     Ok(())
                 }
@@ -993,18 +996,14 @@ impl Interrupt {
         }
         inner.trigger_timestamp = inner.timestamp;
         match &inner.port {
-            Some(port) => {
+            Some(_) => {
                 if inner.state != InterruptState::NeedAck {
                     // Defer the port push + state transition to task
-                    // context. The strong port Arc keeps the port
-                    // alive across the drain; the weak interrupt ref
-                    // drops the packet if destroyed meanwhile.
-                    defer_interrupt_delivery(
-                        port.clone(),
-                        self.weak_self.lock().clone(),
-                        inner.timestamp,
-                        inner.key,
-                    );
+                    // context. Only the timestamp is captured; the drain
+                    // re-reads the currently bound port and key so a
+                    // rebind between deferral and drain delivers to the
+                    // right port (and a destroy drops the delivery).
+                    defer_interrupt_delivery(self.weak_self.lock().clone(), inner.timestamp);
                 }
             }
             None => {
@@ -1022,10 +1021,8 @@ impl Interrupt {
 /// A deferred port delivery: the packet push + state transition that
 /// must run in task context (see handle_interrupt).
 struct DeferredDelivery {
-    port: Arc<Port>,
     interrupt: Weak<Interrupt>,
     timestamp: i64,
-    key: u64,
 }
 
 /// A deferred internal-event signal (the wait() wake path).
@@ -1036,17 +1033,79 @@ struct DeferredSignal {
 static DEFERRED_DELIVERIES: IrqLock<Vec<DeferredDelivery>> = IrqLock::new(Vec::new());
 static DEFERRED_SIGNALS: IrqLock<Vec<DeferredSignal>> = IrqLock::new(Vec::new());
 
-fn defer_interrupt_delivery(port: Arc<Port>, interrupt: Weak<Interrupt>, timestamp: i64, key: u64) {
-    DEFERRED_DELIVERIES.lock().push(DeferredDelivery {
-        port,
+fn defer_interrupt_delivery(interrupt: Weak<Interrupt>, timestamp: i64) {
+    let mut queue = DEFERRED_DELIVERIES.lock();
+    // Coalesce: multiple triggers that arrive before the drain share one
+    // `inner.timestamp`, so at most one delivery per (interrupt, timestamp)
+    // is needed. Without this, a contended retry for one copy could replay
+    // the packet after another copy was delivered and acked (returning the
+    // interrupt to Idle).
+    if queue
+        .iter()
+        .any(|d| d.timestamp == timestamp && Weak::ptr_eq(&d.interrupt, &interrupt))
+    {
+        return;
+    }
+    queue.push(DeferredDelivery {
         interrupt,
         timestamp,
-        key,
     });
 }
 
 fn defer_interrupt_signal(interrupt: Weak<Interrupt>) {
     DEFERRED_SIGNALS.lock().push(DeferredSignal { interrupt });
+}
+
+/// Apply one deferred delivery to `interrupt`.
+///
+/// Delivers to the port *currently* bound (a rebind between deferral and
+/// drain must route the pending trigger to the new port), or, if unbound,
+/// records the trigger as `Triggered` so a later `bind()` queues it.
+/// Returns `false` when `push` reports contention so the caller can retry;
+/// returns `true` when the delivery was consumed (including when it was
+/// dropped because the interrupt was destroyed or already `NeedAck`).
+/// Callback used by [`apply_deferred_delivery`]: pushes an interrupt packet
+/// for `(timestamp, key)` and returns its id, or `None` on lock contention.
+type PushInterruptFn<'a> = dyn FnMut(&Arc<Port>, i64, u64) -> Option<u64> + 'a;
+
+fn apply_deferred_delivery(
+    interrupt: &Arc<Interrupt>,
+    timestamp: i64,
+    push: &mut PushInterruptFn<'_>,
+) -> bool {
+    let mut inner = interrupt.inner.lock();
+    // A destroy, or a bind() that already queued from Triggered, wins.
+    if matches!(
+        inner.state,
+        InterruptState::Destroy | InterruptState::NeedAck
+    ) {
+        return true;
+    }
+    let Some(port) = inner.port.clone() else {
+        // No port bound right now (unbound after the trigger, before the
+        // drain). Preserve the pending trigger as Triggered so a later
+        // bind() queues it; unbind leaves an Idle interrupt Idle.
+        if inner.timestamp == 0 {
+            inner.timestamp = timestamp;
+        }
+        inner.trigger_timestamp = timestamp;
+        inner.state = InterruptState::Triggered;
+        // A waiter may have parked after unbind(); wake it so it observes
+        // the preserved trigger (destroy() does the same under this lock).
+        interrupt.wait_event.signal_set(Signal::SIGNALED);
+        return true;
+    };
+    let key = inner.key;
+    let Some(pid) = push(&port, timestamp, key) else {
+        return false; // contended — retry next pass
+    };
+    inner.packet_id = pid;
+    // The level line is already masked in IRQ context by handle_interrupt
+    // (MASK_POSTWAIT). Masking again here would need a second unmask that
+    // never happens: ack() unmasks once. (#523 aarch64 D2.)
+    inner.timestamp = 0;
+    inner.state = InterruptState::NeedAck;
+    true
 }
 
 /// Drain the deferred interrupt deliveries. Runs in task context
@@ -1060,20 +1119,13 @@ pub fn drain_deferred_interrupts() {
         let Some(interrupt) = d.interrupt.upgrade() else {
             continue; // the interrupt was destroyed — drop the packet
         };
-        let mut inner = interrupt.inner.lock();
-        // Re-check: a destroy or a re-trigger racing the deferral.
-        if inner.state == InterruptState::NeedAck {
-            continue;
+        let mut push =
+            |port: &Arc<Port>, timestamp: i64, key: u64| port.try_push_interrupt(timestamp, key);
+        if !apply_deferred_delivery(&interrupt, d.timestamp, &mut push) {
+            // Port lock contended (the executor-loop drain must not spin).
+            // Keep the timestamp-only delivery for the next pass.
+            DEFERRED_DELIVERIES.lock().push(d);
         }
-        inner.packet_id = d.port.push_interrupt(d.timestamp, d.key);
-        // The level line is already masked in IRQ context by
-        // handle_interrupt (MASK_POSTWAIT). Masking again here would
-        // need a second unmask that never happens: ack() unmasks once,
-        // leaving the line permanently masked after the first IRQ.
-        // (#523 aarch64 D2: virtio-blk legacy INTx stopped after the
-        // first ack; fxfs I/O then blocked forever.)
-        inner.timestamp = 0;
-        inner.state = InterruptState::NeedAck;
     }
     for s in signals {
         let Some(interrupt) = s.interrupt.upgrade() else {
@@ -1273,5 +1325,80 @@ mod tests {
                 "a dropped wait must not leave a signal callback behind"
             );
         }
+    }
+
+    #[test]
+    fn deferred_delivery_survives_unbind_and_retries_on_contention() {
+        // #523 aarch64 D2: a deferred delivery must go to the port bound
+        // at drain time; if the port was unbound first, the pending trigger
+        // must be preserved for a later bind(); a contended push must retry.
+        let interrupt = Interrupt::new_virtual();
+        let a = Port::new(1).unwrap();
+        interrupt.bind(&a, 7).unwrap();
+
+        // First attempt hits port-lock contention: no packet, retry needed.
+        let mut contended = |_p: &Arc<Port>, _ts: i64, _k: u64| None;
+        assert!(!apply_deferred_delivery(&interrupt, 1234, &mut contended));
+
+        // Unbind before the retry: the pending trigger must not be lost.
+        interrupt.unbind(&a).unwrap();
+
+        // Retry with no port bound preserves it as Triggered + timestamp.
+        let mut real = |p: &Arc<Port>, ts: i64, k: u64| p.try_push_interrupt(ts, k);
+        assert!(apply_deferred_delivery(&interrupt, 1234, &mut real));
+
+        // A later bind() re-queues the preserved trigger to the new port.
+        let b = Port::new(1).unwrap();
+        interrupt.bind(&b, 99).unwrap();
+
+        let (need_ack, pid) = {
+            let inner = interrupt.inner.lock();
+            (
+                matches!(inner.state, InterruptState::NeedAck),
+                inner.packet_id,
+            )
+        };
+        assert!(need_ack);
+        assert!(b.is_interrupt_packet_queued(pid));
+    }
+
+    #[test]
+    fn deferred_delivery_wakes_waiter_after_unbind() {
+        // IRQ defers -> unbind() -> wait() parks -> drain: the waiter must
+        // be woken with the preserved trigger, not left pending.
+        let interrupt = Interrupt::new_virtual();
+        let a = Port::new(1).unwrap();
+        interrupt.bind(&a, 7).unwrap();
+        interrupt.unbind(&a).unwrap();
+
+        let waker = core::task::Waker::noop();
+        let mut cx = core::task::Context::from_waker(waker);
+        let mut fut = core::pin::pin!(interrupt.wait());
+        assert!(matches!(
+            fut.as_mut().poll(&mut cx),
+            core::task::Poll::Pending
+        ));
+
+        let mut real = |p: &Arc<Port>, ts: i64, k: u64| p.try_push_interrupt(ts, k);
+        assert!(apply_deferred_delivery(&interrupt, 1234, &mut real));
+        match fut.as_mut().poll(&mut cx) {
+            core::task::Poll::Ready(Ok(ts)) => assert_eq!(ts, 1234),
+            other => panic!("waiter not woken with preserved trigger: {:?}", other),
+        }
+    }
+
+    #[test]
+    fn deferred_delivery_coalesces_duplicate_triggers() {
+        // Multiple triggers before the drain share one timestamp; without
+        // coalescing, a contended retry could replay a delivered packet.
+        DEFERRED_DELIVERIES.lock().clear();
+        let interrupt = Interrupt::new_virtual();
+        let weak = Arc::downgrade(&interrupt);
+        defer_interrupt_delivery(weak.clone(), 42);
+        defer_interrupt_delivery(weak.clone(), 42); // same trigger
+        assert_eq!(DEFERRED_DELIVERIES.lock().len(), 1);
+        defer_interrupt_delivery(weak, 43); // different trigger
+        assert_eq!(DEFERRED_DELIVERIES.lock().len(), 2);
+        DEFERRED_DELIVERIES.lock().clear();
     }
 }
