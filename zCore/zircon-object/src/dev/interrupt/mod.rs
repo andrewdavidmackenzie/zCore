@@ -854,7 +854,10 @@ impl Interrupt {
                         Ok(())
                     }
                 }
-                InterruptState::Idle => {
+                InterruptState::Idle | InterruptState::Triggered => {
+                    // Triggered with a bound port means a delivery is
+                    // deferred (not yet in the port). Destroy must stop it
+                    // from being delivered later.
                     inner.state = InterruptState::Destroy;
                     Ok(())
                 }
@@ -993,18 +996,14 @@ impl Interrupt {
         }
         inner.trigger_timestamp = inner.timestamp;
         match &inner.port {
-            Some(port) => {
+            Some(_) => {
                 if inner.state != InterruptState::NeedAck {
                     // Defer the port push + state transition to task
-                    // context. The strong port Arc keeps the port
-                    // alive across the drain; the weak interrupt ref
-                    // drops the packet if destroyed meanwhile.
-                    defer_interrupt_delivery(
-                        port.clone(),
-                        self.weak_self.lock().clone(),
-                        inner.timestamp,
-                        inner.key,
-                    );
+                    // context. Only the timestamp is captured; the drain
+                    // re-reads the currently bound port and key so a
+                    // rebind between deferral and drain delivers to the
+                    // right port (and a destroy drops the delivery).
+                    defer_interrupt_delivery(self.weak_self.lock().clone(), inner.timestamp);
                 }
             }
             None => {
@@ -1022,10 +1021,8 @@ impl Interrupt {
 /// A deferred port delivery: the packet push + state transition that
 /// must run in task context (see handle_interrupt).
 struct DeferredDelivery {
-    port: Arc<Port>,
     interrupt: Weak<Interrupt>,
     timestamp: i64,
-    key: u64,
 }
 
 /// A deferred internal-event signal (the wait() wake path).
@@ -1036,12 +1033,10 @@ struct DeferredSignal {
 static DEFERRED_DELIVERIES: IrqLock<Vec<DeferredDelivery>> = IrqLock::new(Vec::new());
 static DEFERRED_SIGNALS: IrqLock<Vec<DeferredSignal>> = IrqLock::new(Vec::new());
 
-fn defer_interrupt_delivery(port: Arc<Port>, interrupt: Weak<Interrupt>, timestamp: i64, key: u64) {
+fn defer_interrupt_delivery(interrupt: Weak<Interrupt>, timestamp: i64) {
     DEFERRED_DELIVERIES.lock().push(DeferredDelivery {
-        port,
         interrupt,
         timestamp,
-        key,
     });
 }
 
@@ -1062,14 +1057,26 @@ pub fn drain_deferred_interrupts() {
         };
         let mut inner = interrupt.inner.lock();
         // Re-check: a destroy or a re-trigger racing the deferral.
-        if inner.state == InterruptState::NeedAck {
+        if matches!(
+            inner.state,
+            InterruptState::Destroy | InterruptState::NeedAck
+        ) {
             continue;
         }
+        // Deliver to the port *currently* bound to the interrupt: a rebind
+        // between deferral and drain must route the pending trigger to the
+        // new port, and an unbound interrupt drops it. `bind()` may have
+        // already queued from Triggered (setting NeedAck), which the check
+        // above skips, so this cannot double-deliver.
+        let Some(port) = inner.port.clone() else {
+            continue;
+        };
+        let key = inner.key;
         // Use the non-blocking push: this drain also runs from the
         // executor-loop hook, which must never spin on the port lock (a
         // task preempted while holding it would deadlock the executor).
         // On contention the delivery is re-queued for the next pass.
-        let Some(pid) = d.port.try_push_interrupt(d.timestamp, d.key) else {
+        let Some(pid) = port.try_push_interrupt(d.timestamp, key) else {
             drop(inner);
             DEFERRED_DELIVERIES.lock().push(d);
             continue;
