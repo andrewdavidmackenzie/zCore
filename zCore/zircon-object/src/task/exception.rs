@@ -631,6 +631,32 @@ impl Exception {
                         "[excp] userspace backtrace (rip={:#x}, rbp={:#x}):\n",
                         regs.rip, rbp
                     ));
+                    // Name the module that contains each PC. Without
+                    // this a crash dump cannot be symbolized: the PCs
+                    // are absolute, and a Fuchsia process maps several
+                    // modules (executable + libc/ld/etc.). The file
+                    // offset inside the module is
+                    // `vmo_offset + (pc - base)`.
+                    let describe = |pc: usize| match vmar.describe_mapping_at(pc) {
+                        Some((base, _size, off, koid, name)) => {
+                            let short = name.get(..name.len().min(40)).unwrap_or(&name);
+                            hal_impl::console::console_write_fmt(format_args!(
+                                "[excp]   pc={:#x} module={} +{:#x} (vmo {} base {:#x})\n",
+                                pc,
+                                if short.is_empty() { "<unnamed>" } else { short },
+                                off + pc.saturating_sub(base),
+                                koid,
+                                base
+                            ));
+                        }
+                        None => {
+                            hal_impl::console::console_write_fmt(format_args!(
+                                "[excp]   pc={:#x} module=<unmapped>\n",
+                                pc
+                            ));
+                        }
+                    };
+                    describe(regs.rip);
                     for depth in 0..12 {
                         if rbp == 0 || rbp > 0x7fff_ffff_ffff {
                             break;
@@ -643,6 +669,7 @@ impl Exception {
                                 "[excp]   frame[{}]: rbp={:#x} ret={:#x}\n",
                                 depth, next_rbp, ret_addr
                             ));
+                            describe(ret_addr);
                             rbp = next_rbp;
                         } else {
                             break;

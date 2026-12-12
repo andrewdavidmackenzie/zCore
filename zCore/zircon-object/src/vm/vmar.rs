@@ -1915,6 +1915,31 @@ impl VmAddressRegion {
         }
     }
 
+    /// Describe the mapping that contains `addr`, for the userspace
+    /// exception dump: `(base, size, vmo_offset, vmo_koid, vmo_name)`.
+    ///
+    /// With this, a crash backtrace can be symbolized: the file offset
+    /// into the module is `vmo_offset + (pc - base)`. Querying the VMO
+    /// name/koid happens after the mapping lock is dropped (mapping →
+    /// VMO is the reverse of the declared lock order).
+    pub fn describe_mapping_at(
+        &self,
+        addr: usize,
+    ) -> Option<(usize, usize, usize, KoID, alloc::string::String)> {
+        let guard = self.inner.lock();
+        let inner = guard.as_ref()?;
+        for map in inner.mappings.iter() {
+            let (base, size, offset, vmo) = {
+                let m = map.inner.lock();
+                (m.addr, m.size, m.vmo_offset, map.vmo.clone())
+            };
+            if addr >= base && addr < base.saturating_add(size) {
+                return Some((base, size, offset, vmo.id(), vmo.name()));
+            }
+        }
+        None
+    }
+
     /// Read from address space.
     ///
     /// Return the actual number of bytes read.
@@ -3493,6 +3518,36 @@ mod tests {
         );
     }
 
+    /// The exception dump resolves each userspace PC through
+    /// `describe_mapping_at`; a wrong answer there names the wrong
+    /// module (or none), which is exactly what made crash dumps
+    /// unsymbolizable (#1015).
+    #[test]
+    fn describe_mapping_at_names_the_containing_vmo() {
+        let vmar = VmAddressRegion::new_root();
+        // Two pages, mapping the second: the reported `vmo_offset`
+        // must be the mapping's, so the module file offset
+        // (`vmo_offset + pc - base`) is right.
+        let vmo = VmObject::new_paged(2);
+        vmo.set_name("module.elf");
+        let mapped = vmar
+            .map_at(0, vmo.clone(), PAGE_SIZE, PAGE_SIZE, MMUFlags::READ)
+            .expect("map_at");
+        let (base, size, offset, koid, name) = vmar
+            .describe_mapping_at(mapped + 0x10)
+            .expect("address inside the mapping must resolve");
+        assert_eq!(base, mapped);
+        assert_eq!(size, PAGE_SIZE);
+        assert_eq!(offset, PAGE_SIZE);
+        assert_eq!(koid, vmo.id());
+        assert_eq!(name, "module.elf");
+        assert!(
+            vmar.describe_mapping_at(mapped + 0x10 * PAGE_SIZE)
+                .is_none(),
+            "an address outside every mapping must not resolve"
+        );
+    }
+
     /// Regression (#1014): a mapping reference upgraded from a VMO's
     /// weak mapping list must be *parked*, not dropped, when it is the
     /// last reference.
@@ -3521,24 +3576,21 @@ mod tests {
             inner.mappings.remove(0)
         };
         let weaks = [Arc::downgrade(&sole)];
-        // The queue is shared with earlier tests' parked references
-        // (and with any teardown a RETIRE_PENDING cycle left behind),
-        // so only assert the delta and that the release drains.
         let before = ORPHANED_MAPPINGS.lock().len();
         let mut visited = 0;
         for_each_live_mapping(&weaks, |_| visited += 1);
         assert_eq!(visited, 1, "the live mapping must be visited");
-        let parked = ORPHANED_MAPPINGS.lock().len();
         assert_eq!(
-            parked,
+            ORPHANED_MAPPINGS.lock().len(),
             before + 1,
             "the upgraded reference must be parked instead of dropped"
         );
         // Released in a lock-free context (the executor drain hook).
         drop(sole);
         release_orphaned_mappings();
-        assert!(
-            ORPHANED_MAPPINGS.lock().len() < parked,
+        assert_eq!(
+            ORPHANED_MAPPINGS.lock().len(),
+            before,
             "parked mappings must be released"
         );
     }
