@@ -706,6 +706,9 @@ impl Thread {
             ThreadSwitchFuture::new(self.clone(), future),
             priority,
         );
+        // #862: label the executor task with this thread's KoID so a
+        // [stuck] dump names which thread is stranded.
+        hal_impl::thread::set_task_label(task_cpu, task_key, task_id, self.base.id as usize);
         // Store the executor task identifiers and reconcile priority.
         // If set_priority() or boost_priority() raced between reading
         // inner.priority above and this point, the scheduler has the
