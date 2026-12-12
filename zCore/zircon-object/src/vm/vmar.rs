@@ -3596,6 +3596,13 @@ mod tests {
         assert_eq!(offset, 0);
         assert_eq!(koid, vmo.id());
         assert_eq!(name, "libc.so");
+        // Tearing the child VMAR down drops the last VmMapping
+        // reference, which parks it for lock-free release (#1014).
+        // Release it so this test leaves no process-wide parked state
+        // behind — `last_mapping_reference_is_parked_for_lock_free_release`
+        // asserts on the global list's size.
+        drop(vmar);
+        release_orphaned_mappings();
     }
 
     /// Regression (#1014): a mapping reference upgraded from a VMO's
