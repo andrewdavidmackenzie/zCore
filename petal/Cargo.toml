@@ -17,6 +17,10 @@ name = "vmo-test"
 path = "src/bin/vmo_test.rs"
 
 [[bin]]
+name = "vmo-window-test"
+path = "src/bin/vmo_window_test.rs"
+
+[[bin]]
 name = "vdso-test"
 path = "src/bin/vdso_test.rs"
 
