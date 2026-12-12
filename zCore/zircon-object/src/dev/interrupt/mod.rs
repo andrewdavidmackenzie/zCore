@@ -1065,7 +1065,16 @@ pub fn drain_deferred_interrupts() {
         if inner.state == InterruptState::NeedAck {
             continue;
         }
-        inner.packet_id = d.port.push_interrupt(d.timestamp, d.key);
+        // Use the non-blocking push: this drain also runs from the
+        // executor-loop hook, which must never spin on the port lock (a
+        // task preempted while holding it would deadlock the executor).
+        // On contention the delivery is re-queued for the next pass.
+        let Some(pid) = d.port.try_push_interrupt(d.timestamp, d.key) else {
+            drop(inner);
+            DEFERRED_DELIVERIES.lock().push(d);
+            continue;
+        };
+        inner.packet_id = pid;
         // The level line is already masked in IRQ context by
         // handle_interrupt (MASK_POSTWAIT). Masking again here would
         // need a second unmask that never happens: ack() unmasks once,

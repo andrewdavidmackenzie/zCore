@@ -54,6 +54,12 @@ pub extern "Rust" fn primary_core_init(config: hal_impl::KernelConfig) -> ! {
     // races (ChannelTest.CallPending* hangs) and hung shutdown by
     // keeping task_num > 0 forever.
     executor::set_deferred_drain_fn(|| {
+        // Deferred level-interrupt port deliveries (#523 aarch64 D2).
+        // The dedicated drain task can park on a lost timer wake, so also
+        // apply deliveries on every executor pass. The drain is
+        // non-blocking (try-lock) and re-queues on contention, so the
+        // executor never spins on the port lock (#943/#C5).
+        zircon_object::dev::drain_deferred_interrupts();
         hal_impl::timer::drain_deferred_timer_callbacks();
         // Deferred VMR invalidations (contended range_change): drain
         // before task dispatch so userspace never observes stale
