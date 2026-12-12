@@ -315,6 +315,25 @@ impl Port {
         Ok(())
     }
 
+    /// Non-blocking variant of [`Self::push_interrupt`] for callers that
+    /// must never spin on the port lock (e.g. the executor-loop deferred
+    /// interrupt drain).  Returns `None` if the lock is contended; the
+    /// caller retries on the next pass.
+    pub(crate) fn try_push_interrupt(&self, timestamp: i64, key: u64) -> Option<u64> {
+        let mut inner = self.inner.try_lock()?;
+        inner.interrupt_pid += 1;
+        let pid = inner.interrupt_pid;
+        inner.interrupt_queue.push_back(PortInterruptPacket {
+            timestamp,
+            key,
+            pid,
+        });
+        inner.interrupt_grave.insert(pid);
+        self.base.signal_set(Signal::READABLE);
+        drop(inner);
+        Some(pid)
+    }
+
     /// Push an `InterruptPacket` into the port.
     pub(crate) fn push_interrupt(&self, timestamp: i64, key: u64) -> u64 {
         let mut inner = self.inner.lock();
