@@ -576,7 +576,7 @@ impl Syscall<'_> {
             Topic::HandleTable => {
                 // Fuchsia requires MANAGE_PROCESS to enumerate handles.
                 let target =
-                    proc.get_object_with_rights::<Process>(handle, Rights::MANAGE_PROCESS)?;
+                    self.get_object_typed_with_pseudo::<Process>(handle, Rights::MANAGE_PROCESS)?;
                 let raw_entries = target.get_handle_table_entries();
                 let mut entries: Vec<HandleExtendedInfo> = raw_entries
                     .iter()
@@ -640,7 +640,8 @@ impl Syscall<'_> {
                 actual.write_if_not_null(1)?;
             }
             Topic::ProcessVmos => {
-                let target = proc.get_object_with_rights::<Process>(handle, Rights::INSPECT)?;
+                let target =
+                    self.get_object_typed_with_pseudo::<Process>(handle, Rights::INSPECT)?;
                 let mut vmo_infos: Vec<VmoInfo> = Vec::new();
                 // Cache get_info() results by KoID to avoid redundant VMO
                 // page walks when the same VMO appears in multiple mappings.
@@ -1167,8 +1168,7 @@ impl Syscall<'_> {
                 avail.write_if_not_null(entries.len())?;
             }
             Topic::VmarMaps => {
-                let vmar =
-                    proc.get_object_with_rights::<VmAddressRegion>(handle, Rights::INSPECT)?;
+                let vmar = self.get_vmar_with_pseudo(handle, Rights::INSPECT)?;
                 let mut entries = vmar.get_info_maps(0)?;
                 coalesce_mapping_entries(&mut entries);
                 // ZX_INFO_VMAR_MAPS has no version scheme — it always

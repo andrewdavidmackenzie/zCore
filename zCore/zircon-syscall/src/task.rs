@@ -84,7 +84,8 @@ impl Syscall<'_> {
             return Err(ZxError::INVALID_ARGS);
         }
         let proc = self.thread.proc();
-        let process = proc.get_object_with_rights::<Process>(proc_handle, Rights::MANAGE_THREAD)?;
+        let process =
+            self.get_object_typed_with_pseudo::<Process>(proc_handle, Rights::MANAGE_THREAD)?;
         let thread = Thread::create(&process, &name)?;
         let handle = proc.add_handle(Handle::new(thread, Rights::DEFAULT_THREAD));
         thread_handle.write(handle)?;

@@ -469,9 +469,14 @@ ifeq ($(CORE_TESTS_ARCH),aarch64)
   # race tracked under #523).  Run the core-tests lane single-core so the CI
   # result is deterministic; override with CORE_TESTS_SMP to reproduce.
   CORE_TESTS_SMP    ?= 1
+  # Artifact path unique to this lane's QEMU, used to reap stale guests
+  # without touching unrelated QEMU instances. Recursive assignment:
+  # KERNEL_BIN/BOOT_IMG are defined below.
+  CORE_TESTS_QEMU_MATCH = $(KERNEL_BIN)
 else ifeq ($(CORE_TESTS_ARCH),x86_64)
   CORE_TESTS_TARGET := x86_64-unknown-none
   CORE_TESTS_QEMU   := qemu-system-x86_64
+  CORE_TESTS_QEMU_MATCH = $(BOOT_IMG)
 else
   $(error CORE_TESTS_ARCH must be x86_64 or aarch64)
 endif
@@ -544,89 +549,29 @@ core-tests-build: core-tests-bootimg
 # Usage: make core-test-run T='Pager.FailEarlyWake'
 #        make core-test-run T='Pager.*' CORE_TEST_TIMEOUT=120
 #        make core-test-run T='Pager.FailEarlyWake:Pager.ResizeCommitTest'
-# Only rebuilds rootfs + boot image (not kernel).
 # Set CORE_TEST_TIMEOUT (seconds, default 60) for longer suites.
+# Runs a single filtered test through the same arch-aware pipeline as
+# `core-tests`, so aarch64 and x86_64 both select their own kernel, rootfs
+# and boot method.
 .PHONY: core-test-run
 core-test-run:
 ifndef T
 	$(error Usage: make core-test-run T=TestName [CORE_TEST_TIMEOUT=60])
 endif
-	@# Kill any stale QEMU using our boot image
-	@pkill -f 'qemu-system-x86_64.*boot\.img' 2>/dev/null; sleep 1 || true
-	@# Write the filter first: the manifest builder preserves etc/
-	@# (it only clears bin/ and lib/), so extra-args survives the
-	@# rootfs staging below.
-	@mkdir -p target/rootfs/core-tests/x86_64/etc
-	@printf '%s\n' '--gtest_filter=$(T)' > $(EXTRA_ARGS)
-	@rm -f $(ROOTFS_IMG) $(BOOT_IMG)
-	@cargo xtask zircon-rootfs --arch x86_64 --manifest core-tests > /dev/null 2>&1
-	@$(BOOTIMAGE_BIN) $(KERNEL_ELF) $(BOOT_IMG) --ramdisk $(ROOTFS_IMG) > /dev/null 2>&1
-	@echo "==> Filter: $(T)  Timeout: $${CORE_TEST_TIMEOUT:-60}s"
-	# Brace-group the launch so $$! is QEMU's PID, not the
-	# find-ovmf subshell's: `A && qemu ... &` backgrounds the whole
-	# AND-list, and killing the subshell orphans QEMU (which then
-	# holds the boot-image write lock forever).
-	@. tools/scripts/find-ovmf.sh && OVMF=$$(find_ovmf) && \
-	{ qemu-system-x86_64 -m 4G -display none -no-reboot -nographic \
-		-machine q35 -smp $(X86_CORES) \
-		-cpu qemu64,+rdrand,+rdtscp,+sse3,+ssse3,+sse4.1,+sse4.2,+popcnt,+cx16 \
-		-serial mon:stdio \
-		-drive if=pflash,format=raw,readonly=on,file="$$OVMF" \
-		-drive "format=raw,file=$(BOOT_IMG)" \
-		> $(CORE_TESTS_LOG) 2>&1 & } ; \
-	PID=$$!; \
-	TIMEOUT=$${CORE_TEST_TIMEOUT:-60}; \
-	ELAPSED=0; LAST_P=0; \
-	while true; do \
-		if ! kill -0 $$PID 2>/dev/null; then break; fi; \
-		if [ $$ELAPSED -ge $$TIMEOUT ]; then break; fi; \
-		sleep 5; ELAPSED=$$((ELAPSED + 5)); \
-		CUR_P=$$(sed 's/\x1b\[[0-9;]*m//g' $(CORE_TESTS_LOG) 2>/dev/null \
-			| grep -c '\[       OK \]' || echo 0); \
-		if [ "$$CUR_P" != "$$LAST_P" ]; then \
-			printf '\r    %s passed (%ds)...' "$$CUR_P" "$$ELAPSED"; \
-			LAST_P=$$CUR_P; \
-		fi; \
-	done; \
-	printf '\n'; \
-	kill $$PID 2>/dev/null; \
-	KILL_WAIT=0; while kill -0 $$PID 2>/dev/null && [ $$KILL_WAIT -lt 10 ]; do \
-		sleep 1; KILL_WAIT=$$((KILL_WAIT + 1)); \
-	done; \
-	kill -9 $$PID 2>/dev/null; wait $$PID 2>/dev/null; \
-	CLEAN=$(CORE_TESTS_LOG).clean; \
-	tr -d '\000' < $(CORE_TESTS_LOG) | sed 's/\x1b\[[0-9;]*m//g' > $$CLEAN; \
-	P=$$(grep -c '\[       OK \]' $$CLEAN || true); \
-	F=$$(grep -c '\[  FAILED  \]' $$CLEAN || true); \
-	R=$$(grep '\[==========\]' $$CLEAN | tail -1 | sed -n 's/.*\] \([0-9]*\) test.*/\1/p'); \
-	echo "--- Results ($$ELAPSED s) ---"; \
-	echo "Passed: $$P  Failed: $$F  Ran: $${R:-$$P}"; \
-	if [ "$$F" -gt 0 ] 2>/dev/null; then \
-		echo "Failed tests:"; \
-		grep '\[  FAILED  \]' $$CLEAN | sed 's/.*\] /  /'; \
-	fi; \
-	LAST_RUN=$$(grep '\[ RUN      \]' $$CLEAN | tail -1 | sed 's/.*\] //'); \
-	LAST_OK=$$(grep '\[       OK \]' $$CLEAN | tail -1 | sed 's/.*\] //' | sed 's/ (.*//'); \
-	if [ "$$P" -eq 0 ] 2>/dev/null && [ "$$F" -eq 0 ] 2>/dev/null; then \
-		echo "HANG: no tests completed (last started: $$LAST_RUN)"; exit 1; \
-	elif [ -n "$$R" ] && [ "$$P" -eq "$$R" ] 2>/dev/null && [ "$$F" -eq 0 ] 2>/dev/null; then \
-		echo "OK: all $$R tests passed"; \
-	elif [ "$$F" -gt 0 ] 2>/dev/null; then \
-		exit 1; \
-	elif [ -z "$$R" ]; then \
-		if [ -n "$$LAST_RUN" ] && [ "$$LAST_RUN" != "$$LAST_OK" ]; then \
-			echo "HANG: stuck on $$LAST_RUN (after $$LAST_OK)"; exit 1; \
-		else \
-			echo "OK: $$P tests passed (QEMU exited before summary)"; \
-		fi; \
-	else \
-		echo "INCOMPLETE: $$P/$$R passed, hung on: $$LAST_RUN"; exit 1; \
-	fi
+	@$(MAKE) --no-print-directory core-tests \
+		CORE_TESTS_ARCH=$(CORE_TESTS_ARCH) \
+		CORE_TESTS_FILTER='$(T)' \
+		CORE_TESTS_TIMEOUT=$${CORE_TEST_TIMEOUT:-60} \
+		CORE_TESTS_LOG=$(CORE_TESTS_LOG)
 
 # Build and run the full core-tests suite.
 core-tests: core-tests-build
-	@pkill -x qemu-system-x86_64 2>/dev/null || true
-	@pkill -x qemu-system-aarch64 2>/dev/null || true
+	@# Reap a stale guest from an interrupted previous run of this lane.
+	@# Match this lane's own artifact path rather than every QEMU, and
+	@# skip the recipe shell (its argv contains the same pattern).
+	@for pid in $$(pgrep -f "$(CORE_TESTS_QEMU_MATCH)" 2>/dev/null); do \
+		[ "$$pid" = "$$$$" ] || kill "$$pid" 2>/dev/null || true; \
+	done
 	@sleep 1
 	@echo "==> Running $(CORE_TESTS_ARCH) core-tests in QEMU (timeout=$(CORE_TESTS_TIMEOUT)s, log=$(CORE_TESTS_LOG))..."
 	# Brace-group the launch so $$! is QEMU's PID, not a subshell's.
