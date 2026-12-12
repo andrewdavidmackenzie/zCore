@@ -407,6 +407,40 @@ arm64 prebuilts in this checkout. For local artifact builds only, drop
 it from `products/core/BUILD.bazel` (`CACHE_PACKAGES`) and
 `products/core/core_bazel_inputs.gni`.
 
+#### D2 system-image products (`core`, `terminal`)
+
+`core` and `terminal` boot from a ZBI plus an **fxfs system image** that
+fshost mounts and pkg-cache reads. Import both, then boot either:
+
+```bash
+make fuchsia-import-core        # prebuilt/fuchsia/x86_64/core/
+make fuchsia-import-terminal    # prebuilt/fuchsia/x86_64/terminal/
+make fuchsia-d2-boot PRODUCT=terminal SECONDS=300
+#  or: tools/scripts/fuchsia-d2-boot.sh terminal 300
+```
+
+`fuchsia-d2-boot` builds the kernel with that product's ZBI, converts
+the sparse fxfs image, attaches it as a virtio-blk disk (plus a
+virtio-net NIC unless `D2_NET=0`), boots headlessly, and prints the D2
+markers (`Mounted device_size`, `Bootup completed`, `loaded base
+drivers`, `found new network device`, `interface … online`, `DHCPv4`).
+The serial log is `target/fuchsia-d2/<product>.log`.
+
+The two products' ZBIs and system images come from the same Fuchsia
+revision; `prebuilt/fuchsia/<arch>/<product>/PROVENANCE.md` records it.
+The `*sparse.blk` images exceed GitHub's per-file limit, so they are
+imported locally and not committed (same rule as `core`).
+
+Status (Dec 2026): both boot to `Bootup completed` and mount their
+fxfs. `core`'s networking is blocked on base-driver loading (see #523);
+the terminal UI needs the D3 graphics stack (Scenic + a display
+driver) — the product itself boots.
+
+Note: the `terminal` artifact was built with one local lint-only patch
+in the Fuchsia tree (`src/ui/bin/terminal/src/ui/terminal_scene.rs`,
+three redundant-clone clippy errors under `-D warnings`); no semantic
+change.
+
 Note on the fork's bootstrap: a public checkout cannot fetch
 `fuchsia_internal/*` packages (auth-only driver firmware/test data), and
 CIPD package names use `<os>-<arch>` (`linux-amd64`, `mac-amd64`) while

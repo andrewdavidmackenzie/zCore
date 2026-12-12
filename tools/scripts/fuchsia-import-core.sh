@@ -25,8 +25,11 @@
 #   (cd ../fuchsia && fx set core.x64 --release && fx build)
 # (`make fuchsia-bootstrap` runs the bootstrap step.)
 #
-# Usage: tools/scripts/fuchsia-import-core.sh [arch]
-#   arch: x86_64 (default) — the prebuilt/fuchsia/<arch>/ subdir.
+# Usage: tools/scripts/fuchsia-import-core.sh [arch] [product]
+#   arch:    x86_64 (default) — the prebuilt/fuchsia/<arch>/ subdir.
+#   product: core (default) | terminal — which product bundle to import.
+#            Both ship a ZBI + an fxfs system image, so both use this
+#            importer; the destination is prebuilt/fuchsia/<arch>/<product>/.
 #
 # Exit code 0 = artifacts imported
 # Exit code 1 = missing build/artifacts or copy failure
@@ -40,15 +43,27 @@ EXPLICIT_CORE_OUT="${FUCHSIA_CORE_OUT:-}"
 source "$(dirname "$0")/fuchsia-env.sh"
 
 ARCH="${1:-x86_64}"
+KIND="${2:-core}"
+case "$KIND" in
+    core|terminal) ;;
+    *)
+        echo "fuchsia-import-core: unknown product '$KIND' (core|terminal)" >&2
+        exit 1
+        ;;
+esac
 case "$ARCH" in
     x86_64)
         SPELL=x64
-        PRODUCT=core.x64
+        PRODUCT="$KIND.x64"
         ;;
     aarch64)
         SPELL=arm64
         # The QEMU board is what the D2/arm64 lane builds.
-        PRODUCT=core.qemu-arm64
+        if [ "$KIND" = core ]; then
+            PRODUCT=core.qemu-arm64
+        else
+            PRODUCT="$KIND.qemu-arm64"
+        fi
         ;;
     *)
         echo "fuchsia-import-core: unknown arch '$ARCH'" >&2
@@ -58,14 +73,14 @@ esac
 if [ -n "$EXPLICIT_CORE_OUT" ]; then
     OUT="$EXPLICIT_CORE_OUT"
 elif [ "$ARCH" = aarch64 ]; then
-    OUT="$(fuchsia_pick_out "core.qemu-$SPELL")"
-    [ -d "$OUT" ] || OUT="$(fuchsia_pick_out "core.$SPELL")"
+    OUT="$(fuchsia_pick_out "$KIND.qemu-$SPELL")"
+    [ -d "$OUT" ] || OUT="$(fuchsia_pick_out "$KIND.$SPELL")"
 else
-    OUT="$(fuchsia_pick_out "core.$SPELL")"
+    OUT="$(fuchsia_pick_out "$KIND.$SPELL")"
 fi
 
 if [ ! -d "$OUT" ]; then
-    echo "fuchsia-import-core: no core build at $OUT" >&2
+    echo "fuchsia-import-core: no $KIND build at $OUT" >&2
     echo "  build it first:" >&2
     echo "    (cd $FUCHSIA_ROOT && scripts/bootstrap.sh)" >&2
     echo "    (cd $FUCHSIA_ROOT && fx set $PRODUCT --release && fx build)" >&2
@@ -86,7 +101,7 @@ for f in "$ZBI" "$FXFS"; do
     [ -f "$f" ] || { echo "fuchsia-import-core: missing $f" >&2; exit 1; }
 done
 
-DEST="$ZCORE_ROOT/prebuilt/fuchsia/$ARCH/core"
+DEST="$ZCORE_ROOT/prebuilt/fuchsia/$ARCH/$KIND"
 echo "fuchsia-import-core: source=$SYSTEM_A"
 echo "fuchsia-import-core: dest=$DEST"
 
@@ -117,7 +132,7 @@ cp -f "$ZBI" "$STAGE/fuchsia.zbi"
 cp -f "$FXFS" "$STAGE/fxfs.sparse.blk"
 
 {
-    echo "# Core product system image (issue #523 phase D2)"
+    echo "# $KIND product system image (issue #523 phase D2)"
     echo
     echo "Imported by \`make fuchsia-import-core\` from \`$SYSTEM_A\`."
     echo

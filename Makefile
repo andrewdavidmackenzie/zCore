@@ -1126,7 +1126,16 @@ fuchsia-import:
 # Then:
 FUCHSIA_IMPORT_ARCH ?= x86_64
 fuchsia-import-core:
-	@tools/scripts/fuchsia-import-core.sh $(FUCHSIA_IMPORT_ARCH)
+	@tools/scripts/fuchsia-import-core.sh $(FUCHSIA_IMPORT_ARCH) core
+
+# Import the terminal product's system image (D2: core/terminal).
+fuchsia-import-terminal:
+	@tools/scripts/fuchsia-import-terminal.sh $(FUCHSIA_IMPORT_ARCH)
+
+# Boot a Fuchsia system-image product (core|terminal) on zCore (D2).
+#   make fuchsia-d2-boot PRODUCT=terminal SECONDS=300
+fuchsia-d2-boot:
+	@tools/scripts/fuchsia-d2-boot.sh $(or $(PRODUCT),core) $(or $(SECONDS),300)
 
 # One-time (or after a checkout move): make ../fuchsia buildable.
 fuchsia-bootstrap:
