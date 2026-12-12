@@ -278,6 +278,50 @@ fn un_bind_port() {
     interrupt.unbind(&port).unwrap();
 }
 
+/// #973 regression: a dropped (aborted) interrupt wait must not leave the
+/// object permanently `Waiting` — every later wait would return BAD_STATE.
+///
+/// Park a wait (poll once, so it enters `Waiting` and installs the
+/// `ResetWaitingOnDrop` guard), then drop the future without a trigger
+/// (the syscall-cancel / suspend-retry path). A second wait must then
+/// *park* — without #973 it sees the stale `Waiting` and returns
+/// BAD_STATE on its first poll. Finally a real trigger+wait still works.
+async fn dropped_wait_resets_interrupt_state() {
+    let _ctx = TestContext::new();
+    use core::future::Future;
+    use core::task::{Context, Waker};
+
+    let interrupt = Interrupt::new_virtual();
+    {
+        let mut fut = core::pin::pin!(interrupt.wait());
+        let mut cx = Context::from_waker(Waker::noop());
+        assert!(
+            fut.as_mut().poll(&mut cx).is_pending(),
+            "committed wait should park with no trigger pending"
+        );
+        // Dropped here: the #973 guard must restore Idle.
+    }
+
+    // Second wait: assert it PARKS. A stale Waiting state would make
+    // `wait()` return `Err(BAD_STATE)` on the first poll instead.
+    {
+        let mut fut = core::pin::pin!(interrupt.wait());
+        let mut cx = Context::from_waker(Waker::noop());
+        assert!(
+            fut.as_mut().poll(&mut cx).is_pending(),
+            "a later wait must park after an aborted one, not return BAD_STATE"
+        );
+        // Dropped here again (also exercises the reset path).
+    }
+
+    interrupt.trigger(7).unwrap();
+    assert_eq!(
+        interrupt.wait().await.unwrap(),
+        7,
+        "a later wait must work after an aborted one"
+    );
+}
+
 /// C++: TEST(InterruptTest, UntriggeredSignalInterruptWait)
 ///
 /// Verify UNTRIGGERED signal lifecycle for a virtual interrupt in wait mode:
@@ -488,6 +532,7 @@ pub async fn run_all() {
     port_unbind_purges_queued_packet().await;
     un_bind_port();
     untriggered_signal_interrupt_wait().await;
+    dropped_wait_resets_interrupt_state().await;
     untriggered_signal_ports_and_ack().await;
     user_signals();
     virtual_interrupts().await;
