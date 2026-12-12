@@ -1922,19 +1922,40 @@ impl VmAddressRegion {
     /// into the module is `vmo_offset + (pc - base)`. Querying the VMO
     /// name/koid happens after the mapping lock is dropped (mapping →
     /// VMO is the reverse of the declared lock order).
+    /// Explain the mapping that contains `addr`, descending into child
+    /// VMARs.
+    ///
+    /// A Fuchsia process maps its modules into *sub-VMARs* (the loader
+    /// creates one per module / reservation), so searching only this
+    /// region's direct mappings reported every real PC as `<unmapped>`
+    /// — which is what made the #1015 `component_manager` crash dumps
+    /// unsymbolizable.
     pub fn describe_mapping_at(
         &self,
         addr: usize,
     ) -> Option<(usize, usize, usize, KoID, alloc::string::String)> {
-        let guard = self.inner.lock();
-        let inner = guard.as_ref()?;
-        for map in inner.mappings.iter() {
-            let (base, size, offset, vmo) = {
-                let m = map.inner.lock();
-                (m.addr, m.size, m.vmo_offset, map.vmo.clone())
-            };
-            if addr >= base && addr < base.saturating_add(size) {
-                return Some((base, size, offset, vmo.id(), vmo.name()));
+        // Snapshot the children under the lock, then release it: the
+        // VMAR tree's documented order is parent-before-child, but
+        // there is no need to hold a parent guard across a child's
+        // lock just to look a mapping up. This runs on the crash dump
+        // path only.
+        let children = {
+            let guard = self.inner.lock();
+            let inner = guard.as_ref()?;
+            for map in inner.mappings.iter() {
+                let (base, size, offset, vmo) = {
+                    let m = map.inner.lock();
+                    (m.addr, m.size, m.vmo_offset, map.vmo.clone())
+                };
+                if addr >= base && addr < base.saturating_add(size) {
+                    return Some((base, size, offset, vmo.id(), vmo.name()));
+                }
+            }
+            inner.children.clone()
+        };
+        for child in children {
+            if let Some(found) = child.describe_mapping_at(addr) {
+                return Some(found);
             }
         }
         None
@@ -3546,6 +3567,35 @@ mod tests {
                 .is_none(),
             "an address outside every mapping must not resolve"
         );
+    }
+
+    /// A Fuchsia process maps its modules into child VMARs, so a lookup
+    /// that only walks the root's direct mappings reports valid PCs as
+    /// `<unmapped>` (#1015 crash dumps).
+    #[test]
+    fn describe_mapping_at_descends_into_child_vmars() {
+        let vmar = VmAddressRegion::new_root();
+        let child = vmar
+            .allocate(
+                Some(0x10 * PAGE_SIZE),
+                4 * PAGE_SIZE,
+                VmarFlags::CAN_MAP_RXW,
+                PAGE_SIZE,
+            )
+            .expect("allocate child vmar");
+        let vmo = VmObject::new_paged(1);
+        vmo.set_name("libc.so");
+        let mapped = child
+            .map_at(PAGE_SIZE, vmo.clone(), 0, PAGE_SIZE, MMUFlags::READ)
+            .expect("map_at in child");
+        let (base, size, offset, koid, name) = vmar
+            .describe_mapping_at(mapped + 0x10)
+            .expect("a PC inside a child VMAR must resolve");
+        assert_eq!(base, mapped);
+        assert_eq!(size, PAGE_SIZE);
+        assert_eq!(offset, 0);
+        assert_eq!(koid, vmo.id());
+        assert_eq!(name, "libc.so");
     }
 
     /// Regression (#1014): a mapping reference upgraded from a VMO's
