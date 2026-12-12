@@ -28,6 +28,12 @@ impl Syscall<'_> {
         assert_eq!(core::mem::size_of::<PortPacket>(), 48);
         let proc = self.thread.proc();
         let port = proc.get_object_with_rights::<Port>(handle_value, Rights::READ)?;
+        // Apply any deferred interrupt deliveries before waiting. IRQ
+        // context defers the port push; the dedicated drain task is an
+        // executor task and can be lost, and this waiter is the natural
+        // fallback (task context, needs a packet, and interrupt drivers
+        // re-enter this syscall on their own deadline) — #523 D2.
+        zircon_object::dev::drain_pending_interrupt_work();
         let future = port.wait();
         pin_mut!(future);
         self.thread.set_blocking_state(ThreadState::BlockedPort);

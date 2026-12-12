@@ -501,6 +501,9 @@ impl Syscall<'_> {
         assert_eq!(core::mem::size_of::<PortPacket>(), 48);
         let proc = self.thread.proc();
         let interrupt = proc.get_object_with_rights::<Interrupt>(interrupt, Rights::WAIT)?;
+        // Resilience (#523 D2): see sys_port_wait — an interrupt waiter
+        // must not depend on the drain task surviving.
+        zircon_object::dev::drain_pending_interrupt_work();
         let future = interrupt.wait();
         pin_mut!(future);
         self.thread

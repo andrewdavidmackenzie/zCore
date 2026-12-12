@@ -1036,6 +1036,36 @@ struct DeferredSignal {
 static DEFERRED_DELIVERIES: IrqLock<Vec<DeferredDelivery>> = IrqLock::new(Vec::new());
 static DEFERRED_SIGNALS: IrqLock<Vec<DeferredSignal>> = IrqLock::new(Vec::new());
 
+/// Number of deferred actions queued but not yet applied.
+static DEFERRED_COUNT: core::sync::atomic::AtomicUsize = core::sync::atomic::AtomicUsize::new(0);
+
+/// Whether deferred interrupt work is queued.
+pub fn has_pending_interrupt_work() -> bool {
+    DEFERRED_COUNT.load(core::sync::atomic::Ordering::Acquire) != 0
+}
+
+/// Apply deferred interrupt work from a task that needs it.
+///
+/// IRQ context only records interrupt triggers; the port push and the
+/// wake run in task context (see `handle_interrupt`). The dedicated
+/// drain task is the normal path, but it is an executor task and can
+/// be lost: on the #523 D2 x86_64 D2 boot it vanished at ~42 s while
+/// the executor loop kept running, and every port-bound interrupt
+/// delivery stopped with it — the virtio-blk completion path died
+/// (`deferred_pending` frozen above zero, the interrupt object left
+/// `Idle` with an unspent trigger timestamp), the driver exhausted its
+/// descriptor ring and all disk I/O wedged.
+///
+/// A syscall that is about to wait for a port packet or an interrupt
+/// is the natural fallback: it runs in task context (parking is safe),
+/// it needs the packet, and interrupt drivers re-enter it on their own
+/// deadline, so a lost drain task can never strand the queue.
+pub fn drain_pending_interrupt_work() {
+    if has_pending_interrupt_work() {
+        drain_deferred_interrupts();
+    }
+}
+
 fn defer_interrupt_delivery(port: Arc<Port>, interrupt: Weak<Interrupt>, timestamp: i64, key: u64) {
     DEFERRED_DELIVERIES.lock().push(DeferredDelivery {
         port,
@@ -1043,10 +1073,12 @@ fn defer_interrupt_delivery(port: Arc<Port>, interrupt: Weak<Interrupt>, timesta
         timestamp,
         key,
     });
+    DEFERRED_COUNT.fetch_add(1, core::sync::atomic::Ordering::Release);
 }
 
 fn defer_interrupt_signal(interrupt: Weak<Interrupt>) {
     DEFERRED_SIGNALS.lock().push(DeferredSignal { interrupt });
+    DEFERRED_COUNT.fetch_add(1, core::sync::atomic::Ordering::Release);
 }
 
 /// Drain the deferred interrupt deliveries. Runs in task context
@@ -1056,6 +1088,10 @@ fn defer_interrupt_signal(interrupt: Weak<Interrupt>) {
 pub fn drain_deferred_interrupts() {
     let deliveries: Vec<_> = core::mem::take(&mut *DEFERRED_DELIVERIES.lock());
     let signals: Vec<_> = core::mem::take(&mut *DEFERRED_SIGNALS.lock());
+    DEFERRED_COUNT.fetch_sub(
+        deliveries.len() + signals.len(),
+        core::sync::atomic::Ordering::AcqRel,
+    );
     for d in deliveries {
         let Some(interrupt) = d.interrupt.upgrade() else {
             continue; // the interrupt was destroyed — drop the packet
@@ -1146,6 +1182,34 @@ impl InterruptOptions {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// #523 D2: a port waiter applies deferred deliveries itself, so a
+    /// lost drain task cannot strand a driver's completion wakes.
+    #[test]
+    #[serial_test::serial]
+    fn drain_pending_interrupt_work_applies_the_port_delivery() {
+        drain_deferred_interrupts(); // start from a clean slate
+        let interrupt = Interrupt::new_virtual();
+        let port = Port::new(1).unwrap();
+        interrupt.bind(&port, 7).unwrap();
+        // What the hardware IRQ dispatch calls: records the trigger and
+        // defers the port push to task context.
+        interrupt.handle_interrupt();
+        assert!(has_pending_interrupt_work());
+        assert_eq!(
+            interrupt.inner.lock().state,
+            InterruptState::Idle,
+            "IRQ context must only defer the push"
+        );
+        drain_pending_interrupt_work();
+        assert!(!has_pending_interrupt_work());
+        let inner = interrupt.inner.lock();
+        assert_eq!(inner.state, InterruptState::NeedAck);
+        assert!(
+            port.is_interrupt_packet_queued(inner.packet_id),
+            "the waiter must get the packet"
+        );
+    }
 
     #[test]
     fn ack_without_port_returns_bad_state() {

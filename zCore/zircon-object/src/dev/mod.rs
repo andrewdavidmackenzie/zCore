@@ -2,6 +2,7 @@
 
 mod bti;
 mod interrupt;
+pub use interrupt::drain_pending_interrupt_work;
 mod iommu;
 /// Kernel trace ring buffer.
 pub mod ktrace;
