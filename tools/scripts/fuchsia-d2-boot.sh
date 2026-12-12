@@ -20,6 +20,11 @@
 #   D2_NET=0        do not attach a virtio-net NIC (default: attached)
 #   D2_HOSTPORT=N   hostfwd tcp:127.0.0.1:N -> guest:22 (default: none)
 #   D2_MEM=2G       guest RAM
+#   D2_SMP=4        guest vCPUs (default 4). Under TCG, 8 vCPUs contend on
+#                   the host and make the whole boot ~1.2x slower
+#                   (Bootup 70 s vs 57 s measured); 1-2 vCPUs are faster
+#                   still (31 s at 1) but the virtio-blk completion path
+#                   then stalls, so the script defaults to 4.
 #
 # Exit: 0 = image built and (if seconds>0) Bootup completed; 1 otherwise.
 # The serial log is left at target/fuchsia-d2/<product>.log (and .clean).
@@ -91,7 +96,7 @@ fi
 rm -f "$LOG"
 echo "fuchsia-d2-boot: booting $PRODUCT for ${SECONDS_BUDGET}s (log $LOG)"
 qemu-system-x86_64 -m "${D2_MEM:-2G}" -no-reboot -display none -nographic \
-    -monitor none -smp 8 -machine q35 -cpu Skylake-Client,-check \
+    -monitor none -smp "${D2_SMP:-4}" -machine q35 -cpu Skylake-Client,-check \
     -serial "file:$LOG" \
     -drive if=pflash,format=raw,readonly=on,file="$OVMF" \
     -drive "format=raw,file=$BOOT_IMG" \
