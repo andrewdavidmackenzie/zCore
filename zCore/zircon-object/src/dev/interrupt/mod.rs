@@ -1052,10 +1052,14 @@ fn defer_interrupt_signal(interrupt: Weak<Interrupt>) {
 /// Returns `false` when `push` reports contention so the caller can retry;
 /// returns `true` when the delivery was consumed (including when it was
 /// dropped because the interrupt was destroyed or already `NeedAck`).
+/// Callback used by [`apply_deferred_delivery`]: pushes an interrupt packet
+/// for `(timestamp, key)` and returns its id, or `None` on lock contention.
+type PushInterruptFn<'a> = dyn FnMut(&Arc<Port>, i64, u64) -> Option<u64> + 'a;
+
 fn apply_deferred_delivery(
     interrupt: &Arc<Interrupt>,
     timestamp: i64,
-    push: &mut dyn FnMut(&Arc<Port>, i64, u64) -> Option<u64>,
+    push: &mut PushInterruptFn<'_>,
 ) -> bool {
     let mut inner = interrupt.inner.lock();
     // A destroy, or a bind() that already queued from Triggered, wins.
