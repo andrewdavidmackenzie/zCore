@@ -491,10 +491,8 @@ impl Syscall<'_> {
             Topic::Process => {
                 // ZX_INFO_PROCESS = __ZX_INFO_TOPIC(3u, 1u) — only V1 (24-byte)
                 // layout exists in Fuchsia. No V0 16-byte variant.
-                let target = self
-                    .get_object_with_pseudo(handle, Rights::INSPECT)?
-                    .downcast_arc::<Process>()
-                    .map_err(|_| ZxError::WRONG_TYPE)?;
+                let target =
+                    self.get_object_typed_with_pseudo::<Process>(handle, Rights::INSPECT)?;
                 if buffer_size < core::mem::size_of::<ProcessInfo>() {
                     actual.write_if_not_null(0)?;
                     avail.write_if_not_null(1)?;

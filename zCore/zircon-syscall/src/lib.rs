@@ -184,6 +184,25 @@ impl Syscall<'_> {
         }
     }
 
+    /// Look up a typed object, resolving pseudo-handles.  The type check
+    /// happens before the rights check so a handle of the wrong type yields
+    /// WRONG_TYPE (matching `Process::get_object_with_rights`) rather than
+    /// ACCESS_DENIED.
+    fn get_object_typed_with_pseudo<T: KernelObject>(
+        &self,
+        handle_value: HandleValue,
+        required: Rights,
+    ) -> ZxResult<Arc<T>> {
+        let (object, rights) = self.get_object_and_rights_with_pseudo(handle_value)?;
+        let object = object
+            .downcast_arc::<T>()
+            .map_err(|_| ZxError::WRONG_TYPE)?;
+        if !rights.contains(required) {
+            return Err(ZxError::ACCESS_DENIED);
+        }
+        Ok(object)
+    }
+
     /// Resolve a VMAR handle that may be ZX_PSEUDO_HANDLE_VMAR_ROOT_SELF,
     /// returning the object and the effective rights.
     fn get_vmar_and_rights_with_pseudo(
@@ -192,12 +211,12 @@ impl Syscall<'_> {
         required: Rights,
     ) -> ZxResult<(Arc<zircon_object::vm::VmAddressRegion>, Rights)> {
         let (object, rights) = self.get_object_and_rights_with_pseudo(handle_value)?;
-        if !rights.contains(required) {
-            return Err(ZxError::ACCESS_DENIED);
-        }
         let vmar = object
             .downcast_arc::<zircon_object::vm::VmAddressRegion>()
             .map_err(|_| ZxError::WRONG_TYPE)?;
+        if !rights.contains(required) {
+            return Err(ZxError::ACCESS_DENIED);
+        }
         Ok((vmar, rights))
     }
 
@@ -212,15 +231,13 @@ impl Syscall<'_> {
             .0)
     }
 
-    /// Like [`Self::get_object_with_pseudo`] for thread objects, checking rights.
+    /// Like [`Self::get_object_typed_with_pseudo`] for thread objects.
     fn get_thread_with_rights_with_pseudo(
         &self,
         handle_value: HandleValue,
         required: Rights,
     ) -> ZxResult<Arc<Thread>> {
-        self.get_object_with_pseudo(handle_value, required)?
-            .downcast_arc::<Thread>()
-            .map_err(|_| ZxError::WRONG_TYPE)
+        self.get_object_typed_with_pseudo::<Thread>(handle_value, required)
     }
 
     /// Resolve a thread handle that may be the pseudo-handle for the current thread.
