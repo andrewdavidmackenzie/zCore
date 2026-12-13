@@ -170,11 +170,18 @@ fn mapping_permissions() {
     vmar.unmap(addr, PAGE_SIZE).unwrap();
 }
 
-/// #924/#946/#947 churn regression: repeated map -> decommit -> read ->
-/// unmap of a paged VMO must keep committed data intact and decommitted
-/// ranges zero. A stale PTE, premature frame release, or lost deferred
-/// invalidation shows up as non-zero/garbage data (the reads-as-zeros and
-/// freed-frame families from the Fuchsia bringup).
+/// zCore-specific churn regression (no direct C++ counterpart: the C++
+/// suite has no map/decommit/unmap loop). Covers the #924/#946/#947
+/// family — repeated map -> decommit -> read -> unmap of a paged VMO
+/// must keep committed data intact and decommitted ranges zero, and the
+/// VMAR must describe the range as mapped until `unmap` and as absent
+/// afterwards.
+///
+/// The content checks read the backing VMO, not through `addr`: the
+/// kernel-mode test runner has no active user address space, so it
+/// cannot dereference the mapping. PTE-level invalidation is therefore
+/// not observed here; the `check_user_access` assertions below are the
+/// mapping-level (VMAR) check.
 fn map_decommit_unmap_churn() {
     let ctx = TestContext::new();
     let vmar = ctx.proc.vmar();
@@ -207,7 +214,19 @@ fn map_decommit_unmap_churn() {
         vmo.read(0, &mut buf).unwrap();
         assert_eq!(buf, [0xa5u8; 8], "iteration {i}: committed page corrupted");
 
+        // Decommit frees frames, not the mapping: the VMAR still
+        // describes the whole range (including the decommitted page).
+        vmar.check_user_access(addr, 2 * PAGE_SIZE, MMUFlags::READ)
+            .unwrap_or_else(|e| panic!("iteration {i}: mapping disappeared after decommit: {e:?}"));
+
         vmar.unmap(addr, 2 * PAGE_SIZE).unwrap();
+
+        // Unmap must remove the mapping from the VMAR.
+        assert_eq!(
+            vmar.check_user_access(addr, PAGE_SIZE, MMUFlags::READ),
+            Err(zircon_object::ZxError::NOT_FOUND),
+            "iteration {i}: range still mapped after unmap"
+        );
     }
 }
 
