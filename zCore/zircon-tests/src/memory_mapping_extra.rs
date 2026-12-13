@@ -170,6 +170,47 @@ fn mapping_permissions() {
     vmar.unmap(addr, PAGE_SIZE).unwrap();
 }
 
+/// #924/#946/#947 churn regression: repeated map -> decommit -> read ->
+/// unmap of a paged VMO must keep committed data intact and decommitted
+/// ranges zero. A stale PTE, premature frame release, or lost deferred
+/// invalidation shows up as non-zero/garbage data (the reads-as-zeros and
+/// freed-frame families from the Fuchsia bringup).
+fn map_decommit_unmap_churn() {
+    let ctx = TestContext::new();
+    let vmar = ctx.proc.vmar();
+    let page = [0xa5u8; PAGE_SIZE];
+    for i in 0..64 {
+        let vmo = VmObject::new_paged(2);
+        vmo.write(0, &page).unwrap();
+        vmo.write(PAGE_SIZE, &page).unwrap();
+
+        let addr = vmar
+            .map(
+                None,
+                vmo.clone(),
+                0,
+                2 * PAGE_SIZE,
+                MMUFlags::READ | MMUFlags::WRITE,
+            )
+            .unwrap();
+
+        // Decommit the second page; its frames may be freed and reused
+        // while the mapping (and any deferred invalidation) is live.
+        vmo.decommit(PAGE_SIZE, PAGE_SIZE).unwrap();
+
+        let mut buf = [0u8; 8];
+        vmo.read(PAGE_SIZE, &mut buf).unwrap();
+        assert_eq!(
+            buf, [0u8; 8],
+            "iteration {i}: decommitted page must read zeros"
+        );
+        vmo.read(0, &mut buf).unwrap();
+        assert_eq!(buf, [0xa5u8; 8], "iteration {i}: committed page corrupted");
+
+        vmar.unmap(addr, 2 * PAGE_SIZE).unwrap();
+    }
+}
+
 /// Run all tests in this module.
 pub fn run_all() {
     basic_mapping();
@@ -180,4 +221,5 @@ pub fn run_all() {
     shared_mapping();
     private_mapping();
     mapping_permissions();
+    map_decommit_unmap_churn();
 }
