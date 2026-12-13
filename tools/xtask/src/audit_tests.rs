@@ -494,12 +494,141 @@ pub fn print_and_check(result: &AuditResult) -> bool {
     ok
 }
 
+/// Modules declared in a runner file (`mod name;`, including
+/// `pub mod` / `pub(crate) mod`).
+fn declared_modules(path: &Path) -> Vec<String> {
+    let content = fs::read_to_string(path).unwrap_or_default();
+    content
+        .lines()
+        .filter_map(|line| {
+            let mut t = line.trim();
+            t = t.strip_prefix("pub(crate) ").unwrap_or(t);
+            t = t.strip_prefix("pub ").unwrap_or(t);
+            t.strip_prefix("mod ")
+                .and_then(|rest| rest.strip_suffix(';'))
+                .map(|name| name.trim().to_string())
+        })
+        .collect()
+}
+
+/// Module names the runner actually invokes — directly (`name::run_all`,
+/// `name::run_kernel_tests`) or through `run_module!` / `run_test!`.
+fn invoked_modules(path: &Path) -> BTreeSet<String> {
+    let content = fs::read_to_string(path).unwrap_or_default();
+    let mut invoked = BTreeSet::new();
+    for line in content.lines() {
+        // Ignore commented-out code: `// name::run_all();` must not
+        // count as an invocation.
+        let line = line.split("//").next().unwrap_or("").trim();
+        for macro_name in ["run_module!", "run_test!"] {
+            if let Some(rest) = line.strip_prefix(macro_name) {
+                let mut inner = rest
+                    .trim()
+                    .trim_start_matches('(')
+                    .trim_end_matches(");")
+                    .trim();
+                inner = inner.strip_prefix("async ").unwrap_or(inner);
+                let name = inner
+                    .trim_end_matches(')')
+                    .trim()
+                    .trim_end_matches(';')
+                    .trim();
+                if !name.is_empty() {
+                    invoked.insert(name.to_string());
+                }
+            }
+        }
+        for suffix in ["::run_all", "::run_kernel_tests", "::run_baremetal"] {
+            if let Some(idx) = line.find(suffix) {
+                let name: String = line[..idx]
+                    .chars()
+                    .rev()
+                    .take_while(|c| c.is_alphanumeric() || *c == '_')
+                    .collect::<String>()
+                    .chars()
+                    .rev()
+                    .collect();
+                if !name.is_empty() {
+                    invoked.insert(name);
+                }
+            }
+        }
+    }
+    invoked
+}
+
+/// Test modules that are declared but never invoked by any runner.
+///
+/// A module counts as a test module when its file defines `run_all`; pure
+/// helper modules (no `run_all`, no `#[test]`) and `#[test]` modules
+/// (executed by `cargo test`) are skipped. This is the check that would
+/// have caught the #976 discovery that half of `core_tests` was compiled
+/// but never executed.
+pub fn uninvoked_modules(project_dir: &Path) -> Vec<String> {
+    let src = project_dir.join("zCore/zircon-tests/src");
+    let scopes = [
+        (src.join("lib.rs"), src.clone()),
+        (src.join("core_tests/mod.rs"), src.join("core_tests")),
+        (src.join("extra_tests/mod.rs"), src.join("extra_tests")),
+    ];
+    let mut uninvoked = Vec::new();
+    for (runner, dir) in scopes {
+        let invoked = invoked_modules(&runner);
+        for name in declared_modules(&runner) {
+            if name == "helpers" || name == "prelude" {
+                continue;
+            }
+            // A module is either `name.rs` or `name/mod.rs`.
+            let flat = dir.join(format!("{name}.rs"));
+            let file = if flat.is_file() {
+                flat
+            } else {
+                dir.join(&name).join("mod.rs")
+            };
+            let Ok(content) = fs::read_to_string(&file) else {
+                continue;
+            };
+            // Only modules with a manual runner can be "uninvoked". A
+            // module that merely has `#[test]` fns is run by `cargo
+            // test`; check manual runners first, because a module can
+            // have both (alloc_invariants has `#[test]` fns and
+            // `run_baremetal`, which no harness runs).
+            let has_manual_runner = content.contains("fn run_all")
+                || content.contains("fn run_kernel_tests")
+                || content.contains("fn run_baremetal");
+            if !has_manual_runner {
+                continue; // helper module, nothing to run
+            }
+            if !invoked.contains(&name) {
+                uninvoked.push(format!("{}: mod {name};", runner.display()));
+            }
+        }
+    }
+    uninvoked.sort();
+    uninvoked.dedup();
+    uninvoked
+}
+
 /// Entry point called from the xtask subcommand.
 pub fn run(project_dir: &Path) {
     let result = audit(project_dir).unwrap_or_else(|e| {
         panic!("Audit failed: {}", e);
     });
-    if !print_and_check(&result) {
+    println!("=== Module invocation audit ===");
+    let uninvoked = uninvoked_modules(project_dir);
+    if uninvoked.is_empty() {
+        println!("  OK: every declared test module is invoked.");
+    } else {
+        println!(
+            "  FAIL: {} declared test module(s) are never invoked:",
+            uninvoked.len()
+        );
+        for module in &uninvoked {
+            println!("    {module}");
+        }
+        println!("    (wire them into run_all(), or delete the module)");
+    }
+    if !print_and_check(&result) || !uninvoked.is_empty() {
         panic!("Core-tests audit failed — see errors above");
     }
 }

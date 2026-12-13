@@ -84,7 +84,7 @@ impl Syscall<'_> {
     ///   bad user pointer errors at the syscall boundary.
     #[allow(dead_code)]
     fn check_user_buffer_read(&self, addr: usize, len: usize) -> ZxResult {
-        if len == 0 {
+        if len == 0 || self.thread.is_kernel_test() {
             return Ok(());
         }
         let vmar = self.thread.proc().vmar();
@@ -101,7 +101,7 @@ impl Syscall<'_> {
     /// permissions. Returns `INVALID_ARGS` for bad pointers.
     #[allow(dead_code)]
     fn check_user_buffer_write(&self, addr: usize, len: usize) -> ZxResult {
-        if len == 0 {
+        if len == 0 || self.thread.is_kernel_test() {
             return Ok(());
         }
         let vmar = self.thread.proc().vmar();

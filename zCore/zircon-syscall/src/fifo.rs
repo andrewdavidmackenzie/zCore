@@ -47,14 +47,17 @@ impl Syscall<'_> {
             handle_value, elem_size, count
         );
         if count != 0 {
+            // Resolve the handle BEFORE touching user memory, matching
+            // Fuchsia's `zx_fifo_write`: an invalid handle must report
+            // BAD_HANDLE / WRONG_TYPE even when the buffer is bad.
+            let fifo = self
+                .thread
+                .proc()
+                .get_object_with_rights::<Fifo>(handle_value, Rights::WRITE)?;
             let total = count.checked_mul(elem_size).ok_or(ZxError::INVALID_ARGS)?;
             self.check_user_buffer_read(user_bytes.as_addr(), total)?;
             let data = user_bytes.read_array(total)?;
-            let actual_count = self
-                .thread
-                .proc()
-                .get_object_with_rights::<Fifo>(handle_value, Rights::WRITE)?
-                .write(elem_size, &data, count)?;
+            let actual_count = fifo.write(elem_size, &data, count)?;
             actual_count_ptr.write_if_not_null(actual_count)?;
             Ok(())
         } else {

@@ -103,12 +103,16 @@ mod wake_reports;
 /// Run a test module, logging its name.
 macro_rules! run_test {
     ($name:ident) => {{
-        log::warn!("  core_test: {}", stringify!($name));
-        $name::run_all();
+        if crate::selected(stringify!($name)) {
+            log::warn!("  core_test: {}", stringify!($name));
+            $name::run_all();
+        }
     }};
     (async $name:ident) => {{
-        log::warn!("  core_test: {}", stringify!($name));
-        $name::run_all().await;
+        if crate::selected(stringify!($name)) {
+            log::warn!("  core_test: {}", stringify!($name));
+            $name::run_all().await;
+        }
     }};
 }
 
@@ -172,8 +176,54 @@ pub async fn run_all() {
 
     // ── Kernel-API tests from modules that also have syscall tests ──
     // These functions don't use UserInPtr/UserOutPtr and run in kernel mode.
-    log::warn!("  core_test: thread (kernel-API subset)");
-    thread::run_kernel_tests();
+    if crate::selected("thread") {
+        log::warn!("  core_test: thread (kernel-API subset)");
+        thread::run_kernel_tests();
+    }
 
-    // Syscall-layer tests have been ported to petal user-mode binaries.
+    // ── Previously declared but never invoked (dead coverage) ───────
+    // The 1:1 C++ ports were compiled but no runner called them, so
+    // half the suite provided no signal. They run here through the
+    // kernel-mode dispatcher (see `CurrentThread::is_kernel_test`).
+    // Wired explicitly so the omission cannot silently return; see #976.
+    run_test!(bad_access);
+    run_test!(async channel);
+    run_test!(async channel_call);
+    run_test!(async channel_internal);
+    run_test!(clock);
+    run_test!(counter);
+    run_test!(cpu_mask_profile);
+    run_test!(debuglog);
+    run_test!(async event_pair);
+    run_test!(fifo);
+    run_test!(async futex);
+    run_test!(async handle_wait);
+    run_test!(hotplug);
+    run_test!(async iovec);
+    run_test!(job);
+    run_test!(memory_priority_profile);
+    run_test!(object_info);
+    run_test!(async object_wait);
+    run_test!(async port);
+    run_test!(async process);
+    run_test!(profile);
+    run_test!(socket);
+    run_test!(async sync_completion);
+    run_test!(async syscall_channel);
+    run_test!(syscall_fifo);
+    run_test!(syscall_generation);
+    run_test!(syscall_handle);
+    run_test!(syscall_port);
+    run_test!(syscall_socket);
+    run_test!(syscall_transfer_data);
+    run_test!(syscall_vmo);
+    run_test!(system_cpu);
+    run_test!(thread_sampler);
+    run_test!(async timer);
+    run_test!(user_exceptions);
+    run_test!(async vmo);
+    run_test!(async wake_reports);
+
+    // `syscall_signal` has no run_all: the file only defines shared
+    // helpers used by the event/eventpair syscall tests.
 }

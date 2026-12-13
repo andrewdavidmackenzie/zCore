@@ -29,7 +29,10 @@ members = [
     "zCore/userstart",
 ]
 default-members = ["tools/xtask"]
-exclude = ["tools/x86-bootimage"]
+# `petal/drivers` is a legacy, unreferenced reference crate (see
+# zCore/drivers/src/lib.rs). Excluding it stops cargo from reporting a
+# workspace-membership error when it is addressed directly.
+exclude = ["tools/x86-bootimage", "petal/drivers"]
 resolver = "2"
 
 [profile.release]

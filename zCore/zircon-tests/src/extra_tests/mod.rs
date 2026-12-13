@@ -16,13 +16,34 @@ mod thread_extra;
 
 /// Run all extra tests.
 pub async fn run_all() {
-    // Kernel API tests
-    address_tagging_tbi::run_all();
-    cpu_features::run_all();
-    iob::run_all();
-    iob_shared_region::run_all();
-    restricted_mode::run_all();
-    rseq::run_all();
+    if crate::selected("address_tagging_tbi") {
+        address_tagging_tbi::run_all();
+    }
+    if crate::selected("cpu_features") {
+        cpu_features::run_all();
+    }
+    if crate::selected("iob") {
+        iob::run_all();
+    }
+    if crate::selected("iob_shared_region") {
+        iob_shared_region::run_all();
+    }
+    if crate::selected("restricted_mode") {
+        restricted_mode::run_all();
+    }
+    if crate::selected("rseq") {
+        rseq::run_all();
+    }
+    // Declared but previously never invoked (dead coverage).
+    if crate::selected("exceptions_arch") {
+        exceptions_arch::run_all();
+    }
+    if crate::selected("process_shared") {
+        process_shared::run_all();
+    }
+    if crate::selected("thread_extra") {
+        thread_extra::run_all().await;
+    }
 
     // Syscall tests (need user-mode buffers)
     // Syscall-layer tests ported to petal user-mode binaries.

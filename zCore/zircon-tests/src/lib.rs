@@ -190,15 +190,71 @@ mod vmo_zero_extra;
 
 mod zx_assert_extra;
 
+/// Module filter parsed from the kernel command line.
+///
+/// `RUST_TESTS_FILTER=name` selects one module, `RUST_TESTS_FILTER=prefix*`
+/// a prefix. It is a local debugging aid, mirroring `CORE_TESTS_FILTER`
+/// for the Fuchsia binary: CI always runs the full suite.
+/// The `RUST_TESTS_FILTER=` value from the kernel command line, if any.
+fn filter_pattern() -> Option<alloc::string::String> {
+    let cmdline = hal_impl::boot::cmdline();
+    let mut filter = None;
+    for token in cmdline.split(|c: char| c == ':' || c.is_whitespace()) {
+        if let Some(value) = token.strip_prefix("RUST_TESTS_FILTER=") {
+            filter = Some(alloc::string::String::from(value));
+        }
+    }
+    filter
+}
+
+/// Whether at least one leaf module has been selected to run.
+///
+/// Used to reject a filter that matches nothing: without this the
+/// containers still return normally, the kernel prints "All tests
+/// passed", and the QEMU script reports success for a run that executed
+/// zero tests.
+static SELECTED_ANY: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
+
+pub fn selected(name: &str) -> bool {
+    // Containers filter their children individually, so they are always
+    // entered: filtering them out here would hide every child module.
+    if name == "core_tests" || name == "extra_tests" {
+        return true;
+    }
+    let filter = filter_pattern();
+    let selected = match &filter {
+        None => true,
+        Some(patterns) if patterns.is_empty() || patterns == "*" => true,
+        Some(patterns) => patterns.split(',').any(|pattern| {
+            if pattern == "*" {
+                true
+            } else {
+                match pattern.strip_suffix('*') {
+                    Some(prefix) => name.starts_with(prefix),
+                    None => name == pattern,
+                }
+            }
+        }),
+    };
+    if selected {
+        SELECTED_ANY.store(true, core::sync::atomic::Ordering::Relaxed);
+    }
+    selected
+}
+
 /// Log and run a test module.
 macro_rules! run_module {
     ($name:ident) => {{
-        log::warn!("TEST MODULE: {}", stringify!($name));
-        $name::run_all();
+        if selected(stringify!($name)) {
+            log::warn!("TEST MODULE: {}", stringify!($name));
+            $name::run_all();
+        }
     }};
     (async $name:ident) => {{
-        log::warn!("TEST MODULE: {}", stringify!($name));
-        $name::run_all().await;
+        if selected(stringify!($name)) {
+            log::warn!("TEST MODULE: {}", stringify!($name));
+            $name::run_all().await;
+        }
     }};
 }
 
@@ -208,6 +264,7 @@ macro_rules! run_module {
 /// tests (need user-mode buffers, only run in libos/host mode).
 /// Syscall tests will migrate to the petal user-mode binary.
 pub async fn run_all() {
+    SELECTED_ANY.store(false, core::sync::atomic::Ordering::Relaxed);
     // core_tests and extra_tests handle the kernel/syscall split internally
     run_module!(async core_tests);
     run_module!(async extra_tests);
@@ -263,6 +320,46 @@ pub async fn run_all() {
     run_module!(vmo_zero_extra);
     run_module!(zx_assert_extra);
 
+    // ── Previously declared but never invoked (dead coverage) ───────
+    // These are syscall-layer tests. They drive the dispatcher directly
+    // with kernel buffers and no active user address space; the
+    // dispatcher recognises that mode (`CurrentThread::is_kernel_test`)
+    // and skips user-range validation, exactly as the libos path does.
+    // They are wired here so a regression cannot silently remove them
+    // again; see #976.
+    run_module!(bad_syscall);
+    run_module!(clock_extra);
+    run_module!(clock_ops);
+    run_module!(cprng);
+    run_module!(debug);
+    run_module!(exception_extra);
+    run_module!(mini_process);
+    run_module!(object_info_extra);
+    run_module!(async object_wait_extra);
+    run_module!(syscall_channel_extra);
+    run_module!(syscall_fifo_extra);
+    run_module!(syscall_handle_extra);
+    run_module!(syscall_object);
+    run_module!(async syscall_port_extra);
+    run_module!(syscall_signal_extra);
+    run_module!(syscall_socket_extra);
+    run_module!(async syscall_transfer_data_extra);
+    run_module!(async syscall_vmo_extra);
+    run_module!(async thread_extra);
+    run_module!(timer_extra);
+    run_module!(async vmo_discardable);
+    run_module!(vmo_extra);
+
+    // ── Bare-metal-only allocator invariants ────────────────────────
+    // `#[test]` never runs on bare metal; these exercise the running
+    // kernel's real allocator (aarch64 has one buddy allocator for
+    // kernel objects and VMO frames).
+    #[cfg(all(target_arch = "aarch64", target_os = "none"))]
+    if selected("alloc_invariants") {
+        log::warn!("TEST MODULE: alloc_invariants (bare-metal)");
+        alloc_invariants::run_baremetal();
+    }
+
     // ── Syscall modules (use UserInPtr/UserOutPtr) ──────────────────
     // These pass kernel addresses through syscall user-pointer validation.
     // On bare-metal, kernel addresses are correctly rejected by VMAR
@@ -270,4 +367,15 @@ pub async fn run_all() {
     // They need to migrate to the petal user-mode binary.
     // Syscall-layer tests have been ported to petal user-mode binaries.
     // They run on bare-metal QEMU via the petal test infrastructure.
+
+    // A non-empty filter that selected nothing must not look like a
+    // successful run.
+    if let Some(pattern) = filter_pattern() {
+        if !pattern.is_empty()
+            && pattern != "*"
+            && !SELECTED_ANY.load(core::sync::atomic::Ordering::Relaxed)
+        {
+            panic!("RUST_TESTS_FILTER={pattern} matched no test module");
+        }
+    }
 }

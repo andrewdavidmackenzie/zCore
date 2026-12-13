@@ -13,7 +13,10 @@ jobs:
   unit-test:
     name: Unit Test
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 10
+    # Runs the same `make host-tests` as pre-push: xtask, zircon-abi,
+    # executor, the vfs crates, drivers, zircon-object, hal-impl and
+    # zircon-tests.
+    timeout-minutes: 20
     strategy:
       fail-fast: false
       matrix:
@@ -31,22 +34,14 @@ jobs:
         with:
           key: unit-test-${{ matrix.os }}
 
-      - name: Run unit test
-        run: cargo test --no-fail-fast
-
-      # Single-threaded: the zircon-object host tests share mock
-      # physical memory and global VMO counters; concurrent tests
-      # contaminate each other (~10-15% flake rate, see #880 and the
-      # #[serial_test::parallel] module markers). Same approach as the
-      # zircon-tests step below.
-      - name: Run zircon-object host tests (libos + aspace-separate)
-        run: cargo test -p zircon-object --features libos,aspace-separate,invariant-checks --no-fail-fast -- --test-threads=1
-
-      - name: Run hal-impl host tests (libos)
-        run: cargo test -p hal-impl --features libos --no-fail-fast
-
-      - name: Run Zircon syscall tests (libos)
-        run: cargo test -p zircon-tests --no-fail-fast -- --test-threads=1
+      # One target for every host-runnable suite, identical to what
+      # `make pre-push` runs. Previously this job ran only
+      # `cargo test` (default-members = xtask) plus three crates, so the
+      # executor / zcore-fs / zcore-sfs / zcore-mountfs / drivers tests
+      # never ran in CI (#976). Single-threaded for the suites that share
+      # mock physical memory (see #880).
+      - name: Run host unit tests
+        run: make host-tests
 
   boot-smoke-test:
     name: Boot Smoke Test (aarch64)
