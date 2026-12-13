@@ -1132,6 +1132,11 @@ fuchsia-import-core:
 fuchsia-import-terminal:
 	@tools/scripts/fuchsia-import-terminal.sh $(FUCHSIA_IMPORT_ARCH)
 
+# Import the workbench product's system image (D3: GUI bringup).
+# Build it as `workbench_eng.x64` first (see AGENTS.md).
+fuchsia-import-workbench:
+	@tools/scripts/fuchsia-import-core.sh $(FUCHSIA_IMPORT_ARCH) workbench
+
 # Boot a Fuchsia system-image product (core|terminal) on zCore (D2).
 #   make fuchsia-d2-boot PRODUCT=terminal SECONDS=300
 fuchsia-d2-boot:

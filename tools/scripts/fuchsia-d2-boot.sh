@@ -13,7 +13,7 @@
 #   make fuchsia-import-terminal    # prebuilt/fuchsia/x86_64/terminal/
 #
 # Usage: tools/scripts/fuchsia-d2-boot.sh [product] [seconds]
-#   product: core (default) | terminal
+#   product: core (default) | terminal | workbench
 #   seconds: wall-clock budget (default 300; set 0 to only build)
 #
 # Env:
@@ -40,9 +40,9 @@ LOG="$LOG_DIR/$PRODUCT.log"
 CLEAN="$LOG_DIR/$PRODUCT.clean"
 
 case "$PRODUCT" in
-    core|terminal) ;;
+    core|terminal|workbench) ;;
     *)
-        echo "fuchsia-d2-boot: unknown product '$PRODUCT' (core|terminal)" >&2
+        echo "fuchsia-d2-boot: unknown product '$PRODUCT' (core|terminal|workbench)" >&2
         exit 1
         ;;
 esac
@@ -87,6 +87,14 @@ fi
 # shellcheck source=tools/scripts/find-ovmf.sh
 . "$REPO_ROOT/tools/scripts/find-ovmf.sh"
 OVMF="$(find_ovmf)"
+GPU_ARGS=()
+if [ "${D2_GPU:-0}" != 0 ]; then
+    # D3: expose a virtio-gpu so the bootfs virtio-gpu-display driver and
+    # the package msd-virtio-gpu can bind. Headless: the framebuffer can
+    # still be read with QMP screendump.
+    GPU_ARGS=(-device virtio-gpu-pci -device virtio-keyboard-pci -device virtio-mouse-pci)
+fi
+
 NET_ARGS=()
 if [ "${D2_NET:-1}" != 0 ]; then
     NET_ARGS=(-netdev "user,id=n0${D2_HOSTPORT:+,hostfwd=tcp:127.0.0.1:$D2_HOSTPORT-:22}"
@@ -102,7 +110,7 @@ qemu-system-x86_64 -m "${D2_MEM:-2G}" -no-reboot -display none -nographic \
     -drive "format=raw,file=$BOOT_IMG" \
     -drive if=none,id=sysd,"file=$DISK",format=raw \
     -device virtio-blk-pci,drive=sysd \
-    "${NET_ARGS[@]}" \
+    "${NET_ARGS[@]}" "${GPU_ARGS[@]}" \
     < /dev/null >"$LOG_DIR/$PRODUCT.qemu" 2>&1 &
 QPID=$!
 sleep "$SECONDS_BUDGET"
@@ -111,8 +119,14 @@ wait 2>/dev/null
 tr -d '\000' <"$LOG" | sed 's/\x1b\[[0-9;]*m//g' >"$CLEAN"
 
 echo "=== D2 markers ($PRODUCT)"
-for m in "Mounted device_size" "Bootup completed" "loaded base drivers" \
-         "found new network device" "interface .* online" "DHCPv4 client"; do
+if [ "$PRODUCT" = workbench ]; then
+    MARKERS=("Mounted device_size" "Bootup completed" "virtio_gpu"
+             "display" "scene_manager" "flatland" "Scenic")
+else
+    MARKERS=("Mounted device_size" "Bootup completed" "loaded base drivers"
+             "found new network device" "interface .* online" "DHCPv4 client")
+fi
+for m in "${MARKERS[@]}"; do
     printf '  %-32s %s\n' "$m" "$(grep -acE "$m" "$CLEAN")"
 done
 

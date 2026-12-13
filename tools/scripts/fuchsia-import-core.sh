@@ -27,7 +27,8 @@
 #
 # Usage: tools/scripts/fuchsia-import-core.sh [arch] [product]
 #   arch:    x86_64 (default) — the prebuilt/fuchsia/<arch>/ subdir.
-#   product: core (default) | terminal — which product bundle to import.
+#   product: core (default) | terminal | workbench — which product bundle
+#            to import. `workbench` is built as `workbench_eng.x64`.
 #            Both ship a ZBI + an fxfs system image, so both use this
 #            importer; the destination is prebuilt/fuchsia/<arch>/<product>/.
 #
@@ -45,16 +46,20 @@ source "$(dirname "$0")/fuchsia-env.sh"
 ARCH="${1:-x86_64}"
 KIND="${2:-core}"
 case "$KIND" in
-    core|terminal) ;;
+    core|terminal|workbench) ;;
     *)
-        echo "fuchsia-import-core: unknown product '$KIND' (core|terminal)" >&2
+        echo "fuchsia-import-core: unknown product '$KIND' (core|terminal|workbench)" >&2
         exit 1
         ;;
 esac
 case "$ARCH" in
     x86_64)
         SPELL=x64
-        PRODUCT="$KIND.x64"
+        if [ "$KIND" = workbench ]; then
+            PRODUCT=workbench_eng.x64
+        else
+            PRODUCT="$KIND.x64"
+        fi
         ;;
     aarch64)
         SPELL=arm64
