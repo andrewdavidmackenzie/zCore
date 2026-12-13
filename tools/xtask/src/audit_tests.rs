@@ -517,8 +517,11 @@ fn invoked_modules(path: &Path) -> BTreeSet<String> {
     let content = fs::read_to_string(path).unwrap_or_default();
     let mut invoked = BTreeSet::new();
     for line in content.lines() {
+        // Ignore commented-out code: `// name::run_all();` must not
+        // count as an invocation.
+        let line = line.split("//").next().unwrap_or("").trim();
         for macro_name in ["run_module!", "run_test!"] {
-            if let Some(rest) = line.trim().strip_prefix(macro_name) {
+            if let Some(rest) = line.strip_prefix(macro_name) {
                 let mut inner = rest
                     .trim()
                     .trim_start_matches('(')
@@ -535,7 +538,7 @@ fn invoked_modules(path: &Path) -> BTreeSet<String> {
                 }
             }
         }
-        for suffix in ["::run_all", "::run_kernel_tests"] {
+        for suffix in ["::run_all", "::run_kernel_tests", "::run_baremetal"] {
             if let Some(idx) = line.find(suffix) {
                 let name: String = line[..idx]
                     .chars()
@@ -575,14 +578,25 @@ pub fn uninvoked_modules(project_dir: &Path) -> Vec<String> {
             if name == "helpers" || name == "prelude" {
                 continue;
             }
-            let file = dir.join(format!("{name}.rs"));
+            // A module is either `name.rs` or `name/mod.rs`.
+            let flat = dir.join(format!("{name}.rs"));
+            let file = if flat.is_file() {
+                flat
+            } else {
+                dir.join(&name).join("mod.rs")
+            };
             let Ok(content) = fs::read_to_string(&file) else {
                 continue;
             };
-            if content.contains("#[test]") {
-                continue; // run by `cargo test`
-            }
-            if !content.contains("fn run_all") && !content.contains("fn run_kernel_tests") {
+            // Only modules with a manual runner can be "uninvoked". A
+            // module that merely has `#[test]` fns is run by `cargo
+            // test`; check manual runners first, because a module can
+            // have both (alloc_invariants has `#[test]` fns and
+            // `run_baremetal`, which no harness runs).
+            let has_manual_runner = content.contains("fn run_all")
+                || content.contains("fn run_kernel_tests")
+                || content.contains("fn run_baremetal");
+            if !has_manual_runner {
                 continue; // helper module, nothing to run
             }
             if !invoked.contains(&name) {
