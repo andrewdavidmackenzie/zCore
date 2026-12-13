@@ -146,11 +146,15 @@ impl IntController {
     }
 
     pub fn pending_irq(&self) -> usize {
-        let iar = self.gicc.regs.read32(GICC_IAR) as usize;
-        if iar >= 0x3fe {
+        let iar = self.gicc.regs.read32(GICC_IAR);
+        // GICv2 packs the source CPU in GICC_IAR[12:10] (for SGIs); only
+        // [9:0] is the interrupt ID. Comparing the whole word turns an
+        // SGI from CPU1+ into a "spurious" 1022/1023 and loses the EOI.
+        let id = (iar & 0x3ff) as usize;
+        if id >= 0x3fe {
             usize::MAX
         } else {
-            iar
+            id
         }
     }
 }
@@ -172,8 +176,11 @@ impl Scheme for IntController {
             if let Some(handler) = handler {
                 handler();
             }
+            // Only real IDs may be EOI'd. Writing a spurious/invalid ID
+            // (e.g. 0xFFFFFFFF) to GICC_EOIR is architecturally
+            // unpredictable and can corrupt the active/priority stack.
+            self.irq_eoi(irq_num as u32);
         }
-        self.irq_eoi(irq_num as u32);
     }
 }
 
@@ -305,10 +312,16 @@ unsafe fn init_with_config(
 /// controller) the empty block's bounds check fails loudly rather
 /// than touching an arbitrary address.
 pub fn get_irq_num(_gicc_base: usize, _gicd_base: usize) -> usize {
-    let iar = GICC_BLOCK.lock().read32(GICC_IAR) as usize;
-    if iar >= 0x3fe {
+    let iar = GICC_BLOCK.lock().read32(GICC_IAR);
+    // GICv2 GICC_IAR: [12:10] = source CPU (SGIs), [9:0] = interrupt ID.
+    // The EOI must use the bare ID, so strip the CPU field here. Without
+    // this, an SGI from any CPU other than CPU0 (IAR >= 0x400) was
+    // reported as spurious and EOI'd as 0xFFFFFFFF, leaving SGI 0 active
+    // and its running priority blocking every later IRQ (the D2 hang).
+    let id = (iar & 0x3ff) as usize;
+    if id >= 0x3fe {
         usize::MAX
     } else {
-        iar
+        id
     }
 }
