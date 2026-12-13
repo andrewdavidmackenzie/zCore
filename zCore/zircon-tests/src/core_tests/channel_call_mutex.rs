@@ -30,7 +30,7 @@ async fn mutex_held_across_call_chain() {
         .write(MessagePacket {
             data: vec![1, 2, 3, 4],
             handles: vec![],
-            ..Default::default()
+            cancel_senders: Default::default(),
         })
         .unwrap();
 

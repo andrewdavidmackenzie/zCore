@@ -448,6 +448,16 @@ impl MessagePacket {
     }
 }
 
+impl Drop for MessagePacket {
+    fn drop(&mut self) {
+        // A packet destroyed without its handles being transferred to a
+        // process (failed write, channel teardown, or a read packet being
+        // discarded) closes them, matching Zircon's MessagePacket
+        // destructor (see msg_get_handles set_owns_handles(false)).
+        self.close_in_transit_handles();
+    }
+}
+
 /// Close handles (and their cancel tokens) that were removed from a
 /// process's table for a channel transfer which will NOT deliver them
 /// to a receiver — the write failed, or the message carrying them was
@@ -504,14 +514,14 @@ mod tests {
             .write(MessagePacket {
                 data: Vec::from("hello 1"),
                 handles: Vec::new(),
-                ..Default::default()
+                cancel_senders: Vec::new(),
             })
             .unwrap();
         channel1
             .write(MessagePacket {
                 data: Vec::from("hello 0"),
                 handles: Vec::new(),
-                ..Default::default()
+                cancel_senders: Vec::new(),
             })
             .unwrap();
 
@@ -610,7 +620,7 @@ mod tests {
             tx.write(MessagePacket {
                 data: vec![i],
                 handles: Vec::new(),
-                ..Default::default()
+                cancel_senders: Vec::new(),
             })
             .unwrap();
         }
@@ -627,7 +637,7 @@ mod tests {
         tx.write(MessagePacket {
             data: vec![1, 2, 3],
             handles: Vec::new(),
-            ..Default::default()
+            cancel_senders: Vec::new(),
         })
         .unwrap();
 
