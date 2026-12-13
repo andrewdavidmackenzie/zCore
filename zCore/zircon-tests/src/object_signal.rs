@@ -67,7 +67,7 @@ fn channel_signals() {
     let msg = MessagePacket {
         data: vec![1],
         handles: vec![],
-        ..Default::default()
+        cancel_senders: Default::default(),
     };
     local.write(msg).unwrap();
     assert!(remote.signal().contains(Signal::READABLE));

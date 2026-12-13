@@ -23,6 +23,7 @@
 
 # Resolve the zCore workspace root (parent of tools/).
 ZCORE_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+source "$ZCORE_ROOT/tools/scripts/get-target-cores.sh"
 
 fuchsia_default_root() {
     # ../fuchsia is the checkout the artifacts are built in and imported
@@ -224,7 +225,8 @@ fuchsia_qemu_args() {
     fuchsia_resolve_qemu
     fuchsia_build_cmdline
     FUCHSIA_MEMORY="${FUCHSIA_MEMORY:-8192}"
-    FUCHSIA_SMP="${FUCHSIA_SMP:-4}"
+    # SMP comes from the board definition (single source of truth).
+    FUCHSIA_SMP="${FUCHSIA_SMP:-$(get_target_cores "qemu-$FUCHSIA_ARCH")}"
     if [ "$FUCHSIA_ARCH" = aarch64 ]; then
         FUCHSIA_QEMU_ARGS=(
             -machine "virt-9.2,highmem-ecam=off,gic-version=3"

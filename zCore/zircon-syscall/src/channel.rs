@@ -86,7 +86,7 @@ impl Syscall<'_> {
         // Fire cancel tokens from the sender's process, matching
         // Fuchsia's dispatcher->Cancel(handle) in msg_get_handles
         // before adding handles to the receiver's table.
-        for sender in msg.cancel_senders {
+        for sender in core::mem::take(&mut msg.cancel_senders) {
             let _ = sender.send(());
         }
         if is_etc {
@@ -95,7 +95,7 @@ impl Syscall<'_> {
                 .iter()
                 .map(|handle| handle.get_handle_info())
                 .collect();
-            let values = proc.add_handles_for_transfer(msg.handles);
+            let values = proc.add_handles_for_transfer(core::mem::take(&mut msg.handles));
             for (i, value) in values.iter().enumerate() {
                 handle_infos[i].handle = *value;
             }
@@ -109,7 +109,7 @@ impl Syscall<'_> {
                 return Err(user_buffer_write_error(e));
             }
         } else {
-            let values = proc.add_handles_for_transfer(msg.handles);
+            let values = proc.add_handles_for_transfer(core::mem::take(&mut msg.handles));
             if let Err(e) = UserOutPtr::<HandleValue>::from(handles).write_array(&values) {
                 // Copy-out failed — remove handles to prevent leaking.
                 for &v in &values {
@@ -280,7 +280,7 @@ impl Syscall<'_> {
             }
             (handles, senders)
         };
-        let wr_msg = MessagePacket {
+        let mut wr_msg = MessagePacket {
             data: wr_data,
             handles: wr_handles,
             cancel_senders: wr_cancel_senders,
@@ -292,8 +292,8 @@ impl Syscall<'_> {
                 // The write-side handles were already consumed from the
                 // table; a failed token lookup must release their
                 // in-transit credits.
-                let mut wr_handles = wr_msg.handles;
-                let mut wr_senders = wr_msg.cancel_senders;
+                let mut wr_handles = core::mem::take(&mut wr_msg.handles);
+                let mut wr_senders = core::mem::take(&mut wr_msg.cancel_senders);
                 ipc::close_transferred_handles(&mut wr_handles, &mut wr_senders);
                 return Err(e);
             }
@@ -335,10 +335,10 @@ impl Syscall<'_> {
                 user_buffer_write_error(e)
             })?;
         // Fire cancel tokens from the sender's process.
-        for sender in rd_msg.cancel_senders {
+        for sender in core::mem::take(&mut rd_msg.cancel_senders) {
             let _ = sender.send(());
         }
-        let rd_values = proc.add_handles_for_transfer(rd_msg.handles);
+        let rd_values = proc.add_handles_for_transfer(core::mem::take(&mut rd_msg.handles));
         if let Err(e) = args.rd_handles.write_array(&rd_values) {
             // Copy-out failed after the handles entered the table:
             // remove them so their credits are released.
@@ -740,8 +740,7 @@ impl Syscall<'_> {
                 rd_msg.close_in_transit_handles();
                 user_buffer_write_error(e)
             })?;
-        let handle_infos: Vec<HandleInfo> = rd_msg
-            .handles
+        let handle_infos: Vec<HandleInfo> = core::mem::take(&mut rd_msg.handles)
             .into_iter()
             .map(|h| {
                 let mut info = h.get_handle_info();

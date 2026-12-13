@@ -9,7 +9,7 @@ use crate::prelude::*;
 use crate::helpers::TestContext;
 use zircon_object::ipc::{Channel, MessagePacket};
 use zircon_object::object::{Handle, KernelObject, Rights, Signal};
-use zircon_object::signal::Event;
+use zircon_object::signal::{Event, Port};
 use zircon_object::vm::PAGE_SIZE;
 use zircon_object::ZxError;
 
@@ -28,6 +28,13 @@ fn write_move_does_not_fire_on_zero_handles_in_transit() {
     let (ch0, ch1) = Channel::create();
 
     let interrupt = Interrupt::new_virtual();
+    // Bind + trigger so ack() can distinguish "live but unacked"
+    // (BAD_STATE while its packet is still queued) from "destroyed"
+    // (CANCELED). Zircon's AckInternal checks the no-port case first,
+    // so an unbound interrupt can't be used as a destruction probe.
+    let port = Port::new(1).unwrap();
+    interrupt.bind(&port, 1).unwrap();
+    interrupt.trigger(100).unwrap();
     // Simulate the sender's handle-table reference.
     interrupt.inc_handle_count();
     let handle = Handle::new(interrupt.clone(), Rights::DEFAULT_INTERRUPT);
@@ -87,7 +94,7 @@ fn write_to_endpoint_causes_other_to_become_readable() {
         .write(MessagePacket {
             data: vec![0xDE, 0xAD, 0xBE, 0xEF],
             handles: Vec::new(),
-            ..Default::default()
+            cancel_senders: Default::default(),
         })
         .unwrap();
 
@@ -116,7 +123,7 @@ fn write_consumes_all_handles() {
     let result = local.write(MessagePacket {
         data: Vec::new(),
         handles,
-        ..Default::default()
+        cancel_senders: Default::default(),
     });
     assert_eq!(result.unwrap_err(), ZxError::OUT_OF_RANGE);
 }
@@ -156,7 +163,7 @@ fn read_remaining_messages_when_peer_is_closed() {
             .write(MessagePacket {
                 data: CHANNEL_DATA.to_le_bytes().to_vec(),
                 handles: Vec::new(),
-                ..Default::default()
+                cancel_senders: Default::default(),
             })
             .unwrap();
     }
@@ -283,7 +290,7 @@ fn read_and_write_with_multiple_sizes() {
             .write(MessagePacket {
                 data: tagged_data.clone(),
                 handles: Vec::new(),
-                ..Default::default()
+                cancel_senders: Default::default(),
             })
             .unwrap();
 
@@ -358,7 +365,7 @@ fn nesting_is_ok() {
             .write(MessagePacket {
                 data: vec![],
                 handles: vec![lh, rh],
-                ..Default::default()
+                cancel_senders: Default::default(),
             })
             .unwrap();
     }
@@ -390,7 +397,7 @@ fn read_zero_byte_zero_handle_message_succeeds() {
         .write(MessagePacket {
             data: vec![],
             handles: vec![],
-            ..Default::default()
+            cancel_senders: Default::default(),
         })
         .unwrap();
 
@@ -422,7 +429,7 @@ fn write_short_payloads_succeeds() {
             .write(MessagePacket {
                 data: src_data[..size].to_vec(),
                 handles: vec![],
-                ..Default::default()
+                cancel_senders: Default::default(),
             })
             .unwrap();
 
@@ -511,7 +518,7 @@ fn on_flight_handles_signalled_when_peer_is_closed() {
         .write(MessagePacket {
             data: vec![],
             handles: vec![Handle::new(on_flight_remote0, Rights::DEFAULT_CHANNEL)],
-            ..Default::default()
+            cancel_senders: Default::default(),
         })
         .unwrap();
 
@@ -520,7 +527,7 @@ fn on_flight_handles_signalled_when_peer_is_closed() {
         .write(MessagePacket {
             data: vec![],
             handles: vec![Handle::new(on_flight_remote1, Rights::DEFAULT_CHANNEL)],
-            ..Default::default()
+            cancel_senders: Default::default(),
         })
         .unwrap();
 
@@ -568,7 +575,7 @@ fn write_to_peer_closed_consumes_moved_handles() {
     let result = local.write(MessagePacket {
         data: vec![],
         handles: vec![h],
-        ..Default::default()
+        cancel_senders: Default::default(),
     });
     assert_eq!(result.unwrap_err(), ZxError::PEER_CLOSED);
 
@@ -588,14 +595,14 @@ fn wait_many_is_signaled_for_both_writes() {
         .write(MessagePacket {
             data: vec![1],
             handles: Vec::new(),
-            ..Default::default()
+            cancel_senders: Default::default(),
         })
         .unwrap();
     remote
         .write(MessagePacket {
             data: vec![2],
             handles: Vec::new(),
-            ..Default::default()
+            cancel_senders: Default::default(),
         })
         .unwrap();
 
@@ -790,7 +797,7 @@ fn read_fault_does_not_leak_handles() {
     a.write(MessagePacket {
         data: vec![],
         handles: vec![handle],
-        ..Default::default()
+        cancel_senders: Default::default(),
     })
     .unwrap();
 
@@ -823,7 +830,7 @@ fn no_spurious_readable_signal_when_racing() {
         b.write(MessagePacket {
             data: vec![0x42],
             handles: vec![],
-            ..Default::default()
+            cancel_senders: Default::default(),
         })
         .unwrap();
 
@@ -872,7 +879,7 @@ async fn concurrent_reads_consume_unique_elements() {
             .write(MessagePacket {
                 data: data.to_vec(),
                 handles: Vec::new(),
-                ..Default::default()
+                cancel_senders: Default::default(),
             })
             .unwrap();
     }
@@ -1045,7 +1052,7 @@ async fn wait_many_is_signaled_on_any_element_write() {
         .write(MessagePacket {
             data: vec![0xAA; 10],
             handles: vec![],
-            ..Default::default()
+            cancel_senders: Default::default(),
         })
         .unwrap();
 
@@ -1087,7 +1094,7 @@ async fn call_etc_suspended_thread_resumes_and_succeeds() {
         .call(MessagePacket {
             data: data.clone(),
             handles: Vec::new(),
-            ..Default::default()
+            cancel_senders: Default::default(),
         })
         .await
         .expect("channel_call should succeed after resume");
@@ -1121,7 +1128,7 @@ async fn call_pending_transactions_use_different_ids() {
         .call(MessagePacket {
             data: data1.clone(),
             handles: Vec::new(),
-            ..Default::default()
+            cancel_senders: Default::default(),
         })
         .await
         .expect("first call");
@@ -1135,7 +1142,7 @@ async fn call_pending_transactions_use_different_ids() {
         .call(MessagePacket {
             data: data2.clone(),
             handles: Vec::new(),
-            ..Default::default()
+            cancel_senders: Default::default(),
         })
         .await
         .expect("second call");
@@ -1160,17 +1167,17 @@ async fn call_response_bigger_than_rd_num_handles_returns_buffer_too_small() {
     let request = MessagePacket {
         data: vec![0u8; 32],
         handles: Vec::new(),
-        ..Default::default()
+        cancel_senders: Default::default(),
     };
     client.write(request).unwrap();
 
     // Read the request on server side
-    let msg = server.read().unwrap();
+    let mut msg = server.read().unwrap();
 
     // Reply with 2 event handles
     let ev1 = Event::new();
     let ev2 = Event::new();
-    let reply_data = msg.data; // echo txid back
+    let reply_data = core::mem::take(&mut msg.data); // echo txid back
     server
         .write(MessagePacket {
             data: reply_data,
@@ -1178,7 +1185,7 @@ async fn call_response_bigger_than_rd_num_handles_returns_buffer_too_small() {
                 Handle::new(ev1, Rights::DEFAULT_EVENT),
                 Handle::new(ev2, Rights::DEFAULT_EVENT),
             ],
-            ..Default::default()
+            cancel_senders: Default::default(),
         })
         .unwrap();
 
@@ -1208,7 +1215,7 @@ async fn call_suspended_thread_resumes_and_succeeds() {
         .call(MessagePacket {
             data: data.clone(),
             handles: Vec::new(),
-            ..Default::default()
+            cancel_senders: Default::default(),
         })
         .await
         .expect("channel_call should succeed");
@@ -1236,7 +1243,7 @@ fn channel_full_exception() {
         let result = a.write(MessagePacket {
             data: vec![0u8; 64],
             handles: Vec::new(),
-            ..Default::default()
+            cancel_senders: Default::default(),
         });
         match result {
             Ok(()) => count += 1,
