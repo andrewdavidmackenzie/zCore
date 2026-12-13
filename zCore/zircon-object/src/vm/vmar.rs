@@ -3645,9 +3645,13 @@ mod tests {
         // Released in a lock-free context (the executor drain hook).
         drop(sole);
         release_orphaned_mappings();
+        // Drain clears the whole list, so the postcondition is empty;
+        // `before` can be non-zero when an earlier operation parked a
+        // baseline entry (map_at does on macOS), which made the test
+        // platform/order dependent.
         assert_eq!(
             ORPHANED_MAPPINGS.lock().len(),
-            before,
+            0,
             "parked mappings must be released"
         );
     }
