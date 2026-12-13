@@ -13,6 +13,49 @@ use zircon_object::signal::Event;
 use zircon_object::vm::PAGE_SIZE;
 use zircon_object::ZxError;
 
+/// #961 regression: a handle moved into a channel must stay alive while
+/// in transit — its `on_zero_handles` hook must not run until the packet
+/// is consumed/discarded.
+///
+/// A virtual interrupt's `on_zero_handles` destroys it, so `ack()` on a
+/// live, unbound interrupt returns BAD_STATE while a destroyed one
+/// returns CANCELED. The existing MOVE path used an Event (no-op hook),
+/// so it could not catch a premature zero-handles fire.
+fn write_move_does_not_fire_on_zero_handles_in_transit() {
+    use zircon_object::dev::Interrupt;
+
+    let _ctx = TestContext::new();
+    let (ch0, ch1) = Channel::create();
+
+    let interrupt = Interrupt::new_virtual();
+    // Simulate the sender's handle-table reference.
+    interrupt.inc_handle_count();
+    let handle = Handle::new(interrupt.clone(), Rights::DEFAULT_INTERRUPT);
+
+    ch0.write(MessagePacket::new(vec![], vec![handle])).unwrap();
+
+    // In transit: still alive (not destroyed by on_zero_handles).
+    assert_eq!(
+        interrupt.ack().unwrap_err(),
+        ZxError::BAD_STATE,
+        "MOVE fired on_zero_handles while the handle was in flight"
+    );
+
+    // Delivered: same live object.
+    let packet = ch1.read().unwrap();
+    assert_eq!(packet.handles.len(), 1);
+    assert_eq!(packet.handles[0].object.id(), interrupt.id());
+    assert_eq!(interrupt.ack().unwrap_err(), ZxError::BAD_STATE);
+
+    // Discarding the delivered handle releases the count and runs the hook.
+    drop(packet);
+    assert_eq!(
+        interrupt.ack().unwrap_err(),
+        ZxError::CANCELED,
+        "the zero-handles hook must run once the last handle is discarded"
+    );
+}
+
 // -- ChannelTest --
 
 /// C++: TEST(ChannelTest, CreateIsOkAndEndpointsAreRelated)
@@ -1247,4 +1290,5 @@ pub async fn run_all() {
     call_response_bigger_than_rd_num_handles_returns_buffer_too_small().await;
     call_suspended_thread_resumes_and_succeeds().await;
     channel_full_exception();
+    write_move_does_not_fire_on_zero_handles_in_transit();
 }

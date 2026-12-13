@@ -170,6 +170,66 @@ fn mapping_permissions() {
     vmar.unmap(addr, PAGE_SIZE).unwrap();
 }
 
+/// zCore-specific churn regression (no direct C++ counterpart: the C++
+/// suite has no map/decommit/unmap loop). Covers the #924/#946/#947
+/// family — repeated map -> decommit -> read -> unmap of a paged VMO
+/// must keep committed data intact and decommitted ranges zero, and the
+/// VMAR must describe the range as mapped until `unmap` and as absent
+/// afterwards.
+///
+/// The content checks read the backing VMO, not through `addr`: the
+/// kernel-mode test runner has no active user address space, so it
+/// cannot dereference the mapping. PTE-level invalidation is therefore
+/// not observed here; the `check_user_access` assertions below are the
+/// mapping-level (VMAR) check.
+fn map_decommit_unmap_churn() {
+    let ctx = TestContext::new();
+    let vmar = ctx.proc.vmar();
+    let page = [0xa5u8; PAGE_SIZE];
+    for i in 0..64 {
+        let vmo = VmObject::new_paged(2);
+        vmo.write(0, &page).unwrap();
+        vmo.write(PAGE_SIZE, &page).unwrap();
+
+        let addr = vmar
+            .map(
+                None,
+                vmo.clone(),
+                0,
+                2 * PAGE_SIZE,
+                MMUFlags::READ | MMUFlags::WRITE,
+            )
+            .unwrap();
+
+        // Decommit the second page; its frames may be freed and reused
+        // while the mapping (and any deferred invalidation) is live.
+        vmo.decommit(PAGE_SIZE, PAGE_SIZE).unwrap();
+
+        let mut buf = [0u8; 8];
+        vmo.read(PAGE_SIZE, &mut buf).unwrap();
+        assert_eq!(
+            buf, [0u8; 8],
+            "iteration {i}: decommitted page must read zeros"
+        );
+        vmo.read(0, &mut buf).unwrap();
+        assert_eq!(buf, [0xa5u8; 8], "iteration {i}: committed page corrupted");
+
+        // Decommit frees frames, not the mapping: the VMAR still
+        // describes the whole range (including the decommitted page).
+        vmar.check_user_access(addr, 2 * PAGE_SIZE, MMUFlags::READ)
+            .unwrap_or_else(|e| panic!("iteration {i}: mapping disappeared after decommit: {e:?}"));
+
+        vmar.unmap(addr, 2 * PAGE_SIZE).unwrap();
+
+        // Unmap must remove the mapping from the VMAR.
+        assert_eq!(
+            vmar.check_user_access(addr, PAGE_SIZE, MMUFlags::READ),
+            Err(zircon_object::ZxError::NOT_FOUND),
+            "iteration {i}: range still mapped after unmap"
+        );
+    }
+}
+
 /// Run all tests in this module.
 pub fn run_all() {
     basic_mapping();
@@ -180,4 +240,5 @@ pub fn run_all() {
     shared_mapping();
     private_mapping();
     mapping_permissions();
+    map_decommit_unmap_churn();
 }

@@ -437,7 +437,55 @@ fn call_reply_mismatched_txid() {
 }
 
 /// Run all tests in this module.
+/// #961 regression: the production MOVE dispatch must not fire
+/// `on_zero_handles` while the handle is in transit.
+///
+/// C++: TEST(ChannelWriteEtcTest, MoveSuccess) asserts delivery; the
+/// in-transit liveness assertions below are zCore-specific (the
+/// pre-fix code destroyed Interrupts transferred in FIDL replies).
+/// Uses the SAME dispatch the syscall MOVE branch uses
+/// (`Process::remove_handle_for_transfer`), so selecting the
+/// close-path `remove_handle` instead would fail this test.
+fn move_handle_does_not_fire_on_zero_handles_in_transit() {
+    use zircon_object::dev::Interrupt;
+
+    let ctx = TestContext::new();
+    let (ch0, ch1) = Channel::create();
+
+    let interrupt = Interrupt::new_virtual();
+    let hv = ctx
+        .proc
+        .add_handle(Handle::new(interrupt.clone(), Rights::DEFAULT_INTERRUPT));
+
+    // Production MOVE dispatch (no count decrement, no zero-handles hook).
+    let (handle, senders) = ctx.proc.remove_handle_for_transfer(hv).unwrap();
+    let mut packet = MessagePacket::new(vec![], vec![handle]);
+    packet.cancel_senders = senders;
+    ch0.write(packet).unwrap();
+
+    // In transit: live. `trigger` returns CANCELED once destroyed.
+    assert!(
+        interrupt.trigger(1).is_ok(),
+        "MOVE fired on_zero_handles while the handle was in transit"
+    );
+
+    // Delivered: same object.
+    let mut packet = ch1.read().unwrap();
+    assert_eq!(packet.handles.len(), 1);
+    assert_eq!(packet.handles[0].object.id(), interrupt.id());
+
+    // Discarding the delivered handle releases the count credit; the
+    // zero-handles hook destroys the interrupt.
+    packet.close_in_transit_handles();
+    assert_eq!(
+        interrupt.trigger(2).unwrap_err(),
+        ZxError::CANCELED,
+        "the zero-handles hook must run when the last handle is discarded"
+    );
+}
+
 pub fn run_all() {
+    move_handle_does_not_fire_on_zero_handles_in_transit();
     read_remaining_messages_preserves_signals();
     check_and_read_preserves_message_on_failure();
     multiple_handles_transferred();
