@@ -4,6 +4,12 @@
 # Used for development and CI testing.
 
 arch = "aarch64"
+# Number of vCPUs this board presents at runtime; the source of truth for
+# -smp (the Makefile, CI and harnesses derive it from here and must not
+# override it). The kernel's compiled per-CPU capacity, ZCORE_MAX_CPUS, is
+# derived from this value at build time to save kernel space and must be
+# >= the runtime -smp. 8 vCPUs currently panics early on aarch64 (see the
+# #523 "SMP=8" phase), so the board uses 4 until that is fixed.
 cores = 4
 linker-script = "zCore/hal-impl/src/bare/arch/aarch64/platform/linker.ld"
 drivers = ["pl011-uart", "gic-400"]

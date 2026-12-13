@@ -24,6 +24,7 @@ set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 ZCORE_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
+source "$SCRIPT_DIR/get-target-cores.sh"
 
 TIMEOUT="${1:-900}"
 
@@ -48,6 +49,8 @@ case "$ARCH" in
         ;;
     *) die "unsupported ZCORE_FUCHSIA_ARCH=$ARCH" ;;
 esac
+# Guest vCPUs come from the board definition (the kernel's ZCORE_MAX_CPUS).
+CORES="$(get_target_cores "$BOARD")"
 
 MACHINE="fuchsia-bringup.$BOARD"
 PREBUILT="$ZCORE_ROOT/prebuilt/fuchsia/$ARCH"
@@ -152,7 +155,7 @@ fi
 echo "fuchsia-zcore-test: arch=$ARCH boot=$DISPLAY_ARTIFACT timeout=${TIMEOUT}s"
 
 "$QEMU" \
-    -m 2G -no-reboot -display none -smp 4 \
+    -m 2G -no-reboot -display none -smp "$CORES" \
     "${QEMU_ARCH_ARGS[@]}" \
     -drive if=none,id=hd0,file="$DISK",format=raw \
     -device virtio-blk-pci,drive=hd0 \

@@ -463,12 +463,10 @@ CORE_TESTS_ARCH ?= x86_64
 ifeq ($(CORE_TESTS_ARCH),aarch64)
   CORE_TESTS_TARGET := aarch64-unknown-none-softfloat
   CORE_TESTS_QEMU   := qemu-system-aarch64
+  # Guest vCPUs come only from the board definition (the same max the
+  # kernel is built with via ZCORE_MAX_CPUS); do not override it here or
+  # in CI.
   AARCH64_CORES     := $(shell grep '^cores' configs/boards/qemu-aarch64.toml 2>/dev/null | awk '{print $$NF}' || echo 4)
-  # Multi-core aarch64 bringup is currently non-deterministic: the guest
-  # sometimes produces no serial output at all under -smp > 1 (a boot/console
-  # race tracked under #523).  Run the core-tests lane single-core so the CI
-  # result is deterministic; override with CORE_TESTS_SMP to reproduce.
-  CORE_TESTS_SMP    ?= 1
   # Artifact path unique to this lane's QEMU, used to reap stale guests
   # without touching unrelated QEMU instances. Recursive assignment:
   # KERNEL_BIN/BOOT_IMG are defined below.
@@ -578,7 +576,7 @@ core-tests: core-tests-build
 	@if [ "$(CORE_TESTS_ARCH)" = aarch64 ]; then \
 		( exec $(CORE_TESTS_QEMU) -m 2G -display none -no-reboot \
 			-machine virt,highmem-ecam=off -cpu cortex-a72 \
-			-smp $(CORE_TESTS_SMP) \
+			-smp $(AARCH64_CORES) \
 			-kernel $(KERNEL_BIN) -initrd $(ROOTFS_IMG) \
 			-serial stdio > $(CORE_TESTS_LOG) 2>&1 ) & \
 		PID=$$!; \

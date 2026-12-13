@@ -7,6 +7,9 @@
 # Use: cargo qemu -m <product>.qemu-aarch64-uefi
 
 arch = "aarch64"
+# Runtime vCPU count (source of truth for -smp; no Makefile/CI override).
+# The compiled capacity ZCORE_MAX_CPUS is derived from this at build time
+# and must be >= the runtime -smp. 4 until the #523 "SMP=8" phase is fixed.
 cores = 4
 linker-script = "zCore/hal-impl/src/bare/arch/aarch64/platform/linker-uefi.ld"
 drivers = ["pl011-uart", "gic-400"]
