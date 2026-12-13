@@ -2,8 +2,11 @@
 use {
     super::*,
     crate::object::*,
-    alloc::{sync::Arc, vec::Vec},
-    core::sync::atomic::{AtomicU64, Ordering},
+    alloc::{
+        sync::{Arc, Weak},
+        vec::Vec,
+    },
+    core::sync::atomic::{AtomicBool, AtomicU64, Ordering},
     lock::IrqLock,
 };
 
@@ -15,6 +18,16 @@ static DLOG: spin::Lazy<IrqLock<DlogBuffer>> = spin::Lazy::new(|| {
         buf: Vec::with_capacity(0x1000),
     })
 });
+
+/// Readable debuglog handles (created with ZX_LOG_FLAG_READABLE) that
+/// must be signalled when a record is appended. `ZX_LOG_READABLE` is the
+/// ordinary READABLE signal on the object.
+static READERS: IrqLock<Vec<Weak<DebugLog>>> = IrqLock::new(Vec::new());
+
+/// A record was appended since the last task-context drain. IRQ/task
+/// writers only set this flag; the executor loop's deferred drain does
+/// the signal_set (the waker chain is not IRQ-safe, #523/#943).
+static READABLE_PENDING: AtomicBool = AtomicBool::new(false);
 
 /// Debuglog - Kernel debuglog
 ///
@@ -37,19 +50,39 @@ impl_kobject!(DebugLog);
 impl DebugLog {
     /// Create a new `DebugLog`.
     pub fn create(flags: u32) -> Arc<Self> {
-        Arc::new(DebugLog {
+        // ZX_LOG_FLAG_READABLE
+        const FLAG_READABLE: u32 = 0x4000_0000;
+        let dlog = Arc::new(DebugLog {
             base: KObjectBase::new(),
             flags,
             read_offset: Default::default(),
-        })
+        });
+        if flags & FLAG_READABLE != 0 {
+            {
+                let mut readers = READERS.lock();
+                readers.retain(|w| w.strong_count() > 0);
+                readers.push(Arc::downgrade(&dlog));
+            }
+            // Records may already be buffered: make the first drain
+            // signal this reader so it shows the backlog.
+            READABLE_PENDING.store(true, Ordering::Release);
+        }
+        dlog
     }
 
     /// Read a log record into `buf`. Returns the number of bytes userspace
     /// should see (`DLOG_MAX_LEN` on success, 0 when no records remain).
     pub fn read(&self, buf: &mut [u8]) -> usize {
         let mut offset = self.read_offset.lock();
-        let (wire_size, user_size) = DLOG.lock().read_at(*offset, buf);
+        // Hold the log lock across the empty check and the signal clear so
+        // it is serialised with the drain's signal_set: otherwise a writer
+        // appending in between would have its wake cleared.
+        let mut dlog = DLOG.lock();
+        let (wire_size, user_size) = dlog.read_at(*offset, buf);
         *offset += wire_size;
+        if user_size == 0 {
+            self.base.signal_clear(Signal::READABLE);
+        }
         user_size
     }
 
@@ -57,6 +90,28 @@ impl DebugLog {
     pub fn write(&self, severity: Severity, flags: u32, tid: u64, pid: u64, data: &str) {
         DLOG.lock()
             .write(severity, flags | self.flags, tid, pid, data.as_bytes());
+    }
+}
+
+/// Signal every readable debuglog handle that new records are available.
+///
+/// MUST run in task context: `signal_set` walks the waker chain (spin
+/// mutexes + possible IPI), which is not safe from IRQ context
+/// (#523/#943). Called once per executor-loop iteration by the kernel's
+/// deferred-drain hook; the work is gated on `READABLE_PENDING`.
+pub fn drain_readable() {
+    if !READABLE_PENDING.swap(false, Ordering::AcqRel) {
+        return;
+    }
+    let readers: Vec<Arc<DebugLog>> = {
+        let mut slots = READERS.lock();
+        slots.retain(|w| w.strong_count() > 0);
+        slots.iter().filter_map(|w| w.upgrade()).collect()
+    };
+    // Serialise with `read`'s clear (both hold DLOG).
+    let _dlog = DLOG.lock();
+    for reader in readers {
+        reader.base.signal_set(Signal::READABLE);
     }
 }
 
@@ -142,6 +197,9 @@ impl DlogBuffer {
     }
 
     fn write(&mut self, severity: Severity, flags: u32, tid: u64, pid: u64, data: &[u8]) {
+        // Wake readable debuglog handles from task context (see
+        // READABLE_PENDING): writers run in IRQ and task context.
+        READABLE_PENDING.store(true, Ordering::Release);
         let datalen = data.len().min(DLOG_MAX_DATA);
         let wire_size = HEADER_SIZE + align_up_4(datalen);
         let sequence = DLOG_SEQUENCE.fetch_add(1, Ordering::Relaxed);
@@ -175,4 +233,36 @@ impl DlogBuffer {
 
 fn align_up_4(x: usize) -> usize {
     (x + 3) & !3
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// ZX_LOG_READABLE is the object's READABLE signal. A writer only
+    /// flags pending records; the task-context drain signals readers; a
+    /// reader that has consumed everything clears the signal (otherwise
+    /// a console's wait loop would spin on a permanently-readable log).
+    #[test]
+    #[serial_test::serial]
+    fn readable_signal_tracks_records_and_clears_when_drained() {
+        let reader = DebugLog::create(0x4000_0000);
+        // Start from an empty backlog (the harness/test runner may have
+        // logged through the shared buffer).
+        drain_readable();
+        let mut buf = [0u8; DLOG_MAX_LEN];
+        while reader.read(&mut buf) != 0 {}
+        assert!(!reader.base.signal().contains(Signal::READABLE));
+
+        let writer = DebugLog::create(0);
+        writer.write(Severity::Info, 0, 1, 1, "hello");
+        // Writers only set the pending flag.
+        assert!(!reader.base.signal().contains(Signal::READABLE));
+        drain_readable();
+        assert!(reader.base.signal().contains(Signal::READABLE));
+
+        assert!(reader.read(&mut buf) != 0);
+        assert_eq!(reader.read(&mut buf), 0);
+        assert!(!reader.base.signal().contains(Signal::READABLE));
+    }
 }

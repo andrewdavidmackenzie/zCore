@@ -61,6 +61,9 @@ pub extern "Rust" fn primary_core_init(config: hal_impl::KernelConfig) -> ! {
         // executor never spins on the port lock (#943/#C5).
         zircon_object::dev::drain_deferred_interrupts();
         hal_impl::timer::drain_deferred_timer_callbacks();
+        // Debuglog readers wait on ZX_LOG_READABLE; writers only set a
+        // flag (the waker chain is not IRQ-safe), so signal from here.
+        zircon_object::debuglog::drain_readable();
         // Deferred VMR invalidations (contended range_change): drain
         // before task dispatch so userspace never observes stale
         // mappings after a truncate/resize.
