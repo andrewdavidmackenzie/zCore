@@ -699,7 +699,7 @@ impl Thread {
             inner.priority
         };
 
-        let current = CurrentThread(self.clone());
+        let current = CurrentThread(self.clone(), false);
         let future = thread_fn(current);
 
         let (task_key, task_cpu, task_id) = hal_impl::thread::spawn_with_priority(
@@ -1272,7 +1272,7 @@ impl Task for Thread {
 ///
 /// [`Thread`]: crate::task::Thread
 /// [`Thread::start`]: crate::task::Thread::start
-pub struct CurrentThread(Arc<Thread>);
+pub struct CurrentThread(Arc<Thread>, bool);
 
 impl CurrentThread {
     /// Create a `CurrentThread` wrapper for testing.
@@ -1282,7 +1282,17 @@ impl CurrentThread {
     /// tests in libos mode.
     #[cfg(any(test, feature = "testing"))]
     pub fn new_for_test(thread: Arc<Thread>) -> Self {
-        CurrentThread(thread)
+        CurrentThread(thread, true)
+    }
+
+    /// Whether this wrapper was built by the kernel-mode test harness.
+    ///
+    /// Such a thread is never actually scheduled and no user address
+    /// space is active, so buffers passed to the syscall dispatcher are
+    /// kernel memory. The dispatcher skips the VMAR user-buffer check
+    /// for these calls — the guarded copy still rejects bad pointers.
+    pub fn is_kernel_test(&self) -> bool {
+        self.1
     }
 
     /// Returns the inner structure `Arc<Thread>`.
@@ -2070,7 +2080,7 @@ mod tests {
         assert_eq!(thread.state(), ThreadState::New);
 
         // Wrap in CurrentThread and call exit.
-        let current = CurrentThread(thread.clone());
+        let current = CurrentThread(thread.clone(), false);
         current.exit();
 
         // After exit, thread state should be Dying.

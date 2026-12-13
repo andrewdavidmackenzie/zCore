@@ -13,6 +13,10 @@ name = "channel-test"
 path = "src/bin/channel_test.rs"
 
 [[bin]]
+name = "vmar-test"
+path = "src/bin/vmar_test.rs"
+
+[[bin]]
 name = "vmo-test"
 path = "src/bin/vmo_test.rs"
 

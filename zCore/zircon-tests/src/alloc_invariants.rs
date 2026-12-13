@@ -28,8 +28,12 @@
 //!    directly: interleaved kernel-object and frame allocations
 //!    never overlap.
 
+#[cfg(all(target_arch = "aarch64", target_os = "none"))]
+use core::sync::atomic::{AtomicUsize, Ordering};
 #[cfg(target_os = "none")]
 use hal_impl::PhysAddr;
+#[cfg(all(target_arch = "aarch64", target_os = "none"))]
+use hal_impl::PhysFrame;
 
 /// Page size (hal::PAGE_SIZE is not a direct dependency here).
 const PAGE_SIZE: usize = 4096;
@@ -52,7 +56,6 @@ fn physmap_of(paddr: PhysAddr) -> usize {
 /// mis-handle the split-free, a subsequent allocation returns memory
 /// that is still live.
 #[cfg(all(target_arch = "aarch64", target_os = "none"))]
-#[test]
 fn contiguous_alloc_freed_per_page() {
     // Take a baseline: a still-live frame we can check against later.
     let live = PhysFrame::new_zero().expect("frame alloc");
@@ -137,7 +140,6 @@ fn vmo_pages_read_zero_under_churn() {
 /// The ownership invariant, directly: interleaved kernel-object and
 /// frame allocations never overlap.
 #[cfg(all(target_arch = "aarch64", target_os = "none"))]
-#[test]
 fn frame_alloc_never_overlaps_live() {
     static ALLOCS: AtomicUsize = AtomicUsize::new(0);
 
@@ -173,8 +175,11 @@ fn frame_alloc_never_overlaps_live() {
 
     // Free interleaved and re-allocate: still no overlap with the
     // survivors.
-    for i in (0..32).step_by(2) {
-        drop(frames.swap_remove(i.max(0)));
+    // Free half of the live set. `swap_remove(0)` keeps the indices
+    // valid as the vector shrinks (indexing by the original `i` walks
+    // past the end once earlier elements are removed).
+    for _ in 0..frames.len() / 2 {
+        drop(frames.swap_remove(0));
     }
     for _ in 0..16 {
         let f = PhysFrame::new_zero().expect("re-alloc");
@@ -513,4 +518,18 @@ mod host_buddy_usage {
         b.deallocate(NonNull::new(a.0.as_ptr()).unwrap(), PAGE);
         std::eprintln!("step5: deallocated");
     }
+}
+
+/// Run the bare-metal-only allocator invariants from the kernel test
+/// runner (`baremetal-test`).
+///
+/// A `#[test]` harness never runs on bare metal, so these two tests were
+/// compiled out of every build: `#[test]` items are dropped outside a
+/// test harness. They exercise the running kernel's real allocator and
+/// must run under `make rust-tests` on aarch64 (x86_64 uses separate
+/// allocators, so the aliasing invariant does not apply).
+#[cfg(all(target_arch = "aarch64", target_os = "none"))]
+pub fn run_baremetal() {
+    contiguous_alloc_freed_per_page();
+    frame_alloc_never_overlaps_live();
 }

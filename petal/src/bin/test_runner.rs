@@ -53,6 +53,7 @@ const TESTS: &[&str] = &[
     "exception-test",
     "fifo-test",
     "futex-test",
+    "fpu-test",
     "handle-wait-test",
     "hotplug-test",
     "iovec-test",
@@ -99,6 +100,7 @@ const TESTS: &[&str] = &[
     "vmo-discardable-test",
     "vmo-extra-test",
     "vmo-test",
+    "vmar-test",
     "vmo-window-test",
     "wake-reports-test",
 ];

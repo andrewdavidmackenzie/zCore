@@ -659,6 +659,8 @@ host-tests:
 	@echo "==> Host unit tests (workspace)..."
 	cargo test $(addprefix -p ,$(HOST_TEST_PKGS)) --no-fail-fast
 	cargo test -p zcore-fs --features std --no-fail-fast
+	@echo "==> drivers host tests (libos + mock-uart)..."
+	cargo test -p drivers --features libos,mock-uart --lib --no-fail-fast
 	@echo "==> zircon-object host tests (libos + aspace-separate)..."
 	cargo test -p zircon-object --features libos,aspace-separate,invariant-checks --no-fail-fast -- --test-threads=1
 	@echo "==> hal-impl host tests (libos)..."

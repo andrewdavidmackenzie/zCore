@@ -176,9 +176,24 @@ fn mappable_clock_padding_leak() {
     assert!(result.is_ok(), "map_clock should succeed: {:?}", result);
     assert_ne!(mapped_addr, 0, "mapped address should be non-zero");
 
-    // Read the mapped page.
-    let ptr = mapped_addr as *const u8;
-    let mapped_slice = unsafe { core::slice::from_raw_parts(ptr, size as usize) };
+    // Read the mapped page through the clock's state VMO.
+    //
+    // The kernel-mode test runner has no active user address space, so
+    // dereferencing `mapped_addr` directly page-faults (it is mapped only
+    // in the process's page table — on x86_64 this is an unresolvable
+    // kernel fault). The mapping exposes exactly the state VMO, so read
+    // the same bytes through the VMO: the padding property under test is
+    // identical, and this works on every arch and mode.
+    let clock = ctx
+        .proc
+        .get_object::<zircon_object::signal::Clock>(clock_handle)
+        .expect("clock handle should resolve");
+    let state_vmo = clock.create_state_vmo().expect("state vmo");
+    let mut mapped_buf = alloc::vec![0u8; size as usize];
+    state_vmo
+        .read(0, &mut mapped_buf)
+        .expect("read clock state vmo");
+    let mapped_slice = &mapped_buf[..];
 
     // Search for ZX_CLOCK_UNKNOWN_ERROR (u64::MAX) — the error_bound
     // field when no updates have been applied.

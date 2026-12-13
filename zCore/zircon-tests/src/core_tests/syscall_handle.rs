@@ -38,9 +38,11 @@ fn close_many_handles() {
 
     // All should be gone
     for &h in &handles {
+        // A closed handle value is no longer in the table: Fuchsia
+        // reports ZX_ERR_BAD_HANDLE, not NOT_FOUND.
         assert_eq!(
             sc.sys_handle_check_valid(h).unwrap_err(),
-            ZxError::NOT_FOUND
+            ZxError::BAD_HANDLE
         );
     }
 }

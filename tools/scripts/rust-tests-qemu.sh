@@ -56,7 +56,10 @@ case "$ARCH" in
     QEMU_CMD=(
       qemu-system-x86_64
       -m 4G -display none -no-reboot -nographic
-      -machine q35 -cpu qemu64,+fsgsbase -smp "$CORES"
+      # +rdrand: the kernel CPRNG executes RDRAND; qemu64 lacks it by
+      # default and the instruction raises #UD (found by wiring the
+      # cprng suite into the kernel runner, #976).
+      -machine q35 -cpu qemu64,+fsgsbase,+rdrand -smp "$CORES"
       -drive "format=raw,file=$KERNEL"
       -serial mon:stdio
       -drive if=pflash,format=raw,readonly=on,file="$OVMF"

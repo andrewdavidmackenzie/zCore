@@ -94,15 +94,21 @@ impl Syscall<'_> {
         if buf_size > 0 && buf.is_null() {
             return Err(ZxError::NOT_FOUND);
         }
-        if buf.as_addr() >= zircon_object::vm::KERNEL_ASPACE_BASE as usize {
-            return Err(ZxError::NOT_FOUND);
-        }
-        match buf.as_addr().checked_add(buf_size) {
-            Some(end) if end > zircon_object::vm::KERNEL_ASPACE_BASE as usize => {
+        // Kernel-space buffers are rejected for real user syscalls. The
+        // kernel-mode test harness has no user address space and passes
+        // kernel buffers by design, so the range check does not apply
+        // there (the guarded copy still rejects unmapped pointers).
+        if !self.thread.is_kernel_test() {
+            if buf.as_addr() >= zircon_object::vm::KERNEL_ASPACE_BASE as usize {
                 return Err(ZxError::NOT_FOUND);
             }
-            None => return Err(ZxError::NOT_FOUND),
-            _ => {}
+            match buf.as_addr().checked_add(buf_size) {
+                Some(end) if end > zircon_object::vm::KERNEL_ASPACE_BASE as usize => {
+                    return Err(ZxError::NOT_FOUND);
+                }
+                None => return Err(ZxError::NOT_FOUND),
+                _ => {}
+            }
         }
         // For pager-backed VMOs, interleave demand-paging with data copy.
         // Send one batched request for all uncommitted pages, then wait
@@ -465,15 +471,21 @@ impl Syscall<'_> {
         if buf_size > 0 && buf.is_null() {
             return Err(ZxError::NOT_FOUND);
         }
-        if buf.as_addr() >= zircon_object::vm::KERNEL_ASPACE_BASE as usize {
-            return Err(ZxError::NOT_FOUND);
-        }
-        match buf.as_addr().checked_add(buf_size) {
-            Some(end) if end > zircon_object::vm::KERNEL_ASPACE_BASE as usize => {
+        // Kernel-space buffers are rejected for real user syscalls. The
+        // kernel-mode test harness has no user address space and passes
+        // kernel buffers by design, so the range check does not apply
+        // there (the guarded copy still rejects unmapped pointers).
+        if !self.thread.is_kernel_test() {
+            if buf.as_addr() >= zircon_object::vm::KERNEL_ASPACE_BASE as usize {
                 return Err(ZxError::NOT_FOUND);
             }
-            None => return Err(ZxError::NOT_FOUND),
-            _ => {}
+            match buf.as_addr().checked_add(buf_size) {
+                Some(end) if end > zircon_object::vm::KERNEL_ASPACE_BASE as usize => {
+                    return Err(ZxError::NOT_FOUND);
+                }
+                None => return Err(ZxError::NOT_FOUND),
+                _ => {}
+            }
         }
         // For clones in a pager tree, writing triggers COW resolution
         // which may need to demand-page parent pages from the pager.

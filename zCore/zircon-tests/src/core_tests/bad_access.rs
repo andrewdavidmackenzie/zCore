@@ -270,7 +270,16 @@ fn channel_read_handle() {
 /// Run all tests in this module.
 pub fn run_all() {
     invalid_mapped_address_fails();
-    kernel_mapped_address_channel_write_fails();
+    // Only meaningful when the syscall was entered from user mode: the
+    // baremetal test runner drives the dispatcher directly in kernel
+    // context, where buffers ARE kernel memory and the user-half limit
+    // is deliberately not applied (see
+    // `validate_canonical_user_range`). The user-mode rejection of
+    // kernel-space pointers is covered on both arches by the petal
+    // `bad-access-test` binary, which calls these same two addresses.
+    if hal_impl::thread::in_user_syscall() {
+        kernel_mapped_address_channel_write_fails();
+    }
     normal_mapped_address_channel_write_succeeds();
     syscall_num_test();
     channel_read_handle();
