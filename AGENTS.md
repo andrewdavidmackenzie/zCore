@@ -432,14 +432,29 @@ The `*sparse.blk` images exceed GitHub's per-file limit, so they are
 imported locally and not committed (same rule as `core`).
 
 Status (Dec 2026): both boot to `Bootup completed` and mount their
-fxfs. `core`'s networking is blocked on base-driver loading (see #523);
-the terminal UI needs the D3 graphics stack (Scenic + a display
-driver) — the product itself boots.
+fxfs. The terminal product's networking is up end-to-end on zCore:
+`virtio_netdevice` binds, `network-device` creates `ethp0003`, netcfg
+gets a DHCPv4 lease (`10.0.2.15/24`) and installs a default route via
+`10.0.2.2`. The terminal UI still needs the D3 graphics stack (Scenic +
+a display driver). Host→guest SSH is not possible from this checkout
+(there is no `sshd` component in the tree).
 
-Note: the `terminal` artifact was built with one local lint-only patch
-in the Fuchsia tree (`src/ui/bin/terminal/src/ui/terminal_scene.rs`,
-three redundant-clone clippy errors under `-D warnings`); no semantic
-change.
+The `core` prebuilt still has the old driver-index config (see the
+patch below); rebuild and re-import it to get the same networking fix.
+The patch is platform-level, so one rebuild fixes both products.
+
+The `terminal` artifact was built with two local patches in the Fuchsia
+tree:
+
+- `src/ui/bin/terminal/src/ui/terminal_scene.rs` — three redundant-clone
+  clippy errors under `-D warnings`; lint only, no semantic change.
+- `src/lib/assembly/platform_configuration/src/subsystems/driver_framework.rs`
+  — `fuchsia.driver.index.StopOnIdleTimeoutMillis` `10000` → `-1` (no
+  idle stop). zCore's cold base-driver list resolution takes ~11 s and
+  raced the hardcoded 10 s stop, so `network-device` was never indexed
+  and netstack only had loopback. A negative value keeps the index alive
+  for hotplug (~5 MB). Rebuild with `fx build`, then
+  `make fuchsia-import-terminal`.
 
 Note on the fork's bootstrap: a public checkout cannot fetch
 `fuchsia_internal/*` packages (auth-only driver firmware/test data), and
