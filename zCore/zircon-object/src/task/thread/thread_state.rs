@@ -2,6 +2,26 @@ use crate::{ZxError, ZxResult};
 use hal_impl::context::UserContext;
 use numeric_enum_macro::numeric_enum;
 
+/// Fuchsia's `zx_arm64_thread_state_general_regs_t` ABI layout.
+///
+/// zCore's `trapframe::GeneralRegs` is the context-switch frame (x1..x30,
+/// a reserved slot, then x0) with PC/SP/CPSR/TPIDR stored outside it.
+/// Fuchsia's ABI is `r[30]` (x0..x29), `lr`, `sp`, `pc`, `cpsr`, `tpidr`.
+/// The two must be translated: dumping the raw frame made a debugger's
+/// PC/SP write land in the wrong fields (the aarch64 death tests resumed
+/// at the faulting `brk` forever).
+#[cfg(target_arch = "aarch64")]
+#[repr(C)]
+#[derive(zerocopy::FromBytes, zerocopy::IntoBytes, zerocopy::Immutable)]
+struct Aarch64GeneralRegs {
+    r: [u64; 30],
+    lr: u64,
+    sp: u64,
+    pc: u64,
+    cpsr: u64,
+    tpidr: u64,
+}
+
 numeric_enum! {
     #[repr(u32)]
     /// Possible values for "kind" in zx_thread_read_state and zx_thread_write_state.
@@ -35,7 +55,51 @@ impl ContextAccessState for UserContext {
                     regs.rflags &= !(1 << 16);
                     buf.write_struct(&regs)
                 }
-                #[cfg(not(target_arch = "x86_64"))]
+                #[cfg(target_arch = "aarch64")]
+                {
+                    let g = self.general();
+                    let mut r = [0u64; 30];
+                    r[0] = g.x0 as u64;
+                    r[1] = g.x1 as u64;
+                    r[2] = g.x2 as u64;
+                    r[3] = g.x3 as u64;
+                    r[4] = g.x4 as u64;
+                    r[5] = g.x5 as u64;
+                    r[6] = g.x6 as u64;
+                    r[7] = g.x7 as u64;
+                    r[8] = g.x8 as u64;
+                    r[9] = g.x9 as u64;
+                    r[10] = g.x10 as u64;
+                    r[11] = g.x11 as u64;
+                    r[12] = g.x12 as u64;
+                    r[13] = g.x13 as u64;
+                    r[14] = g.x14 as u64;
+                    r[15] = g.x15 as u64;
+                    r[16] = g.x16 as u64;
+                    r[17] = g.x17 as u64;
+                    r[18] = g.x18 as u64;
+                    r[19] = g.x19 as u64;
+                    r[20] = g.x20 as u64;
+                    r[21] = g.x21 as u64;
+                    r[22] = g.x22 as u64;
+                    r[23] = g.x23 as u64;
+                    r[24] = g.x24 as u64;
+                    r[25] = g.x25 as u64;
+                    r[26] = g.x26 as u64;
+                    r[27] = g.x27 as u64;
+                    r[28] = g.x28 as u64;
+                    r[29] = g.x29 as u64;
+                    let regs = Aarch64GeneralRegs {
+                        r,
+                        lr: g.x30 as u64,
+                        sp: self.get_sp() as u64,
+                        pc: self.get_pc() as u64,
+                        cpsr: self.get_spsr() as u64,
+                        tpidr: self.get_tpidr() as u64,
+                    };
+                    buf.write_struct(&regs)
+                }
+                #[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
                 buf.write_struct(self.general())
             }
             #[cfg(target_arch = "x86_64")]
@@ -145,31 +209,83 @@ impl ContextAccessState for UserContext {
     fn write_state(&mut self, kind: ThreadStateKind, buf: &[u8]) -> ZxResult {
         match kind {
             ThreadStateKind::General => {
-                let regs: hal_impl::context::GeneralRegs = buf.read_struct()?;
-                // On x86_64, reject non-canonical and kernel-space RIP/RSP.
-                #[cfg(target_arch = "x86_64")]
+                #[cfg(target_arch = "aarch64")]
                 {
-                    let is_canonical = |addr: usize| -> bool {
-                        let sign_ext = ((addr as i64) << 16 >> 16) as usize;
-                        addr == sign_ext
-                    };
-                    let is_user = |addr: usize| -> bool {
-                        // User addresses have bit 47 = 0 (lower half).
-                        addr < 0x0000_8000_0000_0000
-                    };
-                    if !is_canonical(regs.rip) || !is_user(regs.rip) {
-                        return Err(ZxError::INVALID_ARGS);
+                    let regs: Aarch64GeneralRegs = buf.read_struct()?;
+                    let g = self.general_mut();
+                    g.x0 = regs.r[0] as usize;
+                    g.x1 = regs.r[1] as usize;
+                    g.x2 = regs.r[2] as usize;
+                    g.x3 = regs.r[3] as usize;
+                    g.x4 = regs.r[4] as usize;
+                    g.x5 = regs.r[5] as usize;
+                    g.x6 = regs.r[6] as usize;
+                    g.x7 = regs.r[7] as usize;
+                    g.x8 = regs.r[8] as usize;
+                    g.x9 = regs.r[9] as usize;
+                    g.x10 = regs.r[10] as usize;
+                    g.x11 = regs.r[11] as usize;
+                    g.x12 = regs.r[12] as usize;
+                    g.x13 = regs.r[13] as usize;
+                    g.x14 = regs.r[14] as usize;
+                    g.x15 = regs.r[15] as usize;
+                    g.x16 = regs.r[16] as usize;
+                    g.x17 = regs.r[17] as usize;
+                    g.x18 = regs.r[18] as usize;
+                    g.x19 = regs.r[19] as usize;
+                    g.x20 = regs.r[20] as usize;
+                    g.x21 = regs.r[21] as usize;
+                    g.x22 = regs.r[22] as usize;
+                    g.x23 = regs.r[23] as usize;
+                    g.x24 = regs.r[24] as usize;
+                    g.x25 = regs.r[25] as usize;
+                    g.x26 = regs.r[26] as usize;
+                    g.x27 = regs.r[27] as usize;
+                    g.x28 = regs.r[28] as usize;
+                    g.x29 = regs.r[29] as usize;
+                    g.x30 = regs.lr as usize;
+                    self.set_field(
+                        hal_impl::context::UserContextField::StackPointer,
+                        regs.sp as usize,
+                    );
+                    self.set_field(
+                        hal_impl::context::UserContextField::InstrPointer,
+                        regs.pc as usize,
+                    );
+                    self.set_field(
+                        hal_impl::context::UserContextField::ThreadPointer,
+                        regs.tpidr as usize,
+                    );
+                    self.set_spsr(regs.cpsr as usize);
+                }
+                #[cfg(not(target_arch = "aarch64"))]
+                {
+                    let regs: hal_impl::context::GeneralRegs = buf.read_struct()?;
+                    // On x86_64, reject non-canonical and kernel-space RIP/RSP.
+                    #[cfg(target_arch = "x86_64")]
+                    {
+                        let is_canonical = |addr: usize| -> bool {
+                            let sign_ext = ((addr as i64) << 16 >> 16) as usize;
+                            addr == sign_ext
+                        };
+                        let is_user = |addr: usize| -> bool {
+                            // User addresses have bit 47 = 0 (lower half).
+                            addr < 0x0000_8000_0000_0000
+                        };
+                        if !is_canonical(regs.rip) || !is_user(regs.rip) {
+                            return Err(ZxError::INVALID_ARGS);
+                        }
                     }
-                }
-                #[cfg(target_arch = "x86_64")]
-                {
-                    let mut regs = regs;
-                    regs.rflags &= !(1 << 16); // clear RF
-                    *self.general_mut() = regs;
-                }
-                #[cfg(not(target_arch = "x86_64"))]
-                {
-                    *self.general_mut() = regs;
+                    #[cfg(target_arch = "x86_64")]
+                    {
+                        let mut regs = regs;
+                        regs.rflags &= !(1 << 16); // clear RF
+                        *self.general_mut() = regs;
+                    }
+                    #[cfg(not(target_arch = "x86_64"))]
+                    {
+                        *self.general_mut() = regs;
+                    }
                 }
             }
             #[cfg(target_arch = "x86_64")]
@@ -327,7 +443,19 @@ impl BufExt for [u8] {
     // arbitrary byte buffer was a potential misaligned access).
     // FromBytes reads are alignment-safe by construction.
     fn read_struct<T: zerocopy::FromBytes>(&self) -> ZxResult<T> {
-        T::read_from_bytes(self).map_err(|_| ZxError::BUFFER_TOO_SMALL)
+        // Accept any buffer at least as large as the struct and read its
+        // prefix. `T::read_from_bytes` requires the length to match
+        // EXACTLY, but the syscall ABI only requires "at least" — the
+        // prebuilt Fuchsia headers define larger structs than zCore's
+        // (e.g. the aarch64 general-regs struct has extra cpsr/tpidr
+        // fields). A debugger that round-trips
+        // zx_thread_read_state -> zx_thread_write_state passes the full
+        // struct size, which used to fail with BUFFER_TOO_SMALL here.
+        let size = core::mem::size_of::<T>();
+        if self.len() < size {
+            return Err(ZxError::BUFFER_TOO_SMALL);
+        }
+        T::read_from_bytes(&self[..size]).map_err(|_| ZxError::BUFFER_TOO_SMALL)
     }
 
     fn write_struct<T: zerocopy::IntoBytes + zerocopy::Immutable>(
@@ -340,5 +468,55 @@ impl BufExt for [u8] {
         }
         self[..bytes.len()].copy_from_slice(bytes);
         Ok(bytes.len())
+    }
+}
+
+#[cfg(all(test, target_arch = "aarch64"))]
+mod aarch64_abi_tests {
+    use super::*;
+    use hal_impl::context::{UserContext, UserContextField};
+
+    /// `zx_thread_read_state/write_state(GENERAL_REGS)` must use Fuchsia's
+    /// `zx_arm64_thread_state_general_regs_t` layout, not zCore's
+    /// context-switch frame. A debugger (zxtest's ASSERT_DEATH) reads the
+    /// ABI struct, rewrites `pc` to a thread-exit stub, and writes it
+    /// back; with the raw frame layout the PC write landed in a padding
+    /// slot, the thread resumed at the faulting `brk`, and the aarch64
+    /// core-tests suite died at `ZxAssertCppTest.ZxAssertInvalidPredicateFails`.
+    #[test]
+    fn general_regs_use_the_fuchsia_abi_layout() {
+        assert_eq!(core::mem::size_of::<Aarch64GeneralRegs>(), 280);
+
+        let mut ctx = UserContext::default();
+        ctx.general_mut().x0 = 0x00;
+        ctx.general_mut().x1 = 0x11;
+        ctx.general_mut().x29 = 0x29;
+        ctx.general_mut().x30 = 0x30; // lr
+        ctx.set_field(UserContextField::StackPointer, 0x5555);
+        ctx.set_field(UserContextField::InstrPointer, 0x4444);
+        ctx.set_field(UserContextField::ThreadPointer, 0x7777);
+        ctx.set_spsr(0x3c5);
+
+        // sizeof(zx_arm64_thread_state_general_regs_t) = 35 u64.
+        let mut buf = [0u8; 280];
+        let written = ctx.read_state(ThreadStateKind::General, &mut buf).unwrap();
+        assert_eq!(written, 280);
+
+        let word = |off: usize| u64::from_ne_bytes(buf[off..off + 8].try_into().unwrap());
+        assert_eq!(word(0), 0x00, "r[0] must be x0");
+        assert_eq!(word(8), 0x11, "r[1] must be x1");
+        assert_eq!(word(29 * 8), 0x29, "r[29] must be x29");
+        assert_eq!(word(30 * 8), 0x30, "lr must be x30");
+        assert_eq!(word(31 * 8), 0x5555, "sp");
+        assert_eq!(word(32 * 8), 0x4444, "pc");
+        assert_eq!(word(33 * 8), 0x3c5, "cpsr");
+        assert_eq!(word(34 * 8), 0x7777, "tpidr");
+
+        // A debugger rewriting pc must move the real instruction pointer.
+        let mut abi = buf;
+        abi[32 * 8..33 * 8].copy_from_slice(&0xdead_beef_u64.to_ne_bytes());
+        ctx.write_state(ThreadStateKind::General, &abi).unwrap();
+        assert_eq!(ctx.get_pc(), 0xdead_beef);
+        assert_eq!(ctx.get_sp(), 0x5555);
     }
 }
