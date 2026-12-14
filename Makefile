@@ -649,6 +649,8 @@ core-tests: core-tests-build
 # Style gate (fmt + clippy over every selection). CI runs the same command,
 # so it belongs to `test` and therefore to `pre-push` too.
 style-checks:
+	@echo "==> CI soft-fail audit..."
+	@tools/scripts/check-ci-softfail.sh
 	@echo "==> Clippy (all selections + personalities)..."
 	cargo check-style
 
