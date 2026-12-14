@@ -12,7 +12,7 @@ aarch64 runners.
 
 | File | Size | Description |
 |------|------|-------------|
-| `core-tests-standalone` | 10M | Zircon core syscall test suite (1,776 tests, 110 test cases) |
+| `core-tests-standalone` | 10M | Zircon core syscall test suite (1,776 tests, 110 test cases). Rebuilt from `05738a03cac8` + the zCore patch below (skips `ExceptionsTest.SPMisalignment` under QEMU TCG). |
 | `ld.so.1` | 853K | Fuchsia dynamic linker (musl fork, uses only Zircon syscalls) |
 | `libc.so` | 47K | Fuchsia C library (musl-based) |
 | `libc++.so.2` | 1.0M | C++ standard library |
@@ -21,8 +21,8 @@ aarch64 runners.
 | `libmini-process.so` | 29K | Minimal child process helper for testing |
 | `libtrace-engine.so` | 50K | Tracing engine |
 | `libunwind.so.1` | 53K | Stack unwinder |
-| `libzircon.so` | 15K | **stub** vDSO trampolines currently used by the aarch64 core-tests lane |
-| `libzircon-vdso.so` | 60K | **real** Fuchsia aarch64 vDSO (staged; not wired yet) |
+| `libzircon.so` | 15K | stub vDSO trampolines (superseded at rootfs staging by the real vDSO; see below) |
+| `libzircon-vdso.so` | 60K | **real** Fuchsia aarch64 vDSO (wired into the loader and staged as `libzircon.so`) |
 | `libzircon-vdso-stripped.so` | 60K | same vDSO; the Fuchsia aarch64 vDSO is already section-stripped, so byte-identical |
 | `vdso-code.h` | 96K | generated vDSO code (kernel) |
 | `zx-syscall-numbers.h` | 13K | generated syscall number definitions |
@@ -33,11 +33,28 @@ aarch64 runners.
 On x86_64 `libzircon.so` **is** the real Fuchsia vDSO, and zCore's
 `zircon-loader` embeds `libzircon-vdso.so` from this directory.
 
-On aarch64, `zircon-loader` currently generates its own vDSO from
-`zircon-syscall/src/zx-syscall-numbers.h`, and the core-tests lane still
-ships the small `libzircon.so` stub. The real Fuchsia aarch64 vDSO
-(`libzircon-vdso.so`) is staged here so a follow-up PR can wire it into
-the loader/rootfs and run the aarch64 core tests against it.
+On aarch64, `zircon-loader` now uses the real Fuchsia vDSO
+(`libzircon-vdso.so`) and the core-tests rootfs stages it as
+`libzircon.so`, mirroring x86_64. This is required by prebuilt binaries
+that use Fuchsia's fixed `VDSO_SYSCALL_*` offsets (e.g.
+`ChannelInternalTest`), which do not match a generated vDSO layout.
+
+## Provenance
+
+- Base: `../fuchsia` (`apple-t8122`) revision `05738a03cac8`, product
+  `core.qemu-arm64-balanced` (balanced).
+- zCore patch: `ae53bdea8482` on `andrewdavidmackenzie/fuchsia` branch
+  `zcore/skip-spmisalignment-tcg` (PR #8). It skips
+  `ExceptionsTest.SPMisalignment`: QEMU TCG deliberately omits the
+  `SCTLR_EL1.SA0` stack-pointer alignment check, so the test can only
+  pass under KVM or on real aarch64 hardware. QEMU's
+  `gen_check_sp_alignment()` hook is empty by design; the source comment
+  records this. Our GitHub-hosted aarch64 CI has no `/dev/kvm`, so the
+  suite runs under TCG and would otherwise fail one test for an
+  emulator limitation.
+- Rebuild:
+  `fx set core.qemu-arm64 --balanced --with-test //zircon/system/utest/core:core-tests-standalone`
+  then `fx build //zircon/system/utest/core:core-tests-standalone`.
 
 ## Dependency chain
 
