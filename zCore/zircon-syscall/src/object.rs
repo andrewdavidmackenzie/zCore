@@ -516,7 +516,23 @@ impl Syscall<'_> {
                 avail.write_if_not_null(1)?;
             }
             Topic::HandleBasic => {
-                let info = proc.get_handle_info(handle)?;
+                // Pseudo-handles (zx_process_self, zx_thread_self,
+                // root VMAR) are not in the handle table; build the same
+                // info from the object with full rights. Fuchsia's
+                // handle-info/object-child/property tests query
+                // zx_process_self() this way.
+                let info = if let Some(obj) = self.resolve_pseudo_handle(handle) {
+                    // SAME_RIGHTS is a duplicate() sentinel, never an
+                    // actual right; do not report it.
+                    zircon_object::object::Handle::new(
+                        obj,
+                        zircon_object::object::Rights::all()
+                            & !zircon_object::object::Rights::SAME_RIGHTS,
+                    )
+                    .get_info()
+                } else {
+                    proc.get_handle_info(handle)?
+                };
                 if buffer_size < core::mem::size_of::<HandleBasicInfo>() {
                     // Buffer too small — still write actual=0, avail=1 per Fuchsia ABI.
                     actual.write_if_not_null(0)?;

@@ -810,7 +810,7 @@ impl Syscall<'_> {
 
 /// Check if an address is in the user-space range (canonical lower half).
 /// Fuchsia rejects addresses in the kernel half for process_start entry/stack.
-fn is_user_address(addr: usize) -> bool {
+pub(crate) fn is_user_address(addr: usize) -> bool {
     #[cfg(target_arch = "x86_64")]
     {
         addr < 0x0000_8000_0000_0000
