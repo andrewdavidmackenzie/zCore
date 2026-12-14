@@ -18,10 +18,15 @@ impl Syscall<'_> {
         let proc = self.thread.proc();
         // Handle pseudo-handles: create a real handle from the pseudo-handle object.
         if let Some(obj) = self.resolve_pseudo_handle(handle_value) {
-            let dup_rights = if rights.contains(Rights::SAME_RIGHTS) {
-                Rights::all()
+            // ZX_RIGHT_SAME_RIGHTS is a sentinel, not a real right:
+            // honour it only when it is the requested value. A reduced
+            // set that happens to contain bit 31 (e.g. derived from
+            // ZX_INFO_HANDLE_BASIC on a pseudo-handle) must stay
+            // reduced — otherwise clearing SET_PROPERTY has no effect.
+            let dup_rights = if rights == Rights::SAME_RIGHTS {
+                Rights::all() & !Rights::SAME_RIGHTS
             } else {
-                rights
+                rights & !Rights::SAME_RIGHTS
             };
             let new_value = proc.add_handle(Handle::new(obj, dup_rights));
             new_handle_value.write(new_value)?;
