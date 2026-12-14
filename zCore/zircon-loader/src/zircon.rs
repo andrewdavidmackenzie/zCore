@@ -916,13 +916,19 @@ async fn run_user(thread: CurrentThread) {
             if let ExceptionType::ThreadExiting = e.type_ {
                 break;
             }
-            if e.synth_code != 0 {
-                thread
-                    .handle_exception_with_synth(e.type_, e.synth_code)
-                    .await;
-            } else {
-                thread.handle_exception(e.type_).await;
-            }
+            // aarch64 needs the syndrome/fault address for
+            // ZX_INFO_THREAD_EXCEPTION_REPORT; they are still in
+            // ESR_EL1/FAR_EL1 here (no nested trap since the fault).
+            #[cfg(all(target_arch = "aarch64", target_os = "none"))]
+            let (esr, far) = (
+                hal_impl::arch::trap::current_esr() as u64,
+                hal_impl::arch::trap::current_far() as u64,
+            );
+            #[cfg(not(all(target_arch = "aarch64", target_os = "none")))]
+            let (esr, far) = (0u64, 0u64);
+            thread
+                .handle_exception_with_arch(e.type_, e.synth_code, esr, far)
+                .await;
         } else if !yields_inside_trap
             && (hal_impl::thread::take_preempt_pending()
                 || thread.quantum_exhausted()
@@ -1467,10 +1473,26 @@ async fn handler_user_trap(
             type_: ExceptionType::HardwareBreakpoint,
             synth_code: 0,
         }),
-        TrapReason::UnalignedAccess => Err(ExceptionInfo {
-            type_: ExceptionType::UnalignedAccess,
-            synth_code: 0,
-        }),
+        TrapReason::UnalignedAccess => {
+            // aarch64: PC alignment (EC 0x22) is ZX_EXCP_UNALIGNED_ACCESS;
+            // SP alignment (EC 0x26) is ZX_EXCP_GENERAL, matching
+            // Fuchsia's far-exceptions test.
+            #[cfg(all(target_arch = "aarch64", target_os = "none"))]
+            let type_ = {
+                let ec = (hal_impl::arch::trap::current_esr() >> 26) & 0x3f;
+                if ec == 0x26 {
+                    ExceptionType::General
+                } else {
+                    ExceptionType::UnalignedAccess
+                }
+            };
+            #[cfg(not(all(target_arch = "aarch64", target_os = "none")))]
+            let type_ = ExceptionType::UnalignedAccess;
+            Err(ExceptionInfo {
+                type_,
+                synth_code: 0,
+            })
+        }
         TrapReason::GeneralFault(_) => Err(ExceptionInfo {
             type_: ExceptionType::General,
             synth_code: 0,

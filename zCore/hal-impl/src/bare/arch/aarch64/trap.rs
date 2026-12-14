@@ -18,6 +18,13 @@ pub fn current_esr() -> usize {
     ESR_EL1.get() as usize
 }
 
+/// Read FAR_EL1 — the fault address of the exception currently being
+/// handled. Valid only in the synchronous-exception path, before any
+/// nested trap overwrites it.
+pub fn current_far() -> usize {
+    FAR_EL1.get() as usize
+}
+
 /// Get [`TrapReason`] from aarch64 ESR value.
 pub fn trap_reason_from(esr: usize) -> TrapReason {
     use crate::{Fault, Syndrome};
