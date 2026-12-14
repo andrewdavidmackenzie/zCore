@@ -38,11 +38,12 @@ fn close_many_handles() {
 
     // All should be gone
     for &h in &handles {
-        // A closed handle value is no longer in the table: Fuchsia
-        // reports ZX_ERR_BAD_HANDLE, not NOT_FOUND.
+        // A closed handle value is no longer in the table.
+        // zx_handle_check_valid is a vDSO function whose contract is
+        // NOT_FOUND (the C++ call_etc tests assert it).
         assert_eq!(
             sc.sys_handle_check_valid(h).unwrap_err(),
-            ZxError::BAD_HANDLE
+            ZxError::NOT_FOUND
         );
     }
 }

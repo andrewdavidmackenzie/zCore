@@ -1684,6 +1684,26 @@ impl CurrentThread {
         self.handle_exception_dispatch(type_, exception).await;
     }
 
+    /// Raise an architectural exception carrying explicit aarch64
+    /// ESR/FAR data for `ZX_INFO_THREAD_EXCEPTION_REPORT`.
+    #[allow(unused_variables)]
+    pub async fn handle_exception_with_arch(
+        &self,
+        type_: ExceptionType,
+        synth_code: u32,
+        esr: u64,
+        far: u64,
+    ) {
+        let exception = {
+            let mut inner = self.inner.lock();
+            let cx = inner.context.as_ref().map(|cx| cx.as_ref());
+            let exception = Exception::new_with_arch(&self.0, type_, cx, synth_code, esr, far);
+            inner.exception = Some(exception.clone());
+            exception
+        };
+        self.handle_exception_dispatch(type_, exception).await;
+    }
+
     /// Raise an architectural exception with a synthetic code.
     /// Used for page faults where the VMM error code should be
     /// reported in the exception report's synth_code field.
