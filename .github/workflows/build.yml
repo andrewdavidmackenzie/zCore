@@ -99,6 +99,9 @@ jobs:
         with:
           key: clippy
 
+      - name: Reject CI soft-fail directives
+        run: tools/scripts/check-ci-softfail.sh
+
       - name: Clippy all targets and personalities
         run: cargo check-style
 
