@@ -1,0 +1,9 @@
+# fuchsia-core: boot the Fuchsia "core" product (bootstrap + core realm)
+# on zCore. The core product adds the packaged system image: fshost,
+# pkg-cache, netcfg/netstack, sshd, etc.
+#
+# `make fuchsia-import-core` snapshots the core ZBI + fxfs system image
+# under prebuilt/fuchsia/<arch>/core/. userboot.elf and vdso.elf are the
+# same artifacts as the bringup import and stay in prebuilt/fuchsia/<arch>/.
+extends = "fuchsia-bringup"
+fuchsia-product = "core"

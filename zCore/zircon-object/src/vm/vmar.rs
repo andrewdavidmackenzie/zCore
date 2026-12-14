@@ -3149,7 +3149,7 @@ impl VmMapping {
             && self.vmo.committed_pages_in_range(page_idx, page_idx + 1) == 0
             && !self.vmo.has_zero_marker(page_idx)
         {
-            return self.vmo.request_pages(vmo_offset, PAGE_SIZE);
+            return self.vmo.request_pages(page_idx * PAGE_SIZE, PAGE_SIZE);
         }
         // Clone of a pager VMO: the clone itself is not pager-backed,
         // but its root ancestor has a pager. Route the request there
@@ -3166,7 +3166,7 @@ impl VmMapping {
                     && root.committed_pages_in_range(root_page, root_page + 1) == 0
                     && !root.has_zero_marker(root_page)
                 {
-                    return root.request_pages(root_offset, PAGE_SIZE);
+                    return root.request_pages(root_page * PAGE_SIZE, PAGE_SIZE);
                 }
             } else {
                 // The clone is in a pager tree but the root pager VMO's

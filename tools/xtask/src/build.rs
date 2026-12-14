@@ -211,7 +211,16 @@ impl BuildConfig {
                     }
                 };
                 let userboot = select("USERSTART_ELF", "userboot.elf");
-                let zbi = select("USERSPACE_ZBI", "fuchsia.zbi");
+                // The core/terminal/workbench products snapshot only the
+                // ZBI + system image under prebuilt/fuchsia/<arch>/<product>;
+                // userboot/vDSO are shared with the bringup import.
+                let zbi = match std::env::var("USERSPACE_ZBI") {
+                    Ok(val) => PathBuf::from(val),
+                    Err(_) => match selection.product.fuchsia_product.as_deref() {
+                        Some(product) => dir.join(product).join("fuchsia.zbi"),
+                        None => dir.join("fuchsia.zbi"),
+                    },
+                };
                 let vdso = select("VDSO_BIN", "vdso.elf");
                 for path in [&userboot, &zbi, &vdso] {
                     assert!(

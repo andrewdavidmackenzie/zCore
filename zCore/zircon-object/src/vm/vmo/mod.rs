@@ -935,6 +935,9 @@ impl VmObject {
     /// Send a dirty-page request to the pager for the given range.
     /// Returns `Err(SHOULD_WAIT)` — caller should await `wait_for_page`.
     pub fn request_dirty(&self, offset: usize, length: usize) -> ZxResult {
+        let offset = offset & !(PAGE_SIZE - 1);
+        let end = (offset + length).div_ceil(PAGE_SIZE) * PAGE_SIZE;
+        let length = end - offset;
         let mut inner = self.inner.lock();
         let start_page = offset / PAGE_SIZE;
         let end_page = (offset + length).div_ceil(PAGE_SIZE);
@@ -1552,6 +1555,13 @@ impl VmObject {
     /// Returns `Err(SHOULD_WAIT)` — the caller should then call
     /// `wait_for_page` to block until the page is supplied.
     pub fn request_pages(&self, offset: usize, length: usize) -> ZxResult {
+        // Pager packets carry page-aligned offsets/lengths (Zircon's
+        // ZX_PAGER_VMO_READ contract; fxfs asserts it in PageInRange).
+        // Callers may pass a fault address inside a page, so align the
+        // range out to whole pages before building the packet.
+        let offset = offset & !(PAGE_SIZE - 1);
+        let end = (offset + length).div_ceil(PAGE_SIZE) * PAGE_SIZE;
+        let length = end - offset;
         let mut inner = self.inner.lock();
         if let Some(port) = inner.pager_port.clone() {
             let pager_key = inner.pager_key;
@@ -1739,7 +1749,7 @@ impl VmObject {
                             command: ZX_PAGER_VMO_READ,
                             flags: 0,
                             _reserved0: 0,
-                            offset: offset as u64,
+                            offset: (page_idx * PAGE_SIZE) as u64,
                             length: PAGE_SIZE as u64,
                             _reserved1: 0,
                         }),
