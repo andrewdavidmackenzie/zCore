@@ -80,9 +80,12 @@ impl Syscall<'_> {
         let proc = self.thread.proc();
         proc.get_handle_info(handle)
             .map(|_| ())
-            // Fuchsia reports invalid handles as ZX_ERR_BAD_HANDLE
-            // (matching zx_handle_close on a dead handle value).
-            .map_err(|_| ZxError::BAD_HANDLE)
+            // `zx_handle_check_valid` is a vDSO-only function whose
+            // contract is NOT_FOUND for a handle that is not in the
+            // table. Fuchsia's own channel-call-etc tests assert
+            // ZX_ERR_NOT_FOUND (call_etc.cc:716, :786); BAD_HANDLE is
+            // the zx_handle_close/duplicate contract, not this one.
+            .map_err(|_| ZxError::NOT_FOUND)
     }
 
     /// Close a handle and reclaim the underlying object if no other handles to it exist.

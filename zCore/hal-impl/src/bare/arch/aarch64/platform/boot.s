@@ -208,6 +208,8 @@ _boot:
     orr     x0, x0, #(1 << 0)     /* M: Enable MMU */
     orr     x0, x0, #(1 << 2)     /* C: Enable D-cache */
     orr     x0, x0, #(1 << 12)    /* I: Enable I-cache */
+    orr     x0, x0, #(1 << 22)    /* SA: EL1 stack-pointer alignment check */
+    orr     x0, x0, #(1 << 23)    /* SA0: EL0 stack-pointer alignment check */
     msr     sctlr_el1, x0
     isb
 
@@ -324,6 +326,8 @@ _secondary_entry:
     orr     x0, x0, #(1 << 0)     /* M: Enable MMU */
     orr     x0, x0, #(1 << 2)     /* C: Enable D-cache */
     orr     x0, x0, #(1 << 12)    /* I: Enable I-cache */
+    orr     x0, x0, #(1 << 22)    /* SA: EL1 stack-pointer alignment check */
+    orr     x0, x0, #(1 << 23)    /* SA0: EL0 stack-pointer alignment check */
     msr     sctlr_el1, x0
     isb
 

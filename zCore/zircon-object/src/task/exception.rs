@@ -189,6 +189,24 @@ impl ExceptionContext {
     }
 }
 
+impl ExceptionContext {
+    /// Build the arch-specific report context from the ESR/FAR captured
+    /// at trap time. Used on aarch64, where the saved `UserContext` only
+    /// carries the trap reason (source|kind), not the syndrome/fault
+    /// address the debugger needs (`zx_exception_report_t.arch`).
+    #[cfg(all(target_arch = "aarch64", target_os = "none"))]
+    fn from_arch(esr: u64, far: u64) -> Self {
+        // SP alignment faults (EC 0x26) do not set FAR; Fuchsia reports
+        // 0 and callers use the ESR/SP instead.
+        let ec = (esr >> 26) & 0x3f;
+        Self(ExceptionContextInner {
+            esr: esr as u32,
+            far: if ec == 0x26 { 0 } else { far },
+            ..Default::default()
+        })
+    }
+}
+
 /// Data reported to an exception handler for most exceptions.
 #[repr(C)]
 #[derive(Debug, Clone)]
@@ -214,6 +232,34 @@ impl ExceptionReport {
                 .map(ExceptionContext::from_user_context)
                 .unwrap_or_default(),
             synth_code: 0,
+            synth_data: 0,
+        }
+    }
+
+    /// Create a report with explicit aarch64 arch data (ESR/FAR) and a
+    /// synthetic code. On other architectures the context comes from the
+    /// saved `UserContext` as before.
+    fn new_with_arch(
+        type_: ExceptionType,
+        cx: Option<&UserContext>,
+        synth_code: u32,
+        esr: u64,
+        far: u64,
+    ) -> Self {
+        #[cfg(all(target_arch = "aarch64", target_os = "none"))]
+        let context = ExceptionContext::from_arch(esr, far);
+        #[cfg(not(all(target_arch = "aarch64", target_os = "none")))]
+        let context = cx
+            .map(ExceptionContext::from_user_context)
+            .unwrap_or_default();
+        let _ = (cx, esr, far);
+        ExceptionReport {
+            header: ExceptionHeader {
+                type_,
+                size: core::mem::size_of::<ExceptionReport>() as u32,
+            },
+            context,
+            synth_code,
             synth_data: 0,
         }
     }
@@ -438,6 +484,27 @@ struct ExceptionInner {
 
 impl Exception {
     /// Create an `Exception`.
+    /// Create an exception with explicit aarch64 arch data (ESR/FAR).
+    pub fn new_with_arch(
+        thread: &Arc<Thread>,
+        type_: ExceptionType,
+        cx: Option<&UserContext>,
+        synth_code: u32,
+        esr: u64,
+        far: u64,
+    ) -> Arc<Self> {
+        Arc::new(Exception {
+            thread: thread.clone(),
+            type_,
+            report: ExceptionReport::new_with_arch(type_, cx, synth_code, esr, far),
+            inner: IrqLock::new(ExceptionInner {
+                current_channel_type: ExceptionChannelType::None,
+                handled: false,
+                second_chance: false,
+            }),
+        })
+    }
+
     pub fn new(thread: &Arc<Thread>, type_: ExceptionType, cx: Option<&UserContext>) -> Arc<Self> {
         Arc::new(Exception {
             thread: thread.clone(),
