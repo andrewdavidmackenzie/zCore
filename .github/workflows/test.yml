@@ -444,13 +444,11 @@ jobs:
     # (prebuilt/zircon-test/aarch64). TCG on a native arm runner; allow
     # the same long tail as the x86 job.
     #
-    # Tracking lane, not a gate yet: the aarch64 kernel can run a large
-    # part of the suite (the PortTest, VMO, VMAR and threading suites),
-    # but kernel gaps such as exception-channel delivery to a death
-    # test's port still kill the root process (#523). Run the full suite
-    # and upload the log so those gaps are visible, without blocking
-    # merges on work tracked in #523. The run step is continue-on-error so
-    # the check is green; remove it once the whole suite passes.
+    # This lane is a real gate: a failing or incomplete run fails CI.
+    # `continue-on-error` is prohibited (AGENTS.md, "CI must not soft-fail
+    # tests"): it would report a green check while the suite dies early,
+    # which is exactly what happened before (the suite stopped at test 5
+    # and the job still showed success).
     timeout-minutes: 180
     steps:
       - uses: actions/checkout@v4
@@ -474,9 +472,6 @@ jobs:
         run: make core-tests-build CORE_TESTS_ARCH=aarch64
 
       - name: Run core-tests (aarch64)
-        # Tracking lane: see the job comment. The suite runs in full, but
-        # known aarch64 kernel gaps (#523) must not fail the check yet.
-        continue-on-error: true
         run: make core-tests CORE_TESTS_ARCH=aarch64 CORE_TESTS_TIMEOUT=9000
 
       - name: Upload core-tests log
