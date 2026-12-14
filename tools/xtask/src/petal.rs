@@ -506,7 +506,20 @@ pub fn build_zircon_rootfs(arch: Arch, fuchsia: bool) -> PathBuf {
             } else {
                 bin_dir.join(&name)
             };
-            let copied = copy_if_newer(&entry.path(), &dest);
+            // The kernel-rootfs `libzircon.so` must be the REAL vDSO
+            // on targets whose core-tests binaries use Fuchsia's fixed
+            // VDSO_SYSCALL_* layout (x86_64 already stages it that way;
+            // the aarch64 prebuilt dir ships a small stub under that
+            // name). Without this, the test's vdso_base + offset
+            // arithmetic points outside the vDSO code.
+            let mut src = entry.path();
+            if name_str == "libzircon.so" && !matches!(arch, Arch::X86_64) {
+                let real_vdso = prebuilt_dir.join("libzircon-vdso.so");
+                if real_vdso.is_file() {
+                    src = real_vdso;
+                }
+            }
+            let copied = copy_if_newer(&src, &dest);
             // Fuchsia prebuilt ELFs use ELFOSABI_ZIRCON (0xFC). The
             // imported aarch64 artifacts arrive with the GNU/Linux
             // OSABI, and the kernel rejects them as Linux ELFs
