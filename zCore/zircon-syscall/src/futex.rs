@@ -5,6 +5,13 @@ impl Syscall<'_> {
     /// Returns `NOT_FOUND` if the address is unmapped, matching Fuchsia's
     /// behavior (preventing a kernel page fault in `Futex::load_user_value`).
     fn validate_futex_addr(&self, addr: usize) -> ZxResult {
+        // A futex address that is not a legal user address (kernel half,
+        // non-canonical, or carrying an aarch64 Top-Byte tag) is
+        // INVALID_ARGS, not NOT_FOUND. Fuchsia's aarch64 tests pin both
+        // cases (futex.cc b/505923588 NULL_FUTEX_PTR and b/505738128 TBI).
+        if !super::task::is_user_address(addr) {
+            return Err(ZxError::INVALID_ARGS);
+        }
         // Fuchsia does not walk the VMAR on futex syscalls — probe the
         // word with a fault-recovering guarded copy instead. The VMAR
         // walk took VmarInner (a KernelMutex) + a linear mapping scan
@@ -80,10 +87,14 @@ impl Syscall<'_> {
         if value_ptr.is_null() || !value_ptr.as_addr().is_multiple_of(4) {
             return Err(ZxError::INVALID_ARGS);
         }
+        if requeue_ptr.is_null() || !requeue_ptr.as_addr().is_multiple_of(4) {
+            return Err(ZxError::INVALID_ARGS);
+        }
         if value_ptr.as_addr() == requeue_ptr.as_addr() {
             return Err(ZxError::INVALID_ARGS);
         }
         self.validate_futex_addr(value_ptr.as_addr())?;
+        self.validate_futex_addr(requeue_ptr.as_addr())?;
         let proc = self.thread.proc();
         let new_requeue_owner = if new_requeue_owner == INVALID_HANDLE {
             None
@@ -141,10 +152,14 @@ impl Syscall<'_> {
         if requeue_ptr.is_null() || !requeue_ptr.as_addr().is_multiple_of(4) {
             return Err(ZxError::INVALID_ARGS);
         }
+        if requeue_ptr.is_null() || !requeue_ptr.as_addr().is_multiple_of(4) {
+            return Err(ZxError::INVALID_ARGS);
+        }
         if value_ptr.as_addr() == requeue_ptr.as_addr() {
             return Err(ZxError::INVALID_ARGS);
         }
         self.validate_futex_addr(value_ptr.as_addr())?;
+        self.validate_futex_addr(requeue_ptr.as_addr())?;
         let proc = self.thread.proc();
         let new_requeue_owner = if new_requeue_owner == INVALID_HANDLE {
             None
