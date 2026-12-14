@@ -4,15 +4,15 @@
 
 //! Allocator invariants behind the VM object ABI.
 //!
-//! On aarch64/riscv64, kernel heap objects and user VMO frames come
-//! from ONE buddy allocator (see hal-impl/src/bare/memory.rs); on
-//! x86_64 they come from separate allocators. The #523 aarch64
-//! bring-up caught the failure mode these tests pin: a user VMO page
-//! containing live kernel data (device-registry descriptors) — the
-//! same physical frame handed to both a kernel object and a VMO
-//! commit. The Zircon ABI requires fresh VMO pages to read zero,
-//! which implies the allocator must never hand out memory that is
-//! still owned.
+//! Every bare-metal architecture now uses the same allocator
+//! implementation (`customizable_buddy`) for the kernel heap and for
+//! physical frames: the heap pool grows on demand from the frame pool
+//! (see hal-impl/src/bare/memory.rs). The #523 aarch64 bring-up caught
+//! the failure mode these tests pin: a user VMO page containing live
+//! kernel data (device-registry descriptors) — the same physical frame
+//! handed to both a kernel object and a VMO commit. The Zircon ABI
+//! requires fresh VMO pages to read zero, which implies the allocator
+//! must never hand out memory that is still owned.
 //!
 //! These tests run on the REAL allocator of the running kernel
 //! (baremetal-test on any board), so they discriminate the actual
@@ -195,21 +195,22 @@ fn frame_alloc_never_overlaps_live() {
     assert_eq!(ALLOCS.load(Ordering::Relaxed), 32);
 }
 
-/// Host-runnable replays of the kernel's aarch64 allocator usage
+/// Host-runnable replays of the kernel's allocator usage
 /// (hal-impl/src/bare/memory.rs) against the same
 /// `BuddyAllocator<27, UsizeBuddy, LinkedListBuddy>` the kernel
-/// configures — a single unified heap serving both kernel-object
-/// layouts and page-granule frame allocations. These pin the crate's
-/// contract under exactly the patterns the kernel uses, so a usage
-/// regression (or a crate misbehavior under them) fails in
-/// `cargo test`, no boot required.
+/// configures — kernel-object layouts and page-granule frame
+/// allocations interleaved in one instance, which stresses the crate
+/// harder than either pool does alone. These pin the crate's contract
+/// under exactly the patterns the kernel uses, so a usage regression
+/// (or a crate misbehavior under them) fails in `cargo test`, no boot
+/// required.
 #[cfg(all(test, not(target_os = "none")))]
 mod host_buddy_usage {
     use core::{alloc::Layout, num::NonZeroUsize, ptr::NonNull};
     use customizable_buddy::{BuddyAllocator, LinkedListBuddy, UsizeBuddy};
     extern crate std;
 
-    /// Same type parameters as the kernel's HEAP.
+    /// Same type parameters as the kernel's HEAP/FRAMES pools.
     type KernelBuddy = BuddyAllocator<27, UsizeBuddy, LinkedListBuddy>;
 
     const PAGE: usize = 4096;
