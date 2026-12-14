@@ -297,6 +297,33 @@ leaving a test out — a committed skip list, a negative filter applied to
 the complete suite/CI, `#[ignore]`, or a workflow that no longer runs the
 test at all. The full `make pre-push` and CI must still run every test.
 
+### CI must not soft-fail tests
+
+**`continue-on-error` is prohibited in `.github/workflows/`.** So is any
+equivalent soft-fail construct around a test step: `|| true` on the test
+command, `if: always()` used to mask a failure (artifact upload on
+`always()` is fine — it does not change the job result), or a job that
+reports success while its test command failed.
+
+A soft-failed lane is a skipped test wearing a green check. It has
+already hidden a real failure: the aarch64 `Zircon Core Tests` lane was
+`continue-on-error`, so CI stayed green while the suite died at test 5
+(`ZxAssertCppTest.ZxAssertInvalidPredicateFails`, 4 passed, partial run)
+on every master run.
+
+Rules:
+
+1. A test lane in CI is a **real gate**. If it is not ready to gate, do
+   not add the lane; fix the failures and then add it.
+2. Do not add `continue-on-error` to unblock a merge. A red test is
+   information; a green lie is worse than a red build.
+3. `tools/scripts/check-ci-softfail.sh` enforces this. It runs in
+   `make check-style` (and therefore pre-push) and in the CI Clippy job;
+   it fails if any `continue-on-error` key appears in a workflow.
+4. Job status must come from the test result. Keep the failure log
+   upload (`if: always()`) so the evidence survives, but never let it
+   affect the conclusion.
+
 ## Building and importing Fuchsia userspace artifacts
 
 `../fuchsia` is the Fuchsia checkout we build in (a bare git clone on the
