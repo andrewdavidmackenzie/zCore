@@ -17,9 +17,117 @@
 /// On x86_64 bare-metal this is only used before
 /// [`set_gs_depth_ready`] is called (BSP early boot, before the
 /// per-CPU TSS is installed as the GS base); afterwards the per-CPU
-/// depth in `the dedicated depth slot` takes over. Other architectures use it always.
+/// depth in `the dedicated depth slot` takes over. Other architectures
+/// use it only until the platform CPU-id function is registered, then
+/// switch to `percpu_depth` slots (see [`irq_lock_held_on_this_cpu`]).
 pub(crate) static IRQ_LOCK_DEPTH: core::sync::atomic::AtomicUsize =
     core::sync::atomic::AtomicUsize::new(0);
+
+/// Per-CPU IrqLock depth for bare-metal architectures without the
+/// x86_64 GS-slot mechanism.
+///
+/// `irq_lock_held_on_this_cpu` must answer "does *this* CPU hold an
+/// interrupt-disabling lock?", because that decides whether a contended
+/// [`KernelMutex`](crate::KernelMutex) may yield: yielding is safe (and
+/// necessary, to service a TLB-shootdown IPI from the holder) when only
+/// another CPU holds an IrqLock, but abandons the critical section when
+/// this one does. A single shared counter cannot distinguish the two.
+/// On aarch64 SMP it made a page-fault-path `page_table` acquisition
+/// spin with interrupts masked until the #862 tripwire fired (and
+/// starved the shootdown acknowledgement on the holder's CPU).
+#[cfg(all(target_os = "none", not(target_arch = "x86_64")))]
+mod percpu_depth {
+    use core::sync::atomic::{AtomicUsize, Ordering};
+
+    /// Upper bound on CPUs; slots are indexed by the platform CPU id.
+    pub(super) const MAX_CPUS: usize = 16;
+
+    static DEPTH: [AtomicUsize; MAX_CPUS] = [const { AtomicUsize::new(0) }; MAX_CPUS];
+
+    /// Outermost IrqLock acquisition site per CPU (0 = none recorded).
+    static PUSH_SITE: [AtomicUsize; MAX_CPUS] = [const { AtomicUsize::new(0) }; MAX_CPUS];
+
+    /// This CPU's slot, or `usize::MAX` while the platform CPU-id
+    /// function is still unregistered (early boot), where the shared
+    /// counter is used instead.
+    #[inline]
+    pub(super) fn current_slot() -> usize {
+        let cpu = crate::mutex::current_cpu();
+        if cpu < MAX_CPUS {
+            cpu
+        } else {
+            usize::MAX
+        }
+    }
+
+    #[inline]
+    pub(super) fn add(slot: usize, delta: isize) {
+        if delta >= 0 {
+            DEPTH[slot].fetch_add(1, Ordering::Relaxed);
+        } else {
+            DEPTH[slot].fetch_sub(1, Ordering::Relaxed);
+        }
+    }
+
+    #[inline]
+    pub(super) fn held(slot: usize) -> bool {
+        DEPTH[slot].load(Ordering::Relaxed) != 0
+    }
+
+    /// Remember the call site of the outermost `push_off` on `slot`.
+    #[inline]
+    pub(super) fn record_site(slot: usize, site: &'static core::panic::Location<'static>) {
+        // 0→1 only: the outermost acquisition on this CPU is the one
+        // that forbade yielding.
+        if DEPTH[slot].load(Ordering::Relaxed) == 0 {
+            PUSH_SITE[slot].store(site as *const _ as usize, Ordering::Relaxed);
+        }
+    }
+
+    /// The current IrqLock depth on `slot`.
+    #[inline]
+    pub(super) fn depth(slot: usize) -> usize {
+        DEPTH[slot].load(Ordering::Relaxed)
+    }
+
+    /// The recorded outermost IrqLock site for `slot`, if any.
+    #[inline]
+    pub(super) fn site(slot: usize) -> Option<&'static core::panic::Location<'static>> {
+        let p = PUSH_SITE[slot].load(Ordering::Relaxed);
+        if p == 0 {
+            None
+        } else {
+            // SAFETY: only `record_site` writes this slot, with a
+            // `&'static Location` obtained from `Location::caller()`.
+            Some(unsafe { &*(p as *const core::panic::Location<'static>) })
+        }
+    }
+}
+
+/// The outermost IrqLock acquisition site held on THIS CPU, for the
+/// `KernelMutex` tripwire diagnostics. `None` when no IrqLock is held
+/// (or the depth is still on the shared early-boot counter).
+#[cfg(all(target_os = "none", not(target_arch = "x86_64")))]
+pub fn irq_lock_site_on_this_cpu() -> Option<&'static core::panic::Location<'static>> {
+    let slot = percpu_depth::current_slot();
+    if slot == usize::MAX {
+        return None;
+    }
+    percpu_depth::site(slot)
+}
+
+/// This CPU's IrqLock depth, for the `KernelMutex` tripwire
+/// diagnostics. `None` means the shared early-boot counter is in use
+/// (platform CPU id not available).
+#[cfg(all(target_os = "none", not(target_arch = "x86_64")))]
+pub fn irq_lock_depth_on_this_cpu() -> Option<usize> {
+    let slot = percpu_depth::current_slot();
+    if slot == usize::MAX {
+        None
+    } else {
+        Some(percpu_depth::depth(slot))
+    }
+}
 
 /// Whether an IrqLock critical section is held on THIS CPU.
 ///
@@ -30,6 +138,13 @@ pub(crate) static IRQ_LOCK_DEPTH: core::sync::atomic::AtomicUsize =
 /// abandoned mid-guard (#862).
 #[cfg(not(all(target_os = "none", target_arch = "x86_64")))]
 pub fn irq_lock_held_on_this_cpu() -> bool {
+    #[cfg(all(target_os = "none", not(target_arch = "x86_64")))]
+    {
+        let slot = percpu_depth::current_slot();
+        if slot != usize::MAX {
+            return percpu_depth::held(slot);
+        }
+    }
     IRQ_LOCK_DEPTH.load(core::sync::atomic::Ordering::Relaxed) != 0
 }
 
@@ -296,7 +411,13 @@ pub(crate) struct IrqState {
     pub(crate) was_enabled: bool,
     /// true = the push incremented the SHARED counter (pre-flip);
     /// false = the per-CPU gs slot.
+    #[cfg(all(target_os = "none", target_arch = "x86_64"))]
     shared: bool,
+    /// Non-x86 bare metal: the CPU slot the push incremented
+    /// (`usize::MAX` = the shared counter, used before the CPU id is
+    /// available).
+    #[cfg(not(all(target_os = "none", target_arch = "x86_64")))]
+    cpu_slot: usize,
 }
 
 impl IrqState {
@@ -306,7 +427,7 @@ impl IrqState {
     pub(crate) fn host(was_enabled: bool) -> Self {
         IrqState {
             was_enabled,
-            shared: true,
+            cpu_slot: usize::MAX,
         }
     }
 }
@@ -330,15 +451,29 @@ pub(crate) fn push_off() -> IrqState {
     {
         crate::interrupt::depth_debug_record(caller);
     }
+    #[cfg(all(target_os = "none", not(target_arch = "x86_64")))]
+    let cpu_slot = percpu_depth::current_slot();
+    #[cfg(not(all(target_os = "none", not(target_arch = "x86_64"))))]
+    let cpu_slot = usize::MAX;
+    // #523 diagnostics: remember where the outermost IrqLock on this CPU
+    // was taken, so the KernelMutex tripwire can name the critical
+    // section that forbade yielding.
+    #[cfg(all(target_os = "none", not(target_arch = "x86_64")))]
+    if cpu_slot != usize::MAX {
+        percpu_depth::record_site(cpu_slot, core::panic::Location::caller());
+    }
     // #862 fix support: count live interrupt-disabling guards. The
     // KernelMutex contended path uses this to distinguish "IF=0
     // because an IrqLock critical section is held" (must not yield —
     // that would abandon the section) from "IF=0 because the hardware
     // interrupt gate cleared it on trap entry" (task code running
     // inside a trap frame — yielding is the standard preemption
-    // pattern). A single global counter is sufficient for the safety
-    // question "is any IrqLock held anywhere": it only reaches 0 when
-    // no CPU holds one.
+    // pattern). The question is per-CPU: a guard held on ANOTHER CPU
+    // does not forbid this CPU from yielding (and yielding is required
+    // so its IPIs run). x86_64 keeps the depth in its GS slot; other
+    // bare-metal arches keep a slot per CPU id and fall back to the
+    // shared counter only before the CPU id is registered (see
+    // `percpu_depth`).
     //
     // #908: pin the target this push incremented into the saved
     // state — the pop must decrement the SAME counter even if the
@@ -354,10 +489,15 @@ pub(crate) fn push_off() -> IrqState {
     }
     #[cfg(not(all(target_os = "none", target_arch = "x86_64")))]
     {
-        IRQ_LOCK_DEPTH.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
+        if cpu_slot == usize::MAX {
+            IRQ_LOCK_DEPTH.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
+        } else {
+            #[cfg(all(target_os = "none", not(target_arch = "x86_64")))]
+            percpu_depth::add(cpu_slot, 1);
+        }
         IrqState {
             was_enabled,
-            shared: true,
+            cpu_slot,
         }
     }
 }
@@ -385,7 +525,14 @@ pub(crate) fn pop_off(state: IrqState) {
     #[cfg(all(target_os = "none", target_arch = "x86_64"))]
     interrupts::depth_add_to(-1, state.shared);
     #[cfg(not(all(target_os = "none", target_arch = "x86_64")))]
-    IRQ_LOCK_DEPTH.fetch_sub(1, core::sync::atomic::Ordering::Relaxed);
+    {
+        if state.cpu_slot == usize::MAX {
+            IRQ_LOCK_DEPTH.fetch_sub(1, core::sync::atomic::Ordering::Relaxed);
+        } else {
+            #[cfg(all(target_os = "none", not(target_arch = "x86_64")))]
+            percpu_depth::add(state.cpu_slot, -1);
+        }
+    }
     if state.was_enabled {
         intr_on();
     }
