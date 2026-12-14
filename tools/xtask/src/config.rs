@@ -165,6 +165,10 @@ pub struct ProductConfig {
     /// Board-scoped software features, applied only when the named board
     /// is part of the selection: `{ "qemu-x86_64" = ["dynamic-linking"] }`.
     pub board_features: HashMap<String, Vec<String>>,
+    /// Fuchsia product subdirectory to take `fuchsia.zbi` from
+    /// (`prebuilt/fuchsia/<arch>/<name>/fuchsia.zbi`), e.g. "core".
+    /// None selects the bringup image directly under `<arch>/`.
+    pub fuchsia_product: Option<String>,
     /// Boards this product is known to run on. Absent means any board.
     /// This encodes Fuchsia-style constrained product×board pairings
     /// (e.g. core-tests is x86_64-only, Zircon-only products exclude
@@ -539,6 +543,8 @@ struct RawProductConfig {
     board_features: Option<HashMap<String, Vec<String>>>,
     #[serde(rename = "supported-boards", default)]
     supported_boards: Option<Vec<String>>,
+    #[serde(rename = "fuchsia-product", default)]
+    fuchsia_product: Option<String>,
 }
 
 impl RawProductConfig {
@@ -620,6 +626,7 @@ impl RawProductConfig {
             features: append(child.features, parent.features),
             board_features: merge_maps(child.board_features, parent.board_features),
             supported_boards: or(child.supported_boards, parent.supported_boards),
+            fuchsia_product: or(child.fuchsia_product, parent.fuchsia_product),
         }
     }
 
@@ -635,6 +642,7 @@ impl RawProductConfig {
             features: self.features.unwrap_or_default(),
             board_features: self.board_features.unwrap_or_default(),
             supported_boards: self.supported_boards,
+            fuchsia_product: self.fuchsia_product,
         }
     }
 }
