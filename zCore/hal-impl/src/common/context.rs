@@ -476,8 +476,6 @@ impl UserContext {
         *self.field_ref(which) = value;
     }
 
-    /// Get the saved program status register (aarch64: SPSR_EL1).
-    #[cfg(target_arch = "aarch64")]
     /// aarch64: saved ELR_EL1 (user PC), for the zx_thread_*_state ABI.
     #[cfg(target_arch = "aarch64")]
     pub fn get_pc(&self) -> usize {
@@ -496,6 +494,8 @@ impl UserContext {
         self.inner.tpidr
     }
 
+    /// Get the saved program status register (aarch64: SPSR_EL1).
+    #[cfg(target_arch = "aarch64")]
     pub fn get_spsr(&self) -> usize {
         self.inner.spsr
     }

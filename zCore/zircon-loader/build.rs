@@ -70,16 +70,33 @@ fn main() {
         let target = std::env::var("TARGET").unwrap_or_default();
 
         // Use prebuilt Fuchsia vDSO for x86_64 if available.
-        let prebuilt_vdso = PathBuf::from("../../prebuilt/zircon-test/x86_64/libzircon-vdso.so");
-        if target.contains("x86_64") && prebuilt_vdso.exists() {
-            let vdso_path = prebuilt_vdso.canonicalize().unwrap();
+        // Prefer the matching prebuilt Fuchsia vDSO for the target
+        // architecture. These carry Fuchsia's fixed VDSO_SYSCALL_*
+        // layout and dynsym, which the prebuilt core-tests binaries use
+        // (a generated layout makes internal-vDSO calls land in the
+        // wrong place). Fall back to generating one only when no
+        // prebuilt exists for the target.
+        let prebuilt_vdso = if target.contains("x86_64") {
+            Some(PathBuf::from(
+                "../../prebuilt/zircon-test/x86_64/libzircon-vdso.so",
+            ))
+        } else if target.contains("aarch64") {
+            Some(PathBuf::from(
+                "../../prebuilt/zircon-test/aarch64/libzircon-vdso.so",
+            ))
+        } else {
+            None
+        };
+
+        if let Some(path) = prebuilt_vdso.as_ref().filter(|p| p.exists()) {
+            let vdso_path = path.canonicalize().unwrap();
             let dst = embed_hashed(&out, &vdso_path);
             println!("cargo:rustc-env=VDSO_BIN={}", dst.display());
         } else if target.contains("x86_64") {
             panic!(
                 "Prebuilt Fuchsia vDSO not found at {}. \
                  x86_64 requires prebuilt/zircon-test/x86_64/libzircon-vdso.so",
-                prebuilt_vdso.display()
+                prebuilt_vdso.unwrap().display()
             );
         } else {
             // Generate vDSO ELF from syscall numbers header for other archs.
