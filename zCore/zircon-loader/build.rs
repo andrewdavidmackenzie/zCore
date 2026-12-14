@@ -106,8 +106,34 @@ fn parse_syscalls(header: &std::path::Path) -> Vec<(String, u32)> {
     syscalls
 }
 
+/// Syscalls Fuchsia's vDSO marks BLOCKING_SYSCALL: a suspension can make
+/// them return ZX_ERR_INTERNAL_INTR_RETRY (-6) and the wrapper must
+/// re-issue the call with the original arguments.
+fn is_blocking_syscall(name: &str) -> bool {
+    matches!(
+        name,
+        "futex_wait"
+            | "interrupt_wait"
+            | "nanosleep"
+            | "object_wait_many"
+            | "object_wait_one"
+            | "port_wait"
+            | "process_read_memory"
+            | "process_write_memory"
+            | "restricted_enter"
+            | "stream_readv"
+            | "stream_readv_at"
+            | "stream_writev"
+            | "stream_writev_at"
+            | "vcpu_enter"
+            | "vmo_op_range"
+            | "vmo_read"
+            | "vmo_write"
+    )
+}
+
 /// Generate trampoline machine code for one syscall.
-fn trampoline_code(arch: Arch, num: u32) -> Vec<u8> {
+fn trampoline_code(arch: Arch, num: u32, retry: bool) -> Vec<u8> {
     match arch {
         Arch::X86_64 => {
             // mov %rcx, %r10; mov $num, %eax; syscall; ret
@@ -124,14 +150,47 @@ fn trampoline_code(arch: Arch, num: u32) -> Vec<u8> {
             code
         }
         Arch::Aarch64 => {
-            // mov x16, #num; svc #0; ret
+            // movz x16, #num; svc #0; ret
             // movz x16, #num => 0xd2800010 | (num << 5)
             let movz = 0xd280_0010u32 | ((num & 0xFFFF) << 5);
             let svc = 0xd400_0001u32; // svc #0
             let ret = 0xd65f_03c0u32; // ret
             let mut code = Vec::new();
+            if !retry {
+                code.extend_from_slice(&movz.to_le_bytes());
+                code.extend_from_slice(&svc.to_le_bytes());
+                code.extend_from_slice(&ret.to_le_bytes());
+                return code;
+            }
+            // Blocking syscall: retry while x0 == ZX_ERR_INTERNAL_INTR_RETRY
+            // (-6). x0-x7 are clobbered by the syscall (x0 is the return
+            // value), so save them on the stack and restore before each
+            // svc. This mirrors Fuchsia's C++ syscall-wrapper retry loop.
+            let stp = |rt: u32, rt2: u32, imm7: u32| {
+                0xA900_0000u32 | (imm7 << 15) | (rt2 << 10) | (31 << 5) | rt
+            };
+            let ldp = |rt: u32, rt2: u32, imm7: u32| {
+                0xA940_0000u32 | (imm7 << 15) | (rt2 << 10) | (31 << 5) | rt
+            };
+            let sub_sp = 0xD101_03FFu32; // sub sp, sp, #64
+            let add_sp = 0x9101_03FFu32; // add sp, sp, #64
+            let cmn_x0_6 = 0xB100_181Fu32; // cmn x0, #6
+                                           // b.eq back to the first ldp (7 instructions back from itself)
+            let b_eq_loop = 0x5400_0000u32 | ((-7i32 as u32 & 0x7FFFF) << 5);
+            code.extend_from_slice(&sub_sp.to_le_bytes());
+            code.extend_from_slice(&stp(0, 1, 0).to_le_bytes());
+            code.extend_from_slice(&stp(2, 3, 2).to_le_bytes());
+            code.extend_from_slice(&stp(4, 5, 4).to_le_bytes());
+            code.extend_from_slice(&stp(6, 7, 6).to_le_bytes());
+            code.extend_from_slice(&ldp(0, 1, 0).to_le_bytes());
+            code.extend_from_slice(&ldp(2, 3, 2).to_le_bytes());
+            code.extend_from_slice(&ldp(4, 5, 4).to_le_bytes());
+            code.extend_from_slice(&ldp(6, 7, 6).to_le_bytes());
             code.extend_from_slice(&movz.to_le_bytes());
             code.extend_from_slice(&svc.to_le_bytes());
+            code.extend_from_slice(&cmn_x0_6.to_le_bytes());
+            code.extend_from_slice(&b_eq_loop.to_le_bytes());
+            code.extend_from_slice(&add_sp.to_le_bytes());
             code.extend_from_slice(&ret.to_le_bytes());
             code
         }
@@ -544,7 +603,7 @@ fn generate_vdso_elf(header: &std::path::Path, output: &std::path::Path, arch: A
     let mut sym_entries = Vec::new();
 
     for (name, num) in &syscalls {
-        let code = trampoline_code(arch, *num);
+        let code = trampoline_code(arch, *num, is_blocking_syscall(name));
         let code_off = text.len();
 
         let name1 = format!("_zx_{name}\0");
@@ -663,7 +722,7 @@ fn generate_vdso_elf(header: &std::path::Path, output: &std::path::Path, arch: A
             VdsoFunc::Syscall(target) => {
                 // Find the syscall number for the target
                 if let Some((_, num)) = syscalls.iter().find(|(n, _)| n == target) {
-                    trampoline_code(arch, *num)
+                    trampoline_code(arch, *num, is_blocking_syscall(target))
                 } else {
                     return_const_code(arch, 0) // fallback
                 }
