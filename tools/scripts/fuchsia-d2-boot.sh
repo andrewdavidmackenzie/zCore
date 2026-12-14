@@ -17,6 +17,7 @@
 #   seconds: wall-clock budget (default 300; set 0 to only build)
 #
 # Env:
+#   D2_ARCH=aarch64 boot the aarch64 product (default: x86_64)
 #   D2_NET=0        do not attach a virtio-net NIC (default: attached)
 #   D2_HOSTPORT=N   hostfwd tcp:127.0.0.1:N -> guest:22 (default: none)
 #   D2_MEM=2G       guest RAM
@@ -27,17 +28,24 @@
 #                   then stalls, so the script defaults to 4.
 #
 # Exit: 0 = image built and (if seconds>0) Bootup completed; 1 otherwise.
-# The serial log is left at target/fuchsia-d2/<product>.log (and .clean).
+# The serial log is left at target/fuchsia-d2/<product>-<arch>.log (and .clean).
 set -u
 
 PRODUCT="${1:-core}"
 SECONDS_BUDGET="${2:-300}"
 REPO_ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
-ARCH=x86_64
+ARCH="${D2_ARCH:-x86_64}"
+case "$ARCH" in
+    x86_64|aarch64) ;;
+    *)
+        echo "fuchsia-d2-boot: unknown arch '$ARCH' (x86_64|aarch64)" >&2
+        exit 1
+        ;;
+esac
 ART="$REPO_ROOT/prebuilt/fuchsia/$ARCH/$PRODUCT"
 LOG_DIR="$REPO_ROOT/target/fuchsia-d2"
-LOG="$LOG_DIR/$PRODUCT.log"
-CLEAN="$LOG_DIR/$PRODUCT.clean"
+LOG="$LOG_DIR/$PRODUCT-$ARCH.log"
+CLEAN="$LOG_DIR/$PRODUCT-$ARCH.clean"
 
 case "$PRODUCT" in
     core|terminal|workbench) ;;
@@ -56,22 +64,27 @@ done
 
 mkdir -p "$LOG_DIR"
 
-echo "fuchsia-d2-boot: building zCore with $ART/fuchsia.zbi"
+MODEL="fuchsia-bringup.qemu-$ARCH"
+echo "fuchsia-d2-boot: building zCore ($ARCH) with $ART/fuchsia.zbi"
 (
     cd "$REPO_ROOT" &&
     USERSPACE_ZBI="$ART/fuchsia.zbi" \
-        cargo xtask bin -m fuchsia-bringup.qemu-x86_64
+        cargo xtask bin -m "$MODEL"
 ) || { echo "fuchsia-d2-boot: kernel build failed" >&2; exit 1; }
 
-KERNEL="$REPO_ROOT/target/fuchsia-bringup.qemu-x86_64/release/kernel"
-BOOT_IMG="$LOG_DIR/$PRODUCT-boot.img"
-DISK="$LOG_DIR/$PRODUCT-fxfs.img"
+BOOT_IMG="$LOG_DIR/$PRODUCT-$ARCH-boot.img"
+DISK="$LOG_DIR/$PRODUCT-$ARCH-fxfs.img"
 
-"$REPO_ROOT/tools/x86-bootimage/target/release/x86-bootimage" \
-    "$KERNEL" "$BOOT_IMG" >/dev/null || {
-    echo "fuchsia-d2-boot: boot image failed" >&2
-    exit 1
-}
+if [ "$ARCH" = x86_64 ]; then
+    KERNEL="$REPO_ROOT/target/$MODEL/release/kernel"
+    "$REPO_ROOT/tools/x86-bootimage/target/release/x86-bootimage" \
+        "$KERNEL" "$BOOT_IMG" >/dev/null || {
+        echo "fuchsia-d2-boot: boot image failed" >&2
+        exit 1
+    }
+else
+    KERNEL="$REPO_ROOT/target/$MODEL/release/kernel.bin"
+fi
 rm -f "$DISK"
 python3 "$REPO_ROOT/tools/scripts/sparse-to-raw.py" \
     "$ART/fxfs.sparse.blk" "$DISK" >/dev/null || {
@@ -80,13 +93,14 @@ python3 "$REPO_ROOT/tools/scripts/sparse-to-raw.py" \
 }
 
 if [ "$SECONDS_BUDGET" -eq 0 ]; then
-    echo "fuchsia-d2-boot: built $BOOT_IMG + $DISK (boot skipped)"
+    if [ "$ARCH" = x86_64 ]; then
+        echo "fuchsia-d2-boot: built $BOOT_IMG + $DISK (boot skipped)"
+    else
+        echo "fuchsia-d2-boot: built $KERNEL + $DISK (boot skipped)"
+    fi
     exit 0
 fi
 
-# shellcheck source=tools/scripts/find-ovmf.sh
-. "$REPO_ROOT/tools/scripts/find-ovmf.sh"
-OVMF="$(find_ovmf)"
 GPU_ARGS=()
 if [ "${D2_GPU:-0}" != 0 ]; then
     # D3: expose a virtio-gpu so the bootfs virtio-gpu-display driver and
@@ -102,16 +116,31 @@ if [ "${D2_NET:-1}" != 0 ]; then
 fi
 
 rm -f "$LOG"
-echo "fuchsia-d2-boot: booting $PRODUCT for ${SECONDS_BUDGET}s (log $LOG)"
-qemu-system-x86_64 -m "${D2_MEM:-2G}" -no-reboot -display none -nographic \
-    -monitor none -smp "${D2_SMP:-4}" -machine q35 -cpu Skylake-Client,-check \
-    -serial "file:$LOG" \
-    -drive if=pflash,format=raw,readonly=on,file="$OVMF" \
-    -drive "format=raw,file=$BOOT_IMG" \
-    -drive if=none,id=sysd,"file=$DISK",format=raw \
-    -device virtio-blk-pci,drive=sysd \
-    "${NET_ARGS[@]}" "${GPU_ARGS[@]}" \
-    < /dev/null >"$LOG_DIR/$PRODUCT.qemu" 2>&1 &
+echo "fuchsia-d2-boot: booting $PRODUCT ($ARCH) for ${SECONDS_BUDGET}s (log $LOG)"
+if [ "$ARCH" = x86_64 ]; then
+    # shellcheck source=tools/scripts/find-ovmf.sh
+    . "$REPO_ROOT/tools/scripts/find-ovmf.sh"
+    OVMF="$(find_ovmf)"
+    qemu-system-x86_64 -m "${D2_MEM:-2G}" -no-reboot -display none -nographic \
+        -monitor none -smp "${D2_SMP:-4}" -machine q35 -cpu Skylake-Client,-check \
+        -serial "file:$LOG" \
+        -drive if=pflash,format=raw,readonly=on,file="$OVMF" \
+        -drive "format=raw,file=$BOOT_IMG" \
+        -drive if=none,id=sysd,"file=$DISK",format=raw \
+        -device virtio-blk-pci,drive=sysd \
+        "${NET_ARGS[@]}" "${GPU_ARGS[@]}" \
+        < /dev/null >"$LOG_DIR/$PRODUCT.qemu" 2>&1 &
+else
+    qemu-system-aarch64 -m "${D2_MEM:-2G}" -no-reboot -display none \
+        -monitor none -smp "${D2_SMP:-4}" \
+        -machine "virt,highmem-ecam=off" -cpu cortex-a72 \
+        -kernel "$KERNEL" -initrd "$ART/fuchsia.zbi" \
+        -serial "file:$LOG" \
+        -drive if=none,id=sysd,"file=$DISK",format=raw \
+        -device virtio-blk-pci,drive=sysd \
+        "${NET_ARGS[@]}" "${GPU_ARGS[@]}" \
+        < /dev/null >"$LOG_DIR/$PRODUCT-$ARCH.qemu" 2>&1 &
+fi
 QPID=$!
 sleep "$SECONDS_BUDGET"
 kill -9 "$QPID" 2>/dev/null

@@ -417,6 +417,8 @@ make fuchsia-import-core        # prebuilt/fuchsia/x86_64/core/
 make fuchsia-import-terminal    # prebuilt/fuchsia/x86_64/terminal/
 make fuchsia-d2-boot PRODUCT=terminal SECONDS=300
 #  or: tools/scripts/fuchsia-d2-boot.sh terminal 300
+# aarch64 (import the aarch64 product first):
+D2_ARCH=aarch64 tools/scripts/fuchsia-d2-boot.sh core 600
 ```
 
 `fuchsia-d2-boot` builds the kernel with that product's ZBI, converts
@@ -424,7 +426,12 @@ the sparse fxfs image, attaches it as a virtio-blk disk (plus a
 virtio-net NIC unless `D2_NET=0`), boots headlessly, and prints the D2
 markers (`Mounted device_size`, `Bootup completed`, `loaded base
 drivers`, `found new network device`, `interface … online`, `DHCPv4`).
-The serial log is `target/fuchsia-d2/<product>.log`.
+The serial log is `target/fuchsia-d2/<product>-<arch>.log`.
+
+On aarch64, netcfg's device discovery is slow under TCG: the first
+`found new network device` arrives ~380 s into the boot (the DFv1
+compat driver host takes minutes to load), so give the aarch64 D2 boots
+a budget of at least 500 s when checking the networking markers.
 
 The two products' ZBIs and system images come from the same Fuchsia
 revision; `prebuilt/fuchsia/<arch>/<product>/PROVENANCE.md` records it.
@@ -438,6 +445,16 @@ gets a DHCPv4 lease (`10.0.2.15/24`) and installs a default route via
 `10.0.2.2`. The terminal UI still needs the D3 graphics stack (Scenic +
 a display driver). Host→guest SSH is not possible from this checkout
 (there is no `sshd` component in the tree).
+
+The aarch64 `core` boot reaches the same endpoint: `network-device`
+binds, netcfg discovers the interface and gets a DHCPv4 lease
+(`10.0.2.15/24`) with a default route. Under TCG this lands ~380 s
+into the boot because the DFv1 compat driver host loads slowly, so use
+a >= 500 s budget (see the aarch64 invocation above). Long aarch64
+boots still show two intermittent faults under investigation: an early
+stall during fshost/pkg-cache/driver bring-up, and a rare late panic
+after `timekeeper.cm` crashes with PC 0 and component teardown churns
+VM mappings.
 
 The `core` prebuilt still has the old driver-index config (see the
 patch below); rebuild and re-import it to get the same networking fix.
