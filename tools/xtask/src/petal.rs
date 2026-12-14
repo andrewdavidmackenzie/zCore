@@ -519,6 +519,30 @@ pub fn build_zircon_rootfs(arch: Arch, fuchsia: bool) -> PathBuf {
                 println!("  {} (prebuilt) -> {}", name_str, dest.display());
             }
         }
+
+        // The standalone ELF-loader test loads a module for EVERY ISA
+        // (kTestModules in standalone-elf-load.cc), not only the
+        // current one. The per-arch prebuilt directory carries just its
+        // own variant; the other ISA variants are the same
+        // architecture-independent test ELFs and live in the x86_64
+        // prebuilt directory. Stage them so the test resolves every
+        // name on aarch64 too (they are loaded as data by the test's
+        // ELF loader, never executed by the kernel).
+        let all_variants = PROJECT_DIR.join("prebuilt/zircon-test/x86_64");
+        if !matches!(arch, Arch::X86_64) && all_variants.is_dir() {
+            for entry in std::fs::read_dir(&all_variants).unwrap() {
+                let entry = entry.unwrap();
+                let name = entry.file_name();
+                let name_str = name.to_string_lossy();
+                if !name_str.starts_with("standalone-elf-load-test-module.") {
+                    continue;
+                }
+                let dest = lib_dir.join(&name);
+                if !dest.exists() && copy_if_newer(&entry.path(), &dest) {
+                    println!("  {} (prebuilt, cross-isa) -> {}", name_str, dest.display());
+                }
+            }
+        }
     }
 
     println!("Zircon rootfs built at {}", rootfs_dir.display());
