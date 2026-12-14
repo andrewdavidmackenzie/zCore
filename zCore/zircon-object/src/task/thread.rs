@@ -2045,6 +2045,9 @@ mod tests {
         let proc = Process::create(&root_job, "proc").expect("failed to create process");
         let thread = Thread::create(&proc, "thread").expect("failed to create thread");
 
+        #[cfg(target_arch = "aarch64")]
+        const SIZE: usize = 280; // zx_arm64_thread_state_general_regs_t
+        #[cfg(not(target_arch = "aarch64"))]
         const SIZE: usize = core::mem::size_of::<hal_impl::context::GeneralRegs>();
         let mut buf = [0; 10];
         assert_eq!(

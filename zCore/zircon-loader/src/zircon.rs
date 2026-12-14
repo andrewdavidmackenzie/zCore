@@ -1432,20 +1432,22 @@ async fn handler_user_trap(
             #[cfg(all(target_arch = "aarch64", target_os = "none"))]
             {
                 let esr = hal_impl::arch::trap::current_esr();
-                let is_vdso_marker = (esr & 0xffff) == 0
-                    && thread
-                        .with_context(|ctx| {
-                            let pc = ctx.get_field(hal::UserContextField::InstrPointer);
-                            thread.proc().vmar().is_vdso_address(pc)
-                        })
-                        .unwrap_or(false);
+                // Do not hold the thread's IrqLock across a VMAR
+                // lookup: with_context holds inner (IrqLock on aarch64)
+                // while is_vdso_address takes VmarInner (KernelMutex) —
+                // the forbidden IrqLock→KernelMutex nesting (#829).
+                let pc = thread
+                    .with_context(|ctx| ctx.get_field(hal::UserContextField::InstrPointer))
+                    .unwrap_or(0);
+                let is_vdso_marker =
+                    (esr & 0xffff) == 0 && thread.proc().vmar().is_vdso_address(pc);
                 if !is_vdso_marker {
-                    let (pc, is_vdso) = thread
-                        .with_context(|ctx| {
-                            let pc = ctx.get_field(hal::UserContextField::InstrPointer);
-                            (pc, thread.proc().vmar().is_vdso_address(pc))
-                        })
-                        .unwrap_or((0, false));
+                    let (pc, is_vdso) = {
+                        let pc = thread
+                            .with_context(|ctx| ctx.get_field(hal::UserContextField::InstrPointer))
+                            .unwrap_or(0);
+                        (pc, thread.proc().vmar().is_vdso_address(pc))
+                    };
                     warn!(
                         "[brk] SoftwareBreakpoint pc={:#x} vdso={} esr={:#x}",
                         pc, is_vdso, esr
