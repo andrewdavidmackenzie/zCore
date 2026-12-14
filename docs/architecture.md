@@ -181,16 +181,34 @@ See [#78](https://github.com/andrewdavidmackenzie/zCore/issues/78).
   tables
 - `src/platform/x86/` -- x86_64 boot via `bootloader` crate (BIOS)
 - `src/platform/libos/` -- Library OS mode (runs as host userspace process)
-- `src/handler.rs` -- Frame alloc/dealloc, page fault handling
-- `src/memory.rs` / `src/memory_x86_64.rs` -- Architecture-specific allocators
+- `hal-impl/src/bare/memory.rs` -- unified heap + physical-frame allocator
+- `hal-impl/src/libos/mem.rs` -- libos mock-frame allocator
 
-Yes, both are used. `memory.rs` (aarch64/riscv64) provides a UNIFIED buddy
-allocator (`customizable-buddy`) that serves as both `#[global_allocator]`
-(heap for Vec, Box, etc.) AND the physical frame allocator. `memory_x86_64.rs`
-uses TWO separate allocators: `buddy_system_allocator` for the heap and
-`bitmap-allocator` for frame tracking. The per-arch split exists because x86_64 gets memory info
-from UEFI (bitmap-friendly) while aarch64/riscv64 discover memory at runtime
-(buddy-friendly).
+All bare-metal architectures (aarch64, riscv64, x86_64) use the same
+`customizable-buddy` allocator implementation
+(`BuddyAllocator<27, UsizeBuddy, LinkedListBuddy>`) for two pools:
+
+- `HEAP` (`#[global_allocator]`, for Vec/Box/etc.): seeded with a static
+  boot arena, grown on demand by taking chunks from the frame pool;
+- `FRAMES`: every free physical region from the memory map, page-sized
+  allocations converted through the direct map.
+
+The pools stay separate because on x86_64 the kernel image is linked at
+`0xffffffff80000000`, not at `phys_to_virt_offset + paddr`, so a `.bss`
+boot-arena page is not a valid physical frame there. The heap grows from
+frames instead, so free RAM still serves both uses. x86_64 historically
+used `bitmap-allocator` frames plus a 128 MB static
+`buddy_system_allocator` heap (the UEFI map is bitmap-friendly); it now
+uses the same allocator, invariants and checks as the other arches.
+libos keeps `BitAlloc1M` for its mock physical memory because it does not
+manage real RAM.
+
+The vendored `customizable-buddy` also detects a duplicate free-list
+insertion (a double free) and fails with the block address/order/size
+instead of re-linking the block into an intrusive-list cycle, which used
+to wedge the CPU silently. That check is the `double-free-check` feature
+(on by default) and the bare-metal panic handler prints a stack scan so
+the offending caller can be symbolized offline.
 
 
 - `src/fs.rs` -- Rootfs/ZBI initialization
