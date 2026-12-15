@@ -118,6 +118,20 @@ enum SuspendWait {
 
 #[derive(Default)]
 pub struct ThreadInner {
+    /// aarch64: ESR_EL1/FAR_EL1 captured at the trap that is currently
+    /// being handled.
+    ///
+    /// The per-CPU registers cannot be read when the exception report is
+    /// built: handling a pager-backed fault awaits (the page request may
+    /// fail long after), and any trap taken in between — by this thread or
+    /// another task on this CPU — overwrites them. Reporting the stale
+    /// syndrome made `PagerWriteback.FailDirtyRequests` see an SVC's ESR
+    /// instead of the data abort's FAR.
+    #[cfg(all(target_arch = "aarch64", target_os = "none"))]
+    trap_esr: u64,
+    #[cfg(all(target_arch = "aarch64", target_os = "none"))]
+    trap_far: u64,
+
     /// aarch64: user-programmed hardware watchpoints (DBGWCR, DBGWVR).
     #[cfg(all(target_arch = "aarch64", target_os = "none"))]
     debug_wps: [(u64, u64); 16],
@@ -886,6 +900,21 @@ impl Thread {
             }
         }
         result
+    }
+
+    /// Record the syndrome/fault address of the trap being handled.
+    #[cfg(all(target_arch = "aarch64", target_os = "none"))]
+    pub fn record_trap_arch(&self, esr: u64, far: u64) {
+        let mut inner = self.inner.lock();
+        inner.trap_esr = esr;
+        inner.trap_far = far;
+    }
+
+    /// The syndrome/fault address of the trap being handled.
+    #[cfg(all(target_arch = "aarch64", target_os = "none"))]
+    pub fn trap_arch(&self) -> (u64, u64) {
+        let inner = self.inner.lock();
+        (inner.trap_esr, inner.trap_far)
     }
 
     /// Get the thread's information.
