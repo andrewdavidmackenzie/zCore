@@ -199,9 +199,18 @@ impl ExceptionContext {
         // SP alignment faults (EC 0x26) do not set FAR; Fuchsia reports
         // 0 and callers use the ESR/SP instead.
         let ec = (esr >> 26) & 0x3f;
+        let far = match ec {
+            // SP alignment does not set FAR.
+            0x26 => 0,
+            // Instruction aborts (lower EL 0x20, same EL 0x21): Zircon
+            // strips the top-byte tag even for kernel addresses
+            // (fxbug.dev/441337397; TopByteIgnoreTests.InstructionAbortNoTag).
+            0x20 | 0x21 => far & !(0xffu64 << 56),
+            _ => far,
+        };
         Self(ExceptionContextInner {
             esr: esr as u32,
-            far: if ec == 0x26 { 0 } else { far },
+            far,
             ..Default::default()
         })
     }
@@ -222,6 +231,18 @@ pub struct ExceptionReport {
 }
 
 impl ExceptionReport {
+    /// aarch64: ESR_EL1 captured at trap time.
+    #[cfg(all(target_arch = "aarch64", target_os = "none"))]
+    pub fn arch_esr(&self) -> u32 {
+        self.context.0.esr
+    }
+
+    /// aarch64: FAR_EL1 captured at trap time.
+    #[cfg(all(target_arch = "aarch64", target_os = "none"))]
+    pub fn arch_far(&self) -> u64 {
+        self.context.0.far
+    }
+
     fn new(type_: ExceptionType, cx: Option<&UserContext>) -> Self {
         ExceptionReport {
             header: ExceptionHeader {
