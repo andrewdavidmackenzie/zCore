@@ -961,13 +961,12 @@ async fn run_user(thread: CurrentThread) {
                 break;
             }
             // aarch64 needs the syndrome/fault address for
-            // ZX_INFO_THREAD_EXCEPTION_REPORT; they are still in
-            // ESR_EL1/FAR_EL1 here (no nested trap since the fault).
+            // ZX_INFO_THREAD_EXCEPTION_REPORT. They were captured when
+            // this trap started being handled — ESR_EL1/FAR_EL1 are
+            // per-CPU and a pager wait may have let other traps (ours or
+            // another task's) overwrite them.
             #[cfg(all(target_arch = "aarch64", target_os = "none"))]
-            let (esr, far) = (
-                hal_impl::arch::trap::current_esr() as u64,
-                hal_impl::arch::trap::current_far() as u64,
-            );
+            let (esr, far) = thread.inner().trap_arch();
             #[cfg(not(all(target_arch = "aarch64", target_os = "none")))]
             let (esr, far) = (0u64, 0u64);
             thread
@@ -1099,6 +1098,16 @@ async fn handler_user_trap(
     if !matches!(reason, TrapReason::Interrupt(_)) {
         hal_impl::interrupt::intr_on();
     }
+
+    // aarch64: capture the syndrome/fault address now, before anything
+    // can await. A pager-backed fault suspends this coroutine; by the time
+    // an error is turned into an exception report, ESR_EL1/FAR_EL1 belong
+    // to whatever trap ran last on this CPU.
+    #[cfg(all(target_arch = "aarch64", target_os = "none"))]
+    thread.inner().record_trap_arch(
+        hal_impl::arch::trap::current_esr() as u64,
+        hal_impl::arch::trap::current_far() as u64,
+    );
 
     // A thread killed while executing in user mode exits here instead
     // of processing the trap: Zircon threads die at their next kernel
