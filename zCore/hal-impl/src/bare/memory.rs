@@ -52,6 +52,52 @@ mod buddy {
     static FRAMES_READY: core::sync::atomic::AtomicBool =
         core::sync::atomic::AtomicBool::new(false);
 
+    /// Ownership bitmap for physical frames (0 = free, 1 = allocated).
+    /// Tracks up to 8 GiB of physical address space; one bit per 4 KiB
+    /// frame (256 KiB static). This is an independent record of frame
+    /// ownership, so a duplicate free is caught even when the buddy
+    /// merge logic would hide it (the free-list membership check cannot
+    /// see a block that was merged into a parent).
+    const MAX_TRACKED_FRAMES: usize = (8 * 1024 * 1024 * 1024) / (1 << PAGE_BITS);
+    const FRAME_BIT_WORDS: usize = MAX_TRACKED_FRAMES / 64;
+    static FRAME_BITS: IrqLock<[u64; FRAME_BIT_WORDS]> = IrqLock::new([0u64; FRAME_BIT_WORDS]);
+
+    #[inline]
+    fn frame_bit(paddr: PhysAddr) -> Option<(usize, u64)> {
+        let idx = paddr.0 >> PAGE_BITS;
+        if idx >= MAX_TRACKED_FRAMES {
+            return None;
+        }
+        Some((idx / 64, 1u64 << (idx % 64)))
+    }
+
+    /// Mark frames as owned; panics if any was already allocated.
+    fn frames_mark_alloc(paddr: PhysAddr, count: usize) {
+        let mut bits = FRAME_BITS.lock();
+        for i in 0..count {
+            if let Some((word, bit)) = frame_bit(paddr + i * (1 << PAGE_BITS)) {
+                if bits[word] & bit != 0 {
+                    panic!(
+                        "frame allocator: frame {:#x} allocated twice",
+                        (paddr.0 + i * (1 << PAGE_BITS))
+                    );
+                }
+                bits[word] |= bit;
+            }
+        }
+    }
+
+    /// Mark a frame free; panics on a double free.
+    fn frames_mark_free(paddr: PhysAddr) {
+        let mut bits = FRAME_BITS.lock();
+        if let Some((word, bit)) = frame_bit(paddr) {
+            if bits[word] & bit == 0 {
+                panic!("frame allocator: double free of frame at {:#x}", paddr.0);
+            }
+            bits[word] &= !bit;
+        }
+    }
+
     /// Initial memory reserved for boot.
     /// Page-aligned to satisfy the buddy allocator's minimum order
     /// requirement (min_order = 3 on 64-bit, i.e. 8-byte aligned).
@@ -213,11 +259,14 @@ mod buddy {
             })
             .ok()?;
         assert_eq!(size, frame_count << PAGE_BITS);
-        Some(virt_to_phys(ptr.as_ptr() as usize))
+        let paddr = virt_to_phys(ptr.as_ptr() as usize);
+        frames_mark_alloc(paddr, frame_count);
+        Some(paddr)
     }
 
     pub fn frame_dealloc(target: PhysAddr) {
         use crate::hal_fn::mem::phys_to_virt;
+        frames_mark_free(target);
         FRAMES.lock().deallocate(
             // SAFETY: phys_to_virt of a valid physical frame is
             // never null under the direct map.
