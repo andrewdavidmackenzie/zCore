@@ -31,7 +31,6 @@ xmas-elf = "0.7"
 
 [dev-dependencies]
 async-std = { version = "1.10", features = ["attributes"] }
-customizable-buddy = "0.0.3" 
 buddy_system_allocator = { path = "../../vendor/buddy_system_allocator" }
 
 [package.metadata.cargo-all-features]
