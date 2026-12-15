@@ -52,7 +52,10 @@ impl Syscall<'_> {
                 return Err(ZxError::INVALID_ARGS);
             }
         }
-        #[allow(unreachable_code)]
+        #[cfg(not(target_arch = "aarch64"))]
+        {
+            let _ = addr;
+        }
         Ok(())
     }
 
