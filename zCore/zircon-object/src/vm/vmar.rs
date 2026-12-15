@@ -740,6 +740,7 @@ impl VmAddressRegion {
     /// If a mapping is only partially in the range, the mapping is split and the requested
     /// portion is unmapped.
     pub fn unmap(&self, addr: VirtAddr, len: usize) -> ZxResult {
+        check_untagged_addr(addr)?;
         if !page_aligned(addr) || !page_aligned(len) || len == 0 {
             return Err(ZxError::INVALID_ARGS);
         }
@@ -798,6 +799,7 @@ impl VmAddressRegion {
     /// protect() will fail.
     /// Set protection on a range of virtual addresses (simple interface).
     pub fn protect(&self, addr: usize, len: usize, flags: MMUFlags) -> ZxResult {
+        check_untagged_addr(addr)?;
         self.protect_ext(addr, len, flags, true, false)
     }
 
@@ -981,6 +983,7 @@ impl VmAddressRegion {
     /// - `Decommit`: decommit pages (release physical memory)
     /// - `MapRange`: populate page table entries for committed pages
     pub fn op_range(&self, op: VmarOpType, addr: usize, len: usize) -> ZxResult {
+        check_untagged_addr(addr)?;
         if !page_aligned(addr) || len == 0 {
             return Err(ZxError::INVALID_ARGS);
         }
@@ -3443,6 +3446,36 @@ impl Drop for VmMapping {
 
 /// The base of kernel address space
 /// In x86 fuchsia this is 0xffff_ff80_0000_0000 instead
+/// Reject a virtual address that is not canonical for either half of the
+/// address space — on aarch64 that is a pointer carrying a top-byte
+/// (TBI) tag.
+///
+/// VMAR *address arguments* (protect / unmap / decommit / op_range) are
+/// not user pointers whose tags the hardware may ignore: Fuchsia returns
+/// INVALID_ARGS for a tagged address, and its `VmarTaggedAddress` test
+/// pins that at this layer too (it calls the VMAR methods directly).
+/// Both halves are accepted here so that in-kernel tests, whose VMARs
+/// live in the kernel half, stay valid; the syscall layer additionally
+/// restricts the argument to the user half.
+fn check_untagged_addr(addr: usize) -> ZxResult {
+    #[cfg(target_arch = "aarch64")]
+    {
+        // 48-bit VA: bits 63:48 must be all zero (user) or all ones
+        // (kernel). A tag byte lands in bits 63:56, making the top
+        // half-word neither.
+        let top = (addr as u64) >> 48;
+        if top != 0 && top != 0xffff {
+            return Err(ZxError::INVALID_ARGS);
+        }
+    }
+    #[cfg(not(target_arch = "aarch64"))]
+    {
+        let _ = addr;
+    }
+    Ok(())
+}
+
+/// The base address of the kernel address space.
 pub const KERNEL_ASPACE_BASE: u64 = 0xffff_ff02_0000_0000;
 /// The size of kernel address space
 pub const KERNEL_ASPACE_SIZE: u64 = 0x0000_0080_0000_0000;
