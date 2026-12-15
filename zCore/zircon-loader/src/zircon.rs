@@ -1220,8 +1220,23 @@ async fn handler_user_trap(
             // aarch64 TBI0: the hardware reports the faulting address with
             // its top-byte tag; resolve the mapping at the untagged address
             // (the exception report keeps the raw FAR_EL1 for debuggers).
+            //
+            // Only tag-strip when the result is a user address. Tags exist
+            // only on user pointers (TBI0 is an EL0 property); a fault at a
+            // kernel address (e.g. a user thread that jumped to a kernel
+            // text address) must be reported VERBATIM, otherwise masking
+            // turns 0xffff_0000_4008_201c into the meaningless
+            // 0x00ff_0000_4008_201c and hides the real fault.
             #[cfg(target_arch = "aarch64")]
-            let vaddr = vaddr & !(0xffusize << 56);
+            let vaddr = {
+                const USER_TOP: usize = 0x0001_0000_0000_0000;
+                let untagged = vaddr & !(0xffusize << 56);
+                if untagged < USER_TOP {
+                    untagged
+                } else {
+                    vaddr
+                }
+            };
             let vmar = thread.proc().vmar();
             match vmar.handle_page_fault(vaddr, flags) {
                 Ok(()) => Ok(()),

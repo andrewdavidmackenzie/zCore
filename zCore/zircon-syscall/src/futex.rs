@@ -9,7 +9,13 @@ impl Syscall<'_> {
         // non-canonical, or carrying an aarch64 Top-Byte tag) is
         // INVALID_ARGS, not NOT_FOUND. Fuchsia's aarch64 tests pin both
         // cases (futex.cc b/505923588 NULL_FUTEX_PTR and b/505738128 TBI).
-        if !super::task::is_user_address(addr) {
+        // In-kernel zircon-tests exercise this syscall with kernel-heap
+        // addresses (their "user" memory is a Box). Treat those the way
+        // the buffer validators do (`check_user_buffer_read`: kernel-test
+        // threads skip the user-range check), otherwise every in-kernel
+        // futex wait/wake/requeue on a Box address is rejected and the
+        // ported tests fail on archs that have a real user half.
+        if !self.thread.is_kernel_test() && !super::task::is_user_address(addr) {
             return Err(ZxError::INVALID_ARGS);
         }
         // Fuchsia does not walk the VMAR on futex syscalls — probe the
@@ -45,10 +51,17 @@ impl Syscall<'_> {
 
     /// Futex requeue rejects tagged addresses (Fuchsia b/505738128): its
     /// address arguments are not user pointers whose tags may be ignored.
+    ///
+    /// Only a *user* address can carry a tag: TBI0 is an EL0 property, and
+    /// a kernel-half address (0xffff...) is canonical, not tagged. Without
+    /// that distinction the in-kernel zircon-tests — whose "user" memory is
+    /// a Box in the kernel half — were rejected on aarch64.
     fn reject_tagged_futex_addr(addr: usize) -> ZxResult {
         #[cfg(target_arch = "aarch64")]
         {
-            if (addr >> 56) != 0 {
+            const USER_TOP: usize = 0x0001_0000_0000_0000;
+            let untagged = addr & !(0xffusize << 56);
+            if untagged < USER_TOP && untagged != addr {
                 return Err(ZxError::INVALID_ARGS);
             }
         }
