@@ -306,6 +306,11 @@ impl Syscall<'_> {
     ) -> ZxResult {
         // vmar_protect does not use alignment bits — reject any
         // unknown/reserved bits.
+        // Address arguments (unlike user pointers) must not be tagged:
+        // a tagged/out-of-range address is INVALID_ARGS, not NOT_FOUND.
+        if !super::task::is_user_address(addr as usize) {
+            return Err(ZxError::INVALID_ARGS);
+        }
         let mut options = VmOptions::from_bits(options).ok_or(ZxError::INVALID_ARGS)?;
         // On architectures without XOM (execute-only memory) support
         // (x86_64), PERM_READ_IF_XOM_UNSUPPORTED is treated as PERM_READ.
@@ -357,6 +362,9 @@ impl Syscall<'_> {
         _buffer: usize,
         buffer_size: usize,
     ) -> ZxResult {
+        // Note: a tagged address is accepted here and fails the range
+        // check as OUT_OF_RANGE, matching Fuchsia's address-tagging test
+        // (protect/unmap instead reject tags as INVALID_ARGS).
         let op = VmarOpType::try_from_raw(op)?;
         info!(
             "vmar.op_range: handle={:#x}, op={:?}, addr={:#x}, size={:#x}",
@@ -502,6 +510,11 @@ impl Syscall<'_> {
             "vmar.unmap: handle_value={:#x}, addr={:#x}, len={:#x}",
             handle_value, addr, len
         );
+        // Address arguments must not be tagged (Fuchsia's address-tagging
+        // tests expect INVALID_ARGS for a tagged unmap address).
+        if !super::task::is_user_address(addr) {
+            return Err(ZxError::INVALID_ARGS);
+        }
         let (vmar, vmar_rights) =
             self.get_vmar_and_rights_with_pseudo(handle_value, Rights::empty())?;
         let len = pages(len) * PAGE_SIZE;

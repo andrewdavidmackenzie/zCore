@@ -123,6 +123,9 @@ impl Syscall<'_> {
         } else {
             None
         };
+        // Tagged entry/stack addresses are accepted (TBI0 ignores the tag).
+        let entry = untag_user_address(entry);
+        let stack = untag_user_address(stack);
         // Reject non-userspace entry points and stack pointers.
         // Validation is after handle consumption so arg1 is properly closed.
         if !is_user_address(entry) || !is_user_address(stack) {
@@ -223,6 +226,9 @@ impl Syscall<'_> {
             "thread.start: handle={:#x?}, entry={:#x}, stack={:#x}, arg1={:#x} arg2={:#x}",
             handle_value, entry, stack, arg1, arg2
         );
+        // Tagged entry/stack addresses are accepted (TBI0 ignores the tag).
+        let entry = untag_user_address(entry);
+        let stack = untag_user_address(stack);
         // Reject kernel-space and non-canonical entry/stack addresses.
         if !is_user_address(entry) || !is_user_address(stack) {
             return Err(ZxError::INVALID_ARGS);
@@ -259,6 +265,9 @@ impl Syscall<'_> {
             "thread.start_regs: handle={:#x?}, entry={:#x}, stack={:#x}, arg1={:#x}, arg2={:#x}, tp={:#x}",
             handle_value, entry, stack, arg1, arg2, tp
         );
+        // Tagged entry/stack addresses are accepted (TBI0 ignores the tag).
+        let entry = untag_user_address(entry);
+        let stack = untag_user_address(stack);
         // Reject kernel-space and non-canonical entry/stack addresses.
         if !is_user_address(entry) || !is_user_address(stack) {
             return Err(ZxError::INVALID_ARGS);
@@ -810,6 +819,23 @@ impl Syscall<'_> {
 
 /// Check if an address is in the user-space range (canonical lower half).
 /// Fuchsia rejects addresses in the kernel half for process_start entry/stack.
+/// Strip an aarch64 top-byte tag from a user address argument.
+///
+/// Some address arguments accept tagged addresses because they name user
+/// code/data (thread/process start entry and stack); the tag is ignored
+/// (TBI0). Address *range* arguments (VMAR protect/unmap, futex requeue)
+/// do not accept tags.
+pub(crate) fn untag_user_address(addr: usize) -> usize {
+    #[cfg(target_arch = "aarch64")]
+    {
+        addr & !(0xffusize << 56)
+    }
+    #[cfg(not(target_arch = "aarch64"))]
+    {
+        addr
+    }
+}
+
 pub(crate) fn is_user_address(addr: usize) -> bool {
     #[cfg(target_arch = "x86_64")]
     {

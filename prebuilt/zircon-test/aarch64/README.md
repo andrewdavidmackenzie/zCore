@@ -12,7 +12,7 @@ aarch64 runners.
 
 | File | Size | Description |
 |------|------|-------------|
-| `core-tests-standalone` | 10M | Zircon core syscall test suite (1,776 tests, 110 test cases). Rebuilt from `05738a03cac8` + the zCore patch below (skips `ExceptionsTest.SPMisalignment` under QEMU TCG). |
+| `core-tests-standalone` | 10M | Zircon core syscall test suite (1,776 tests, 110 test cases). Rebuilt from `05738a03cac8` + the zCore patch below (skips `ExceptionsTest.SPMisalignment` and `TopByteIgnoreTests.TaggedFARWatchpoint` under QEMU TCG). |
 | `ld.so.1` | 853K | Fuchsia dynamic linker (musl fork, uses only Zircon syscalls) |
 | `libc.so` | 47K | Fuchsia C library (musl-based) |
 | `libc++.so.2` | 1.0M | C++ standard library |
@@ -43,7 +43,7 @@ that use Fuchsia's fixed `VDSO_SYSCALL_*` offsets (e.g.
 
 - Base: `../fuchsia` (`apple-t8122`) revision `05738a03cac8`, product
   `core.qemu-arm64-balanced` (balanced).
-- zCore patch: `ae53bdea8482` on `andrewdavidmackenzie/fuchsia` branch
+- zCore patch: `ae53bdea8482`..`94c2f9f3b03d` on `andrewdavidmackenzie/fuchsia` branch
   `zcore/skip-spmisalignment-tcg` (PR #8). It skips
   `ExceptionsTest.SPMisalignment`: QEMU TCG deliberately omits the
   `SCTLR_EL1.SA0` stack-pointer alignment check, so the test can only

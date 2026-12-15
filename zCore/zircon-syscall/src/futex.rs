@@ -26,6 +26,36 @@ impl Syscall<'_> {
         Ok(())
     }
 
+    /// Strip an aarch64 Top-Byte tag from a futex address.
+    ///
+    /// With TBI enabled (TCR_EL1.TBI0), user pointers may carry a tag in
+    /// bits 63:56 that hardware ignores. Futex wait/wake/get_owner must
+    /// treat a tagged and an untagged address as the same futex, matching
+    /// Fuchsia's address-tagging tests.
+    fn futex_addr(addr: usize) -> usize {
+        #[cfg(target_arch = "aarch64")]
+        {
+            addr & !(0xffusize << 56)
+        }
+        #[cfg(not(target_arch = "aarch64"))]
+        {
+            addr
+        }
+    }
+
+    /// Futex requeue rejects tagged addresses (Fuchsia b/505738128): its
+    /// address arguments are not user pointers whose tags may be ignored.
+    fn reject_tagged_futex_addr(addr: usize) -> ZxResult {
+        #[cfg(target_arch = "aarch64")]
+        {
+            if (addr >> 56) != 0 {
+                return Err(ZxError::INVALID_ARGS);
+            }
+        }
+        #[allow(unreachable_code)]
+        Ok(())
+    }
+
     /// Wait on a futex.
     pub async fn sys_futex_wait(
         &self,
@@ -41,9 +71,10 @@ impl Syscall<'_> {
         if value_ptr.is_null() || !value_ptr.as_addr().is_multiple_of(4) {
             return Err(ZxError::INVALID_ARGS);
         }
-        self.validate_futex_addr(value_ptr.as_addr())?;
+        let addr = Self::futex_addr(value_ptr.as_addr());
+        self.validate_futex_addr(addr)?;
         let proc = self.thread.proc();
-        let futex = proc.get_futex(value_ptr.as_addr());
+        let futex = proc.get_futex(addr);
         let new_owner = if new_futex_owner == INVALID_HANDLE {
             None
         } else {
@@ -84,6 +115,8 @@ impl Syscall<'_> {
             "futex.requeue: value_ptr={:?}, wake_count={:#x}, current_value={:#x}, requeue_ptr={:?}, requeue_count={:#x}, new_requeue_owner={:#x}",
             value_ptr, wake_count, current_value, requeue_ptr, requeue_count, new_requeue_owner
         );
+        Self::reject_tagged_futex_addr(value_ptr.as_addr())?;
+        Self::reject_tagged_futex_addr(requeue_ptr.as_addr())?;
         if value_ptr.is_null() || !value_ptr.as_addr().is_multiple_of(4) {
             return Err(ZxError::INVALID_ARGS);
         }
@@ -125,9 +158,10 @@ impl Syscall<'_> {
         if value_ptr.is_null() || !value_ptr.as_addr().is_multiple_of(4) {
             return Err(ZxError::INVALID_ARGS);
         }
-        self.validate_futex_addr(value_ptr.as_addr())?;
+        let addr = Self::futex_addr(value_ptr.as_addr());
+        self.validate_futex_addr(addr)?;
         let proc = self.thread.proc();
-        let futex = proc.get_futex(value_ptr.as_addr());
+        let futex = proc.get_futex(addr);
         futex.wake(count as usize);
         Ok(())
     }
@@ -204,7 +238,7 @@ impl Syscall<'_> {
             return Err(ZxError::INVALID_ARGS);
         }
         let proc = self.thread.proc();
-        let futex = proc.get_futex(value_ptr.as_addr());
+        let futex = proc.get_futex(Self::futex_addr(value_ptr.as_addr()));
         let owner_koid = futex.owner().map_or(0u64, |t| t.id());
         koid.write(owner_koid)?;
         Ok(())
@@ -217,7 +251,8 @@ impl Syscall<'_> {
             return Err(ZxError::INVALID_ARGS);
         }
         let proc = self.thread.proc();
-        proc.get_futex(value_ptr.as_addr()).wake_single_owner();
+        proc.get_futex(Self::futex_addr(value_ptr.as_addr()))
+            .wake_single_owner();
         Ok(())
     }
 }
