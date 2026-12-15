@@ -231,6 +231,19 @@ run_user:
 
 trap_return:
     # sp points to TrapFrame
+    #
+    # Mask interrupts for the whole return sequence. ELR_EL1/SPSR_EL1 are
+    # live registers shared with nested trap handling: once the user PC is
+    # written below, an IRQ taken before the final `eret` runs the nested
+    # trap's own trap_return, which overwrites ELR_EL1 with the
+    # *interrupted kernel* PC (an address inside this very sequence) —
+    # and the outer `eret` then returns to EL0 at that kernel address,
+    # faulting with an instruction abort and killing the process (seen as
+    # a random `FatalPageFault` at `trap_return+0xc` on a user thread).
+    # `eret` restores PSTATE from SPSR_EL1, so the masking is undone for
+    # both user and kernel returns.
+    msr     daifset, #0xf
+
     # skip trap num, don't restore
     add     sp, sp, #16
 
