@@ -345,15 +345,21 @@ impl<T: ?Sized> KernelMutex<T> {
                                 };
                             #[cfg(not(all(target_os = "none", not(target_arch = "x86_64"))))]
                             let (irq_file, irq_line, irq_depth) = ("<gs slot>", 0u32, 0i64);
+                            let (hfile, hline, hcol) = self.holder_site();
+                            let hcpu = self.holder_cpu.load(Ordering::Relaxed);
                             panic!(
                                 "KernelMutex @{:#x} contended while interrupts disabled \
                                  and IrqLock(s) held — spinlock→KernelMutex nesting with \
                                  a non-releasing holder (#829/#862) \
-                                 [caller {}:{}:{}] [irq_lock {}:{} depth={}] stack={:#x?}",
+                                 [caller {}:{}:{}] [holder {}:{}:{} cpu={}] [irq_lock {}:{} depth={}] stack={:#x?}",
                                 mutex_addr,
                                 caller.file(),
                                 caller.line(),
                                 caller.column(),
+                                hfile,
+                                hline,
+                                hcol,
+                                hcpu,
                                 irq_file,
                                 irq_line,
                                 irq_depth,
