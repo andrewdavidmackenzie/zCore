@@ -518,6 +518,35 @@ mod host_buddy_usage {
         b.deallocate(NonNull::new(a.0.as_ptr()).unwrap(), PAGE);
         std::eprintln!("step5: deallocated");
     }
+
+    /// A duplicate free must be reported with a precise message instead
+    /// of re-linking the block into the intrusive free list, which
+    /// creates a cycle and wedges the CPU forever (#523 early stalls).
+    #[test]
+    #[should_panic(expected = "double free of heap block")]
+    fn double_free_is_reported_not_cycled() {
+        let (mut arena, off) = aligned_arena(4 * 1024 * 1024);
+        let mut b = buddy_with(&mut arena[off..]);
+        // Allocate BOTH buddies so the first free cannot merge: the
+        // block stays a free-list node at its own layer, where the
+        // duplicate insert is detected deterministically (a merge
+        // would hide the duplicate behind a parent block).
+        // SAFETY: test-only; PAGE is nonzero and both blocks are live.
+        let a = unsafe {
+            b.allocate::<u8>(0, NonZeroUsize::new_unchecked(PAGE))
+                .ok()
+                .unwrap()
+        };
+        let _b = unsafe {
+            b.allocate::<u8>(0, NonZeroUsize::new_unchecked(PAGE))
+                .ok()
+                .unwrap()
+        };
+        // The first free is valid; the second one is the injected
+        // double free this test pins.
+        b.deallocate(NonNull::new(a.0.as_ptr()).unwrap(), PAGE);
+        b.deallocate(NonNull::new(a.0.as_ptr()).unwrap(), PAGE);
+    }
 }
 
 /// Run the bare-metal-only allocator invariants from the kernel test

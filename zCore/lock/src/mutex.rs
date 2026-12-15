@@ -328,15 +328,35 @@ impl<T: ?Sized> KernelMutex<T> {
                             };
                             #[cfg(not(target_arch = "x86_64"))]
                             let stack: &[usize] = &[];
+                            // #523: name the IrqLock critical section that
+                            // forbids yielding here (non-x86 arches keep the
+                            // acquisition site per CPU). `irq_depth < 0`
+                            // means the shared early-boot counter is in use.
+                            #[cfg(all(target_os = "none", not(target_arch = "x86_64")))]
+                            let (irq_file, irq_line, irq_depth) =
+                                match crate::interrupt::irq_lock_site_on_this_cpu() {
+                                    Some(site) => (
+                                        site.file(),
+                                        site.line(),
+                                        crate::interrupt::irq_lock_depth_on_this_cpu()
+                                            .map_or(-1, |d| d as i64),
+                                    ),
+                                    None => ("<unrecorded>", 0, -1),
+                                };
+                            #[cfg(not(all(target_os = "none", not(target_arch = "x86_64"))))]
+                            let (irq_file, irq_line, irq_depth) = ("<gs slot>", 0u32, 0i64);
                             panic!(
                                 "KernelMutex @{:#x} contended while interrupts disabled \
                                  and IrqLock(s) held — spinlock→KernelMutex nesting with \
                                  a non-releasing holder (#829/#862) \
-                                 [caller {}:{}:{}] stack={:#x?}",
+                                 [caller {}:{}:{}] [irq_lock {}:{} depth={}] stack={:#x?}",
                                 mutex_addr,
                                 caller.file(),
                                 caller.line(),
                                 caller.column(),
+                                irq_file,
+                                irq_line,
+                                irq_depth,
                                 stack,
                             );
                         }
