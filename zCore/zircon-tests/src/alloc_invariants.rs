@@ -272,7 +272,7 @@ mod host_buddy_system_coalesce {
                 };
                 let layout = Layout::from_size_align(size, align).unwrap();
                 // SAFETY: test-only; layout size is nonzero.
-                let Ok(ptr) = (unsafe { heap.alloc(layout) }) else {
+                let Ok(ptr) = heap.alloc(layout) else {
                     continue;
                 };
                 let start = ptr.as_ptr() as usize;
@@ -313,8 +313,8 @@ mod host_buddy_system_coalesce {
 
         for _ in 0..8 {
             // SAFETY: test-only; arena is 8 KiB.
-            let a = unsafe { heap.alloc(layout).expect("first 4K") };
-            let b = unsafe { heap.alloc(layout).expect("second 4K") };
+            let a = heap.alloc(layout).expect("first 4K");
+            let b = heap.alloc(layout).expect("second 4K");
             assert_eq!(
                 (a.as_ptr() as usize) ^ (b.as_ptr() as usize),
                 PAGE,
@@ -326,7 +326,7 @@ mod host_buddy_system_coalesce {
                 heap.dealloc(b, layout);
             }
             // Only possible if the two 4K blocks coalesced.
-            let all = unsafe { heap.alloc(big).expect("8K after freeing both buddies") };
+            let all = heap.alloc(big).expect("8K after freeing both buddies");
             assert_eq!(
                 all.as_ptr() as usize,
                 base,
