@@ -68,10 +68,10 @@ impl Syscall<'_> {
             "futex.wait: value_ptr={:#x?}, current_value={:#x}, new_futex_owner={:#x}, deadline={:?}",
             value_ptr, current_value, new_futex_owner, deadline
         );
-        if value_ptr.is_null() || !value_ptr.as_addr().is_multiple_of(4) {
+        let addr = Self::futex_addr(value_ptr.as_addr());
+        if addr == 0 || !addr.is_multiple_of(4) {
             return Err(ZxError::INVALID_ARGS);
         }
-        let addr = Self::futex_addr(value_ptr.as_addr());
         self.validate_futex_addr(addr)?;
         let proc = self.thread.proc();
         let futex = proc.get_futex(addr);
@@ -155,10 +155,10 @@ impl Syscall<'_> {
     /// Wake some number of threads waiting on a futex.
     pub fn sys_futex_wake(&self, value_ptr: UserInPtr<AtomicI32>, count: u32) -> ZxResult {
         info!("futex.wake: value_ptr={:?}, count={:#x}", value_ptr, count);
-        if value_ptr.is_null() || !value_ptr.as_addr().is_multiple_of(4) {
+        let addr = Self::futex_addr(value_ptr.as_addr());
+        if addr == 0 || !addr.is_multiple_of(4) {
             return Err(ZxError::INVALID_ARGS);
         }
-        let addr = Self::futex_addr(value_ptr.as_addr());
         self.validate_futex_addr(addr)?;
         let proc = self.thread.proc();
         let futex = proc.get_futex(addr);
@@ -234,11 +234,12 @@ impl Syscall<'_> {
         mut koid: UserOutPtr<u64>,
     ) -> ZxResult {
         info!("futex.get_owner: value_ptr={:?}", value_ptr);
-        if value_ptr.is_null() || !value_ptr.as_addr().is_multiple_of(4) {
+        let addr = Self::futex_addr(value_ptr.as_addr());
+        if addr == 0 || !addr.is_multiple_of(4) {
             return Err(ZxError::INVALID_ARGS);
         }
         let proc = self.thread.proc();
-        let futex = proc.get_futex(Self::futex_addr(value_ptr.as_addr()));
+        let futex = proc.get_futex(addr);
         let owner_koid = futex.owner().map_or(0u64, |t| t.id());
         koid.write(owner_koid)?;
         Ok(())
@@ -247,12 +248,12 @@ impl Syscall<'_> {
     /// Wake one waiter and transfer ownership of the futex to it.
     pub fn sys_futex_wake_single_owner(&self, value_ptr: UserInPtr<AtomicI32>) -> ZxResult {
         info!("futex.wake_single_owner: value_ptr={:?}", value_ptr);
-        if value_ptr.is_null() || !value_ptr.as_addr().is_multiple_of(4) {
+        let addr = Self::futex_addr(value_ptr.as_addr());
+        if addr == 0 || !addr.is_multiple_of(4) {
             return Err(ZxError::INVALID_ARGS);
         }
         let proc = self.thread.proc();
-        proc.get_futex(Self::futex_addr(value_ptr.as_addr()))
-            .wake_single_owner();
+        proc.get_futex(addr).wake_single_owner();
         Ok(())
     }
 }
