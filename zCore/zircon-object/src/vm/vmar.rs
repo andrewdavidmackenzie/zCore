@@ -3004,7 +3004,22 @@ impl VmMapping {
             let start = offset.max(vmo_offset_pages);
             let end = (vmo_offset_pages + inner.size / PAGE_SIZE).min(offset + len);
             if !(start..end).is_empty() {
-                let mut pg_table = self.page_table.lock();
+                // Never block on the page-table mutex from this path: it
+                // runs during VMO commit, which on aarch64/riscv may be
+                // inside the ThreadSwitchFuture poll's IrqLock (an
+                // interrupt-disabled critical section). A contended
+                // KernelMutex there is the #862 nested-spin panic
+                // (irq_lock site task/thread.rs:1966). Deferring is
+                // safe: the queue drains before task dispatch and the
+                // `true` return makes the caller hold any removed
+                // frames until then.
+                let mut pg_table = match self.page_table.try_lock() {
+                    Some(guard) => guard,
+                    None => {
+                        defer_range_change(self, offset, len, op);
+                        return true;
+                    }
+                };
                 if matches!(op, RangeChangeOp::Unmap) {
                     // One batched range unmap: clears every PTE with only
                     // local flushes and issues ONE cross-CPU shootdown for
