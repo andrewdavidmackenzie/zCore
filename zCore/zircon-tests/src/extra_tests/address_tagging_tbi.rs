@@ -34,6 +34,27 @@ const ZX_ARM64_FEATURE_ADDRESS_TAGGING_TBI: u32 = 1 << 0;
 
 // ── Helper functions ───────────────────────────────────────────────
 
+/// Canonical top byte of zCore's kernel half (`0xffff_0000_...`).
+///
+/// These tests are the in-kernel port of a userspace test, so the
+/// "user" memory they touch is kernel memory: its canonical top byte is
+/// `0xff`, not `0x00`. A pointer is *untagged* when its top byte is the
+/// canonical one for its half.
+const KERNEL_TOP_BYTE: u64 = 0xff;
+
+/// True when `ptr` carries no tag: bits [63:56] are the canonical top
+/// byte for its half (`0x00` user, `0xff` kernel).
+fn is_untagged(ptr: usize) -> bool {
+    let top = (ptr as u64) >> TAG_SHIFT;
+    top == 0 || top == KERNEL_TOP_BYTE
+}
+
+/// True when `ptr` lives in the kernel half of zCore's address space
+/// (bits [55:48] are all ones once the tag byte is masked off).
+fn is_kernel_half(ptr: usize) -> bool {
+    ((ptr as u64 & !TAG_MASK) >> 48) & 0xff == KERNEL_TOP_BYTE
+}
+
 /// Add a tag to an address if it doesn't already have one.
 /// Optionally override the tag with `new_tag`.
 ///
@@ -43,20 +64,40 @@ fn add_tag_if_needed(ptr: usize, new_tag: Option<u8>) -> usize {
     if let Some(tag) = new_tag {
         // Add or overwrite the tag.
         ((tag as u64) << TAG_SHIFT | (ptr64 & !TAG_MASK)) as usize
-    } else if ptr64 & TAG_MASK != 0 {
+    } else if !is_untagged(ptr) {
         // Already tagged.
         ptr
     } else {
-        // Add default test tag.
-        ((TEST_TAG as u64) << TAG_SHIFT | ptr64) as usize
+        // Add default test tag. The canonical top byte must be masked
+        // off first: for an in-kernel address it is 0xff, and OR-ing the
+        // tag into it would keep 0xff (`0xab | 0xff == 0xff`).
+        (((TEST_TAG as u64) << TAG_SHIFT) | (ptr64 & !TAG_MASK)) as usize
     }
 }
 
-/// Remove the tag from an address.
+/// Remove the tag from an address (pure mask).
 ///
-/// C++ equivalent: `RemoveTag(uintptr_t ptr)`.
+/// C++ equivalent: `RemoveTag(uintptr_t ptr)`. For a kernel-half
+/// address this also drops the canonical `0xff` top byte — which is
+/// exactly what the kernel does to the FAR of an instruction abort
+/// (`TopByteIgnoreTests.InstructionAbortNoTag`).
 fn remove_tag(ptr: usize) -> usize {
     (ptr as u64 & !TAG_MASK) as usize
+}
+
+/// Inverse of `add_tag_if_needed` for a *kernel* pointer: strips the tag
+/// and restores the canonical `0xff` top byte of the kernel half.
+///
+/// The C++ test round-trips user pointers, where the canonical top byte
+/// is 0x00 and `RemoveTag` is enough. In-kernel the pointers are kernel
+/// ones, so the round-trip needs the canonical byte back.
+fn untag_pointer(ptr: usize) -> usize {
+    let masked = remove_tag(ptr);
+    if is_kernel_half(ptr) {
+        masked | (TAG_MASK as usize)
+    } else {
+        masked
+    }
 }
 
 /// Check whether TBI is supported by querying `VdsoConstants.features.address_tagging`.
@@ -101,15 +142,34 @@ fn address_tagging_get_system_features_a_arch64() {
         return;
     }
 
-    // TBI is supported — verify we can dereference a tagged pointer.
-    // C++ does: int val = 0; DerefTaggedPtr(AddTagIfNeeded(&val)); ASSERT_EQ(val, 1);
+    // The C++ test then dereferences a tagged pointer:
+    //   int val = 0; DerefTaggedPtr(AddTagIfNeeded(&val)); ASSERT_EQ(val, 1);
+    // That is an EL0 property: TBI0 applies to EL0 accesses only, and
+    // zCore deliberately does not enable TBI1 (the kernel must not
+    // silently ignore tags on kernel pointers). Dereferencing a tagged
+    // kernel address from this in-kernel test would therefore be an
+    // invalid operation, not a test of TBI. The EL0 dereference is
+    // covered by the C++ core-tests suite, which runs it in a user
+    // process (`TopByteIgnoreTests.AddressTaggingGetSystemFeaturesAArch64`
+    // is one of the passing TBI tests). Here we pin the tag arithmetic
+    // the rest of this module relies on.
     let mut val: i32 = 0;
-    let tagged_ptr = add_tag_if_needed(&mut val as *mut i32 as usize, None);
-    // Safety: TBI is supported, so the hardware ignores the top byte.
-    unsafe {
-        *(tagged_ptr as *mut i32) = 1;
-    }
-    assert_eq!(val, 1);
+    let ptr = &mut val as *mut i32 as usize;
+    let tagged_ptr = add_tag_if_needed(ptr, None);
+    assert_ne!(
+        tagged_ptr, ptr,
+        "AddTagIfNeeded must set the tag byte of {ptr:#x}"
+    );
+    assert_eq!(
+        (tagged_ptr as u64) >> TAG_SHIFT,
+        TEST_TAG as u64,
+        "tag byte should be TEST_TAG"
+    );
+    assert_eq!(
+        untag_pointer(tagged_ptr),
+        ptr,
+        "untagging must restore the original address"
+    );
 }
 
 /// C++: TEST(TopByteIgnoreTests, VmarTaggedAddress)
@@ -139,7 +199,10 @@ fn vmar_tagged_address() {
     let root_vmar = proc.vmar();
 
     let buff: [u8; 4] = [1, 2, 3, 4];
-    let vmo_size = buff.len();
+    // C++ maps `zx_system_get_page_size()` bytes; a mapping must be
+    // page-aligned, so map the whole (one-page) VMO rather than the
+    // 4-byte test buffer's length.
+    let vmo_size = PAGE_SIZE;
 
     // Create VMO.
     let vmo = VmObject::new_paged(1);
@@ -168,16 +231,12 @@ fn vmar_tagged_address() {
 
     // Verify addresses are untagged.
     // C++: auto IsUntagged = [](uintptr_t ptr) { return (ptr >> kTagShift) == 0; };
-    assert_eq!(
-        (vmar_addr as u64) >> TAG_SHIFT,
-        0,
-        "vmar_addr should be untagged"
-    );
-    assert_eq!(
-        (map_addr as u64) >> TAG_SHIFT,
-        0,
-        "map_addr should be untagged"
-    );
+    //
+    // In-kernel the returned addresses are kernel-half pointers, whose
+    // canonical top byte is 0xff — so "untagged" means "canonical top
+    // byte for its half", not "top byte zero".
+    assert!(is_untagged(vmar_addr), "vmar_addr should be untagged");
+    assert!(is_untagged(map_addr), "map_addr should be untagged");
 
     // Write via VMO.
     vmo.write(0, &buff).unwrap();
@@ -333,7 +392,7 @@ fn tagged_far_watchpoint() {
     let tagged_ptr = add_tag_if_needed(watched_addr, None);
 
     // Verify tag/untag relationship.
-    assert_eq!(remove_tag(tagged_ptr), watched_addr);
+    assert_eq!(untag_pointer(tagged_ptr), watched_addr);
     assert_ne!(
         tagged_ptr, watched_addr,
         "tagged ptr should differ from original"
@@ -400,9 +459,9 @@ fn futex_wait_wake() {
         let owner_addr = add_tag_if_needed(base_addr, Some(get_owner_tag));
 
         // All three tagged addresses should map to the same untagged address.
-        assert_eq!(remove_tag(wait_addr), base_addr);
-        assert_eq!(remove_tag(wake_addr), base_addr);
-        assert_eq!(remove_tag(owner_addr), base_addr);
+        assert_eq!(untag_pointer(wait_addr), base_addr);
+        assert_eq!(untag_pointer(wake_addr), base_addr);
+        assert_eq!(untag_pointer(owner_addr), base_addr);
     };
 
     // C++ calls:
@@ -464,8 +523,8 @@ fn vmm_page_fault_handler_data_abort() {
         )
         .unwrap();
 
-    // Verify the mapping is untagged.
-    assert_eq!((mapping_addr as u64) >> TAG_SHIFT, 0);
+    // Verify the mapping is untagged (canonical top byte for its half).
+    assert!(is_untagged(mapping_addr), "mapping should be untagged");
 
     // On real hardware with TBI, the test would:
     // 1. Write 42 to the mapped address
@@ -512,7 +571,7 @@ fn instruction_abort_no_tag() {
     let user_pc = &K_UDF0 as *const u32 as usize;
     let tagged_user_pc = add_tag_if_needed(user_pc, None);
     // The FAR should be the *untagged* address for instruction aborts.
-    assert_eq!(remove_tag(tagged_user_pc), user_pc);
+    assert_eq!(untag_pointer(tagged_user_pc), user_pc);
 
     // Test case 2: tagged kernel address.
     // C++: const uintptr_t tagged_kernel = 0xffff'ffff'ffff'fff0;
