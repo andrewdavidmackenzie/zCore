@@ -107,7 +107,19 @@ pub(crate) fn vdso_constants_template() -> VdsoConstants {
             },
             hw_breakpoint_count: 0,
             hw_watchpoint_count: 0,
-            address_tagging: 0,
+            // aarch64 enables TCR_EL1.TBI0 (top-byte ignore for user
+            // addresses), so report the TBI feature. Fuchsia's
+            // zx_system_get_features(ADDRESS_TAGGING) contract.
+            address_tagging: {
+                #[cfg(target_arch = "aarch64")]
+                {
+                    1
+                }
+                #[cfg(not(target_arch = "aarch64"))]
+                {
+                    0
+                }
+            },
             vm: 0,
         },
         dcache_line_size: 64,

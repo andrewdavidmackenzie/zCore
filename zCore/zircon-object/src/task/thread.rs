@@ -118,6 +118,10 @@ enum SuspendWait {
 
 #[derive(Default)]
 pub struct ThreadInner {
+    /// aarch64: user-programmed hardware watchpoints (DBGWCR, DBGWVR).
+    #[cfg(all(target_arch = "aarch64", target_os = "none"))]
+    debug_wps: [(u64, u64); 16],
+
     /// Thread context
     ///
     /// It will be taken away when running this thread.
@@ -796,6 +800,31 @@ impl Thread {
             }
             return Err(ZxError::BAD_STATE);
         }
+        // aarch64 debug state: expose the ESR/FAR of the current
+        // exception (far/esr/counts). The struct is Fuchsia's
+        // zx_arm64_thread_state_debug_regs_t (528 bytes).
+        #[cfg(all(target_arch = "aarch64", target_os = "none"))]
+        if matches!(kind, ThreadStateKind::Debug) {
+            const DEBUG_SIZE: usize = 528;
+            if buf.len() < DEBUG_SIZE {
+                return Err(ZxError::BUFFER_TOO_SMALL);
+            }
+            let mut out = [0u8; DEBUG_SIZE];
+            for (i, (wcr, wvr)) in inner.debug_wps.iter().enumerate() {
+                let base = 256 + i * 16;
+                out[base..base + 4].copy_from_slice(&(*wcr as u32).to_ne_bytes());
+                out[base + 8..base + 16].copy_from_slice(&wvr.to_ne_bytes());
+            }
+            if let Some(exception) = inner.exception.as_ref() {
+                let report = exception.report();
+                out[512..520].copy_from_slice(&report.arch_far().to_ne_bytes()); // far
+                out[520..524].copy_from_slice(&report.arch_esr().to_ne_bytes());
+                // esr
+            }
+            // hw_bps_count / hw_wps_count: 0 (none exposed by this port).
+            buf[..DEBUG_SIZE].copy_from_slice(&out);
+            return Ok(DEBUG_SIZE);
+        }
         let context = inner.context.as_ref().ok_or(ZxError::BAD_STATE)?;
         context.read_state(kind, buf)
     }
@@ -809,6 +838,23 @@ impl Thread {
                 return Err(ZxError::NOT_SUPPORTED);
             }
             return Err(ZxError::BAD_STATE);
+        }
+        // aarch64 debug state: store the watchpoint registers, which are
+        // programmed into DBGWCR/DBGWVR around user-mode execution. The
+        // fault FAR/ESR are read-only.
+        #[cfg(all(target_arch = "aarch64", target_os = "none"))]
+        if matches!(kind, ThreadStateKind::Debug) {
+            const DEBUG_SIZE: usize = 528;
+            if buf.len() < DEBUG_SIZE {
+                return Err(ZxError::BUFFER_TOO_SMALL);
+            }
+            for (i, slot) in inner.debug_wps.iter_mut().enumerate() {
+                let base = 256 + i * 16;
+                let wcr = u32::from_ne_bytes(buf[base..base + 4].try_into().unwrap());
+                let wvr = u64::from_ne_bytes(buf[base + 8..base + 16].try_into().unwrap());
+                *slot = (wcr as u64, wvr);
+            }
+            return Ok(());
         }
         let context = inner.context.as_mut().ok_or(ZxError::BAD_STATE)?;
         let result = context.write_state(kind, buf);
@@ -843,6 +889,12 @@ impl Thread {
     }
 
     /// Get the thread's information.
+    /// aarch64: the user-programmed hardware watchpoints (DBGWCR, DBGWVR).
+    #[cfg(all(target_arch = "aarch64", target_os = "none"))]
+    pub fn debug_watchpoints(&self) -> [(u64, u64); 16] {
+        self.inner.lock().debug_wps
+    }
+
     pub fn get_thread_info(&self) -> ThreadInfo {
         let inner = self.inner.lock();
         ThreadInfo {

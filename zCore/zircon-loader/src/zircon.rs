@@ -854,6 +854,46 @@ fn thread_fn(thread: CurrentThread) -> Pin<Box<dyn Future<Output = ()> + Send + 
     Box::pin(run_user(thread))
 }
 
+/// aarch64: program guest hardware watchpoints into DBGWCR/DBGWVR.
+#[cfg(all(target_arch = "aarch64", target_os = "none"))]
+fn program_watchpoints(wps: &[(u64, u64); 16]) {
+    for (i, &(wcr, wvr)) in wps.iter().enumerate().take(4) {
+        // SAFETY: writing the architected per-thread debug registers from
+        // EL1; the caller is about to enter user mode on this CPU.
+        unsafe {
+            match i {
+                0 => {
+                    core::arch::asm!("msr dbgwcr0_el1, {wcr}", "msr dbgwvr0_el1, {wvr}", wcr = in(reg) wcr, wvr = in(reg) wvr)
+                }
+                1 => {
+                    core::arch::asm!("msr dbgwcr1_el1, {wcr}", "msr dbgwvr1_el1, {wvr}", wcr = in(reg) wcr, wvr = in(reg) wvr)
+                }
+                2 => {
+                    core::arch::asm!("msr dbgwcr2_el1, {wcr}", "msr dbgwvr2_el1, {wvr}", wcr = in(reg) wcr, wvr = in(reg) wvr)
+                }
+                _ => {
+                    core::arch::asm!("msr dbgwcr3_el1, {wcr}", "msr dbgwvr3_el1, {wvr}", wcr = in(reg) wcr, wvr = in(reg) wvr)
+                }
+            }
+        }
+    }
+    core::sync::atomic::compiler_fence(core::sync::atomic::Ordering::SeqCst);
+}
+
+/// aarch64: disable guest watchpoints on return from user mode.
+#[cfg(all(target_arch = "aarch64", target_os = "none"))]
+fn clear_watchpoints() {
+    // SAFETY: same contract as program_watchpoints.
+    unsafe {
+        core::arch::asm!(
+            "msr dbgwcr0_el1, xzr",
+            "msr dbgwcr1_el1, xzr",
+            "msr dbgwcr2_el1, xzr",
+            "msr dbgwcr3_el1, xzr",
+        );
+    }
+}
+
 async fn run_user(thread: CurrentThread) {
     hal_impl::thread::set_current_thread(Some(thread.inner()));
     if thread.is_first_thread() {
@@ -891,7 +931,11 @@ async fn run_user(thread: CurrentThread) {
         // The code will enter a magic zone from here.
         // `enter_uspace` will be executed into a wrapped library where context switching takes place.
         // The details are available in the `trapframe` crate on crates.io.
+        #[cfg(all(target_arch = "aarch64", target_os = "none"))]
+        program_watchpoints(&thread.inner().debug_watchpoints());
         ctx.enter_uspace();
+        #[cfg(all(target_arch = "aarch64", target_os = "none"))]
+        clear_watchpoints();
 
         // Back from the userspace: the trap reason is fresh here.
         let trap_reason = ctx.trap_reason();
@@ -1173,6 +1217,11 @@ async fn handler_user_trap(
         TrapReason::PageFault(vaddr, flags) => {
             EXCEPTIONS_PGFAULT.add(1);
             trace!("page fault from user mode @ {:#x}({:?})", vaddr, flags);
+            // aarch64 TBI0: the hardware reports the faulting address with
+            // its top-byte tag; resolve the mapping at the untagged address
+            // (the exception report keeps the raw FAR_EL1 for debuggers).
+            #[cfg(target_arch = "aarch64")]
+            let vaddr = vaddr & !(0xffusize << 56);
             let vmar = thread.proc().vmar();
             match vmar.handle_page_fault(vaddr, flags) {
                 Ok(()) => Ok(()),

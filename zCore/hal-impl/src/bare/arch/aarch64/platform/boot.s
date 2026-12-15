@@ -169,6 +169,7 @@ _boot:
      * EPD0  = 0 (Enable TTBR0 walks, bit[7])
      * EPD1  = 0 (Enable TTBR1 walks, bit[23])
      * IPS   = 0b010 (40-bit PA, bits[34:32])
+     * TBI0  = 1 (Top Byte Ignore for TTBR0/user addresses, bit[37])
      *
      * T0SZ = 16:      0x10
      * IRGN0 = 01:     0x100
@@ -184,7 +185,7 @@ _boot:
      *
      * Total: 0x2_B510_3510
      */
-    ldr     x0, =0x00000002B5103510
+    ldr     x0, =0x00000022B5103510
     msr     tcr_el1, x0
     isb
 
@@ -307,7 +308,7 @@ _secondary_entry:
     isb
 
     /* Configure TCR_EL1 (same as primary) */
-    ldr     x0, =0x00000002B5103510
+    ldr     x0, =0x00000022B5103510
     msr     tcr_el1, x0
     isb
 
