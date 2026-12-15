@@ -562,3 +562,53 @@ pub fn run_baremetal() {
     contiguous_alloc_freed_per_page();
     frame_alloc_never_overlaps_live();
 }
+
+/// Coalescing check for the allocator the kernel actually uses on every
+/// bare-metal arch after #523: `buddy_system_allocator`.
+#[cfg(all(test, not(target_os = "none")))]
+mod host_buddy_system_coalesce {
+    use buddy_system_allocator::Heap;
+    use core::alloc::Layout;
+    extern crate std;
+
+    const PAGE: usize = 4096;
+
+    #[test]
+    fn frees_coalesce_buddies() {
+        let layout = Layout::from_size_align(PAGE, PAGE).unwrap();
+        let big = Layout::from_size_align(2 * PAGE, PAGE).unwrap();
+        let space = std::vec![0u8; 3 * PAGE];
+        let base = (space.as_ptr() as usize + PAGE - 1) & !(PAGE - 1);
+
+        let mut heap = Heap::<32>::new();
+        // SAFETY: test-only; a page-aligned 8 KiB arena inside `space`.
+        unsafe {
+            heap.add_to_heap(base, base + 2 * PAGE);
+        }
+
+        for _ in 0..8 {
+            // SAFETY: test-only; arena is 8 KiB.
+            let a = unsafe { heap.alloc(layout).expect("first 4K") };
+            let b = unsafe { heap.alloc(layout).expect("second 4K") };
+            assert_eq!(
+                (a.as_ptr() as usize) ^ (b.as_ptr() as usize),
+                PAGE,
+                "the two 4K allocations must be buddies"
+            );
+            // SAFETY: both blocks came from this heap.
+            unsafe {
+                heap.dealloc(a, layout);
+                heap.dealloc(b, layout);
+            }
+            // Only possible if the two 4K blocks coalesced.
+            let all = unsafe { heap.alloc(big).expect("8K after freeing both buddies") };
+            assert_eq!(
+                all.as_ptr() as usize,
+                base,
+                "coalesced block must start at the arena base"
+            );
+            // SAFETY: block came from this heap.
+            unsafe { heap.dealloc(all, big) };
+        }
+    }
+}
