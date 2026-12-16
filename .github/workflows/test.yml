@@ -85,11 +85,12 @@ jobs:
         if: runner.os == 'macOS' && steps.cache-musl.outputs.cache-hit != 'true'
         run: |
           export HOMEBREW_NO_AUTO_UPDATE=1
-          locks="$(brew --prefix)/var/homebrew/locks"
-          if [ -L "$locks" ] || { [ -e "$locks" ] && [ ! -d "$locks" ]; }; then
-            rm -f "$locks"
-          fi
-          mkdir -p "$locks"
+          # Isolate Homebrew's temp dir and clear stale lock state; the
+          # hosted runners otherwise hit
+          #   Errno::EEXIST: File exists @ dir_s_mkdir - .../var/homebrew/locks
+          # while applying formula patches.
+          export HOMEBREW_TEMP="$(mktemp -d)"
+          rm -rf "$(brew --prefix)/var/homebrew/locks"
           make config || make config
 
       - name: Restore musl-cross symlinks (macOS)
