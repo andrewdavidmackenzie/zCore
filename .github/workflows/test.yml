@@ -83,7 +83,14 @@ jobs:
 
       - name: Install cross-compilation toolchain (macOS)
         if: runner.os == 'macOS' && steps.cache-musl.outputs.cache-hit != 'true'
-        run: make config
+        run: |
+          export HOMEBREW_NO_AUTO_UPDATE=1
+          locks="$(brew --prefix)/var/homebrew/locks"
+          if [ -L "$locks" ] || { [ -e "$locks" ] && [ ! -d "$locks" ]; }; then
+            rm -f "$locks"
+          fi
+          mkdir -p "$locks"
+          make config || make config
 
       - name: Restore musl-cross symlinks (macOS)
         if: runner.os == 'macOS' && steps.cache-musl.outputs.cache-hit == 'true'
