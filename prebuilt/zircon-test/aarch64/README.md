@@ -43,8 +43,10 @@ that use Fuchsia's fixed `VDSO_SYSCALL_*` offsets (e.g.
 
 - Base: `../fuchsia` (`apple-t8122`) revision `05738a03cac8`, product
   `core.qemu-arm64-balanced` (balanced).
-- zCore patch: `ae53bdea8482`..`aaf6694f9dc9` (both documented TCG-environment skips, approved) on `andrewdavidmackenzie/fuchsia` branch
-  `zcore/skip-spmisalignment-tcg` (PR #8). It skips
+- zCore patch: `ae53bdea8482`..`aaf6694f9dc9` (both documented TCG-environment
+  skips, approved), merged into `apple-t8122` as `7972b885b04a` via
+  `andrewdavidmackenzie/fuchsia` PR #8. The prebuilt's tree matches the merged
+  branch tip (re-import from `apple-t8122` rather than the side branch). It skips
   `ExceptionsTest.SPMisalignment`: QEMU TCG deliberately omits the
   `SCTLR_EL1.SA0` stack-pointer alignment check, so the test can only
   pass under KVM or on real aarch64 hardware. QEMU's
