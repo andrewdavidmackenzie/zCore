@@ -1075,21 +1075,17 @@ fn apply_deferred_delivery(
 ) -> bool {
     let mut inner = interrupt.inner.lock();
     // A destroy, or a bind() that already queued from Triggered, wins.
-    if matches!(inner.state, InterruptState::Destroy) {
-        return true;
-    }
-    if matches!(inner.state, InterruptState::NeedAck) {
-        // #1045 hardening: a packet is already queued, but THIS trigger
-        // must not evaporate. The line is already masked (IRQ context,
-        // handle_interrupt), so the only future delivery is ack()'s
-        // re-trigger path — which consumes `inner.timestamp`. Record
-        // it so the pending trigger survives; without this, a trigger
-        // arriving between the previous packet's push and its ack is
-        // silently dropped with nothing left to re-arm the line.
-        if inner.timestamp == 0 {
-            inner.timestamp = timestamp;
-        }
-        inner.trigger_timestamp = timestamp;
+    if matches!(
+        inner.state,
+        InterruptState::Destroy | InterruptState::NeedAck
+    ) {
+        // #1050 review (CodeRabbit): a deferred record coalesces the
+        // shared `inner.timestamp` captured at IRQ time. Reaching here
+        // with NeedAck means a packet for that same generation was
+        // already queued (by a prior record's apply or by ack()'s
+        // re-trigger) — restoring the timestamp would re-deliver it.
+        // The drop is correct: the driver drains all pending
+        // completions from the ring when it processes any packet.
         return true;
     }
     let Some(port) = inner.port.clone() else {
