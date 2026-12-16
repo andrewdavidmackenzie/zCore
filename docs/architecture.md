@@ -181,16 +181,23 @@ See [#78](https://github.com/andrewdavidmackenzie/zCore/issues/78).
   tables
 - `src/platform/x86/` -- x86_64 boot via `bootloader` crate (BIOS)
 - `src/platform/libos/` -- Library OS mode (runs as host userspace process)
-- `src/handler.rs` -- Frame alloc/dealloc, page fault handling
-- `src/memory.rs` / `src/memory_x86_64.rs` -- Architecture-specific allocators
+- `hal-impl/src/bare/memory.rs` -- heap + physical-frame allocators
 
-Yes, both are used. `memory.rs` (aarch64/riscv64) provides a UNIFIED buddy
-allocator (`customizable-buddy`) that serves as both `#[global_allocator]`
-(heap for Vec, Box, etc.) AND the physical frame allocator. `memory_x86_64.rs`
-uses TWO separate allocators: `buddy_system_allocator` for the heap and
-`bitmap-allocator` for frame tracking. The per-arch split exists because x86_64 gets memory info
-from UEFI (bitmap-friendly) while aarch64/riscv64 discover memory at runtime
-(buddy-friendly).
+All bare-metal architectures use the same pair: `bitmap-allocator` for
+physical frames (initialized from the memory map; UEFI on x86_64, device
+tree/runtime regions on aarch64/riscv64) and `buddy_system_allocator` for
+the kernel heap (`#[global_allocator]`). The pools are separate: frames
+come from direct-mapped physical regions, the heap is a static arena
+(128 MiB x86_64, 64 MiB aarch64/riscv64).
+
+aarch64/riscv64 previously used a unified `customizable-buddy` heap for
+both frames and kernel objects. Its per-order free lists are ordered,
+so every free/split is O(list length); with the unified pool serving
+frame traffic too, the minimum-order lists grew to tens of thousands of
+blocks and boots stalled for minutes under TCG. The bitmap +
+`buddy_system_allocator` pair has O(1) allocation and a separate,
+bounded heap; aarch64 core boots now reach DHCP in ~35 s instead of
+~350–500 s (and without the intermittent multi-minute stalls).
 
 
 - `src/fs.rs` -- Rootfs/ZBI initialization
