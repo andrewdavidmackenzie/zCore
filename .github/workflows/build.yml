@@ -33,6 +33,9 @@ jobs:
           path: /opt/homebrew/Cellar/musl-cross
           key: musl-cross-${{ runner.os }}-${{ runner.arch }}-v0.9.11
 
+      - name: Patch musl-cross config.sub source
+        run: .github/scripts/patch-musl-cross-config-sub.sh
+
       - name: Install cross-compilation toolchain
         if: steps.cache-musl.outputs.cache-hit != 'true'
         run: make config
