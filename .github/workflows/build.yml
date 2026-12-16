@@ -47,6 +47,9 @@ jobs:
         # locks) unless sandbox.rb is patched.
         run: .github/scripts/patch-homebrew-sandbox.sh
 
+      - name: Patch musl-cross config.sub source
+        run: .github/scripts/patch-musl-cross-config-sub.sh
+
       - name: Install cross-compilation toolchain
         if: steps.cache-musl.outputs.cache-hit != 'true'
         run: |
