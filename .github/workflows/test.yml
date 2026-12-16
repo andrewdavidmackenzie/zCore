@@ -75,11 +75,21 @@ jobs:
         uses: actions/cache@v4
         with:
           path: /opt/homebrew/Cellar/musl-cross
-          key: musl-cross-${{ runner.os }}-${{ runner.arch }}-v0.9.11
+          key: musl-cross-${{ runner.os }}-${{ runner.arch }}-v0.9.11-r2
+
+      - name: Patch musl-cross formula (macOS)
+        if: runner.os == 'macOS'
+        run: .github/scripts/patch-musl-cross-config-sub.sh
+
+      - name: Patch Homebrew install sandbox (macOS)
+        if: runner.os == 'macOS' && steps.cache-musl.outputs.cache-hit != 'true'
+        run: .github/scripts/patch-homebrew-sandbox.sh
 
       - name: Install cross-compilation toolchain (macOS)
         if: runner.os == 'macOS' && steps.cache-musl.outputs.cache-hit != 'true'
-        run: make config
+        run: |
+          export HOMEBREW_NO_AUTO_UPDATE=1
+          make config
 
       - name: Restore musl-cross symlinks (macOS)
         if: runner.os == 'macOS' && steps.cache-musl.outputs.cache-hit == 'true'
@@ -507,11 +517,21 @@ jobs:
         uses: actions/cache@v4
         with:
           path: /opt/homebrew/Cellar/musl-cross
-          key: musl-cross-${{ runner.os }}-${{ runner.arch }}-v0.9.11
+          key: musl-cross-${{ runner.os }}-${{ runner.arch }}-v0.9.11-r2
+
+      - name: Patch musl-cross formula (macOS)
+        if: steps.cache-musl.outputs.cache-hit != 'true'
+        run: .github/scripts/patch-musl-cross-config-sub.sh
+
+      - name: Patch Homebrew install sandbox (macOS)
+        if: steps.cache-musl.outputs.cache-hit != 'true'
+        run: .github/scripts/patch-homebrew-sandbox.sh
 
       - name: Install cross-compilation toolchain (macOS)
         if: steps.cache-musl.outputs.cache-hit != 'true'
-        run: make config
+        run: |
+          export HOMEBREW_NO_AUTO_UPDATE=1
+          make config
 
       - name: Restore musl-cross symlinks (macOS)
         if: steps.cache-musl.outputs.cache-hit == 'true'
