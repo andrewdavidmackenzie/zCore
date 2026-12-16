@@ -36,6 +36,10 @@ jobs:
       - name: Patch musl-cross formula
         run: .github/scripts/patch-musl-cross-config-sub.sh
 
+      - name: Ensure Homebrew lock directory
+        if: steps.cache-musl.outputs.cache-hit != 'true'
+        run: .github/scripts/fix-homebrew-locks.sh
+
       - name: Install cross-compilation toolchain
         if: steps.cache-musl.outputs.cache-hit != 'true'
         run: |

@@ -81,6 +81,10 @@ jobs:
         if: runner.os == 'macOS'
         run: .github/scripts/patch-musl-cross-config-sub.sh
 
+      - name: Ensure Homebrew lock directory (macOS)
+        if: runner.os == 'macOS' && steps.cache-musl.outputs.cache-hit != 'true'
+        run: .github/scripts/fix-homebrew-locks.sh
+
       - name: Install cross-compilation toolchain (macOS)
         if: runner.os == 'macOS' && steps.cache-musl.outputs.cache-hit != 'true'
         run: |
@@ -518,6 +522,10 @@ jobs:
       - name: Patch musl-cross formula (macOS)
         if: steps.cache-musl.outputs.cache-hit != 'true'
         run: .github/scripts/patch-musl-cross-config-sub.sh
+
+      - name: Ensure Homebrew lock directory (macOS)
+        if: steps.cache-musl.outputs.cache-hit != 'true'
+        run: .github/scripts/fix-homebrew-locks.sh
 
       - name: Install cross-compilation toolchain (macOS)
         if: steps.cache-musl.outputs.cache-hit != 'true'
