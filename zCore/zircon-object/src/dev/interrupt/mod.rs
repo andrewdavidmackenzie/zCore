@@ -1075,10 +1075,21 @@ fn apply_deferred_delivery(
 ) -> bool {
     let mut inner = interrupt.inner.lock();
     // A destroy, or a bind() that already queued from Triggered, wins.
-    if matches!(
-        inner.state,
-        InterruptState::Destroy | InterruptState::NeedAck
-    ) {
+    if matches!(inner.state, InterruptState::Destroy) {
+        return true;
+    }
+    if matches!(inner.state, InterruptState::NeedAck) {
+        // #1045 hardening: a packet is already queued, but THIS trigger
+        // must not evaporate. The line is already masked (IRQ context,
+        // handle_interrupt), so the only future delivery is ack()'s
+        // re-trigger path — which consumes `inner.timestamp`. Record
+        // it so the pending trigger survives; without this, a trigger
+        // arriving between the previous packet's push and its ack is
+        // silently dropped with nothing left to re-arm the line.
+        if inner.timestamp == 0 {
+            inner.timestamp = timestamp;
+        }
+        inner.trigger_timestamp = timestamp;
         return true;
     }
     let Some(port) = inner.port.clone() else {

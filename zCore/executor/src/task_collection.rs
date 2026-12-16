@@ -467,6 +467,32 @@ impl TaskCollection {
         }
     }
 
+    /// #1045 lost-wake fix: are there actionable (non-borrowed,
+    /// non-dropped) notified bits pending right now? The pre-halt retry
+    /// in the executor's idle path defers-and-restores bits that arrive
+    /// for mid-poll (borrowed) slots; if the poll has since returned,
+    /// those restored bits are actionable but were not consumed by the
+    /// retry's own scan. Halting with such bits set strands the waiter
+    /// (its oneshot handler is gone) — the #1045 stall. The idle path
+    /// calls this instead of halting.
+    pub fn has_actionable_notifications(&self) -> bool {
+        for priority in 0..MAX_PRIORITY {
+            let inner = self.get_mut_inner(priority);
+            for page in inner.pages.iter() {
+                let notified = page.peek_notified();
+                if notified == 0 {
+                    continue;
+                }
+                let borrowed = page.peek_borrowed();
+                let dropped = page.peek_dropped();
+                if notified & !borrowed & !dropped != 0 {
+                    return true;
+                }
+            }
+        }
+        false
+    }
+
     /// Scan waker pages for notifications and dropped tasks.
     /// Feeds notified tasks into the scheduler and removes dropped ones.
     fn scan_notifications(&self) {
