@@ -11,12 +11,10 @@ jobs:
   # the clippy job which does fmt + clippy (superset of build).
 
   bare-metal:
-    name: Bare-metal ${{ matrix.arch }} (macOS)
-    # Fork PRs use a hosted-only label; other macOS runs can use any
-    # runner with the macos-latest label (hosted or self-hosted).
-    runs-on: ${{ (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository) && 'macos-26' || 'macos-latest' }}
+    name: Bare-metal ${{ matrix.arch }} (macos-latest)
     # Ubuntu bare-metal builds are covered by boot/zircon tests in test.yml.
     # Keep macOS to validate cross-compilation on a different toolchain.
+    runs-on: macos-latest
     strategy:
       fail-fast: false
       matrix:
@@ -33,7 +31,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: /opt/homebrew/Cellar/musl-cross
-          key: musl-cross-${{ runner.os }}-${{ runner.arch }}-${{ matrix.arch }}-v0.9.11-r3
+          key: musl-cross-${{ runner.os }}-${{ runner.arch }}-v0.9.11-r3
 
       - name: Patch musl-cross formula
         run: .github/scripts/patch-musl-cross-config-sub.sh
@@ -50,13 +48,18 @@ jobs:
       - name: Patch musl-cross config.sub source
         run: .github/scripts/patch-musl-cross-config-sub.sh
 
+      - name: Install musl-cross tap dependency (macOS)
+        # gnu-sed is required by the tap's formula and is missing from the
+        # runner image. Installed unconditionally: the kernel-headers
+        # fallback can run `make config` on a cache hit, which reinstalls
+        # musl-cross and needs gnu-sed as well.
+        if: runner.os == 'macOS'
+        run: brew install gnu-sed
+
       - name: Install cross-compilation toolchain
         if: steps.cache-musl.outputs.cache-hit != 'true'
         run: |
           export HOMEBREW_NO_AUTO_UPDATE=1
-          # mirrors.kernel.org resets connections at random; make
-          # brew's fetch retry instead of failing the whole lane.
-          export HOMEBREW_CURL_RETRIES=8
           # The musl-cross formula builds GCC from a source tarball
           # fetched from ftpmirror.gnu.org — a flaky download on
           # GitHub's runners (curl verification failures). Retry the
@@ -93,9 +96,7 @@ jobs:
   libos:
     name: LibOS build
     # macOS removed: 3x slower than ubuntu, redundant. See #248.
-    # Fork PRs use a hosted-only label (ubuntu-24.04); other runs can
-    # use any runner with the ubuntu-latest label (hosted or self-hosted).
-    runs-on: ${{ (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository) && 'ubuntu-24.04' || 'ubuntu-latest' }}
+    runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
 
@@ -115,9 +116,7 @@ jobs:
 
   clippy:
     name: Clippy (all targets)
-    # Fork PRs use a hosted-only label (ubuntu-24.04); other runs can
-    # use any runner with the ubuntu-latest label (hosted or self-hosted).
-    runs-on: ${{ (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository) && 'ubuntu-24.04' || 'ubuntu-latest' }}
+    runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
 
@@ -137,9 +136,7 @@ jobs:
 
   hardware-targets:
     name: Hardware targets (build-only)
-    # Fork PRs use a hosted-only label (ubuntu-24.04); other runs can
-    # use any runner with the ubuntu-latest label (hosted or self-hosted).
-    runs-on: ${{ (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository) && 'ubuntu-24.04' || 'ubuntu-latest' }}
+    runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
 
@@ -165,9 +162,7 @@ jobs:
 
   docs:
     name: Documentation build
-    # Fork PRs use a hosted-only label (ubuntu-24.04); other runs can
-    # use any runner with the ubuntu-latest label (hosted or self-hosted).
-    runs-on: ${{ (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository) && 'ubuntu-24.04' || 'ubuntu-latest' }}
+    runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
 
