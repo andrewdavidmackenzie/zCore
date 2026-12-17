@@ -75,7 +75,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: /opt/homebrew/Cellar/musl-cross
-          key: musl-cross-${{ runner.os }}-${{ runner.arch }}-v0.9.11-r3
+          key: musl-cross-${{ runner.os }}-${{ runner.arch }}-boot-v0.9.11-r3
 
       - name: Patch musl-cross formula (macOS)
         if: runner.os == 'macOS'
@@ -536,7 +536,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: /opt/homebrew/Cellar/musl-cross
-          key: musl-cross-${{ runner.os }}-${{ runner.arch }}-v0.9.11-r3
+          key: musl-cross-${{ runner.os }}-${{ runner.arch }}-libc-v0.9.11-r3
 
       - name: Patch musl-cross formula (macOS)
         if: steps.cache-musl.outputs.cache-hit != 'true'
@@ -546,19 +546,6 @@ jobs:
         # Run ALWAYS — see the note above; cache-hit lanes can still
         # reach a source-built formula through the kernel-headers
         # fallback.
-        run: .github/scripts/patch-homebrew-sandbox.sh
-
-      - name: Patch musl-cross formula (macOS)
-        if: runner.os == 'macOS'
-        run: .github/scripts/patch-musl-cross-config-sub.sh
-
-      - name: Patch Homebrew install sandbox (macOS)
-        # ALWAYS: the kernel-headers fallback below can run `make config`,
-        # whose completion branch reinstalls musl-cross — and any
-        # source-built formula dies with the Homebrew 7 lock-dir sandbox
-        # bug (Errno::EEXIST mkdir /opt/homebrew/var/homebrew/locks)
-        # unless sandbox.rb is patched.
-        if: runner.os == 'macOS'
         run: .github/scripts/patch-homebrew-sandbox.sh
 
       - name: Install musl-cross tap dependency (macOS)

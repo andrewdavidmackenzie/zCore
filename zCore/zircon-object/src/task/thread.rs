@@ -2064,7 +2064,17 @@ impl Future for ThreadSwitchFuture {
         #[cfg(target_arch = "x86_64")]
         let ret = self.future.as_mut().poll(cx);
         #[cfg(not(target_arch = "x86_64"))]
-        let ret = self.future.lock().as_mut().poll(cx);
+        let ret = {
+            // #523: mark the poll as preemptible while its only IrqLock is
+            // the thread-future lock, so a page fault can yield to a
+            // preempted KernelMutex holder instead of spinning forever.
+            #[cfg(target_os = "none")]
+            lock::set_preemptible_poll(true);
+            let ret = self.future.lock().as_mut().poll(cx);
+            #[cfg(target_os = "none")]
+            lock::set_preemptible_poll(false);
+            ret
+        };
         hal_impl::thread::set_current_thread(None);
         // Switch back to the kernel page table and clear tracking.
         // This ensures that when we drop(proc), if the page table

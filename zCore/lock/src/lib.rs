@@ -77,6 +77,9 @@ pub use mutex::{set_cpu_id_fn, set_yield_fn, KernelMutex, KernelMutexGuard};
 #[cfg(all(target_os = "none", target_arch = "x86_64"))]
 pub use interrupt::set_gs_depth_ready;
 
+#[cfg(target_os = "none")]
+pub use interrupt::{preemptible_poll, set_preemptible_poll};
+
 cfg_if::cfg_if! {
     if #[cfg(all(target_os = "none", feature = "ticket"))] {
         extern crate alloc;

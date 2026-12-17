@@ -31,7 +31,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: /opt/homebrew/Cellar/musl-cross
-          key: musl-cross-${{ runner.os }}-${{ runner.arch }}-v0.9.11-r3
+          key: musl-cross-${{ runner.os }}-${{ runner.arch }}-${{ matrix.arch }}-v0.9.11-r3
 
       - name: Patch musl-cross formula
         run: .github/scripts/patch-musl-cross-config-sub.sh
