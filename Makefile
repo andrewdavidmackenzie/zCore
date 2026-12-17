@@ -829,6 +829,11 @@ config: setup
 config-macos:
 	@echo "==> Installing musl cross-compiler toolchains (macOS)..."
 	@brew tap FiloSottile/musl-cross 2>/dev/null || true
+	@# The tap's formula requires gnu-sed (/opt/homebrew/opt/gnu-sed);
+	@# GitHub's macOS runner image stopped shipping it, breaking fresh
+	@# installs AND reinstalls with "RuntimeError: gnu-sed not present
+	@# or broken". Install it before the formula needs it (idempotent).
+	@brew list gnu-sed >/dev/null 2>&1 || brew install gnu-sed
 	@# If musl-cross is already installed but missing x86_64 (e.g. from a
 	@# previous install with --without-x86_64), reinstall to pick it up.
 	@# 'brew install' on an already-installed formula does not apply new options.
