@@ -1149,24 +1149,41 @@ impl VmAddressRegion {
         // unmap_inner's recursion — same-type VMAR-tree nesting, the
         // documented parent-before-child discipline, not
         // graph-expressible).
-        let mut locked = lock::lockgraph::Locked::new(self);
-        let mut guard = locked.lock_and::<super::lock_order::VmarInnerLock>().0;
-        let inner = guard.as_mut().ok_or(ZxError::BAD_STATE)?;
-        for vmar in inner.children.drain(..) {
+        // Collect under the lock, then tear down with it released.
+        //
+        // Dropping a `VmMapping`/`VmAddressRegion` Arc runs VMO teardown
+        // (`on_zero_handles`, pager state, frame release) and taking the
+        // page-table lock — all of which can BLOCK (KernelMutex yields
+        // after ~150us of contention). Blocking while holding
+        // `VmarInnerLock` leaves a parked holder: the next page fault on
+        // this CPU then finds the VMAR lock un-releasable and, with
+        // interrupts disabled (aarch64 polls under an IrqLock), panics
+        // with "KernelMutex ... non-releasing holder". Fuchsia never
+        // blocks while holding the aspace lock.
+        //
+        // `mapping.unmap()` still runs here, under the lock: the range
+        // becomes allocatable the moment the mapping leaves `inner`, so
+        // deferring the page-table invalidation to a stale Drop could
+        // unmap whatever new mapping took the range (unmap is idempotent,
+        // so the eventual Drop's unmap is a no-op).
+        let (children, mappings) = {
+            let mut locked = lock::lockgraph::Locked::new(self);
+            let mut guard = locked.lock_and::<super::lock_order::VmarInnerLock>().0;
+            let inner = guard.as_mut().ok_or(ZxError::BAD_STATE)?;
+            let children = core::mem::take(&mut inner.children);
+            let mut mappings = alloc::vec::Vec::with_capacity(inner.mappings.len());
+            for mapping in core::mem::take(&mut inner.mappings) {
+                mapping.unmap();
+                mappings.push(mapping);
+            }
+            *guard = None;
+            (children, mappings)
+        };
+        for vmar in children {
             vmar.destroy_internal()?;
         }
-        for mapping in inner.mappings.drain(..) {
-            // Invalidate page-table entries at removal time, not only
-            // at Drop: a caller may hold an Arc from find_mapping(),
-            // delaying Drop past this VMAR's destruction. The range
-            // becomes allocatable the moment it leaves `inner`, and a
-            // later stale Drop would otherwise unmap whatever new
-            // mapping took the range. unmap() is idempotent — the
-            // eventual Drop's unmap is a no-op.
-            mapping.unmap();
-            drop(mapping);
-        }
-        *guard = None;
+        // Arc drops happen here, with the VMAR lock released.
+        drop(mappings);
         // Eagerly recycle the address space ID for root VMARs so that
         // the host VA range is available for reuse immediately, without
         // waiting for the Arc<VmAddressRegion> to be fully dropped.
