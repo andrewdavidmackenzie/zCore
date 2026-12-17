@@ -231,11 +231,37 @@ run_user:
 
 trap_return:
     # sp points to TrapFrame
+    #
+    # #523: mask interrupts for the whole ELR/SPSR restore + eret sequence.
+    # Otherwise an IRQ taken between the `msr elr_el1`/`msr spsr_el1` writes
+    # and the final `eret` clobbers ELR_EL1/SPSR_EL1 with the interrupt's
+    # own return frame; the eret then resumes user mode at a kernel address
+    # (observed: EL0 at trap_return's `msr spsr_el1`, SPSR=EL0t), which
+    # faults and cascades into an exception-delivery panic. The user's
+    # DAIF bits are restored from SPSR by the eret itself.
+    msr     daifset, #0xf
+
     # skip trap num, don't restore
     add     sp, sp, #16
 
     # elr and spsr
     ldp     x1, x2, [sp], #16
+
+    # #523 tripwire: never return to EL0 at a kernel address. If SPSR says
+    # EL0t (mode 0) and ELR is in the kernel half, panic with both values
+    # instead of faulting in user mode and cascading into the exception
+    # path.
+    and     x3, x2, #0xf
+    cbnz    x3, 1f
+    lsr     x3, x1, #48
+    mov     x4, #0xffff
+    cmp     x3, x4
+    b.ne    1f
+    mov     x0, x1
+    mov     x1, x2
+    b       trapframe_bad_eret
+1:
+
     msr     elr_el1, x1
     msr     spsr_el1, x2
 
