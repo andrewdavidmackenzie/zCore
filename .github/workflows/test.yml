@@ -75,7 +75,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: /opt/homebrew/Cellar/musl-cross
-          key: musl-cross-${{ runner.os }}-${{ runner.arch }}-v0.9.11-r2
+          key: musl-cross-${{ runner.os }}-${{ runner.arch }}-v0.9.11-r3
 
       - name: Patch musl-cross formula (macOS)
         if: runner.os == 'macOS'
@@ -94,10 +94,15 @@ jobs:
       - name: Install musl-cross tap dependency (macOS)
         # The FiloSottile/musl-cross tap's formula requires gnu-sed
         # (/opt/homebrew/opt/gnu-sed); GitHub's macOS runner image
-        # stopped shipping it, breaking fresh (cache-miss) installs
-        # with "RuntimeError: /opt/homebrew/opt/gnu-sed not present
-        # or broken". Install it before the tap's formula needs it.
-        if: runner.os == 'macOS' && steps.cache-musl.outputs.cache-hit != 'true'
+        # stopped shipping it, breaking the install with
+        # "RuntimeError: /opt/homebrew/opt/gnu-sed not present or broken".
+        #
+        # Installed even on a cache HIT: the "Install kernel headers
+        # (macOS, cached)" step below can still call `make config`, whose
+        # completion branch reinstalls musl-cross — and that reinstall
+        # needs gnu-sed too. Gating this on cache-miss made every run with
+        # an incomplete cached toolchain fail in setup (never green).
+        if: runner.os == 'macOS'
         run: brew install gnu-sed
 
       - name: Install cross-compilation toolchain (macOS)
@@ -531,7 +536,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: /opt/homebrew/Cellar/musl-cross
-          key: musl-cross-${{ runner.os }}-${{ runner.arch }}-v0.9.11-r2
+          key: musl-cross-${{ runner.os }}-${{ runner.arch }}-v0.9.11-r3
 
       - name: Patch musl-cross formula (macOS)
         if: steps.cache-musl.outputs.cache-hit != 'true'
@@ -543,11 +548,30 @@ jobs:
         # fallback.
         run: .github/scripts/patch-homebrew-sandbox.sh
 
+      - name: Patch musl-cross formula (macOS)
+        if: runner.os == 'macOS'
+        run: .github/scripts/patch-musl-cross-config-sub.sh
+
+      - name: Patch Homebrew install sandbox (macOS)
+        # ALWAYS: the kernel-headers fallback below can run `make config`,
+        # whose completion branch reinstalls musl-cross — and any
+        # source-built formula dies with the Homebrew 7 lock-dir sandbox
+        # bug (Errno::EEXIST mkdir /opt/homebrew/var/homebrew/locks)
+        # unless sandbox.rb is patched.
+        if: runner.os == 'macOS'
+        run: .github/scripts/patch-homebrew-sandbox.sh
+
+      - name: Install musl-cross tap dependency (macOS)
+        # gnu-sed is required by the tap's formula and is missing from the
+        # runner image; needed on the cached path too (see the other job).
+        if: runner.os == 'macOS'
+        run: brew install gnu-sed
+
       - name: Install cross-compilation toolchain (macOS)
         if: steps.cache-musl.outputs.cache-hit != 'true'
         run: |
           export HOMEBREW_NO_AUTO_UPDATE=1
-          make config
+          make config || (sleep 20 && make config) || (sleep 60 && make config)
 
       - name: Restore musl-cross symlinks (macOS)
         if: steps.cache-musl.outputs.cache-hit == 'true'
