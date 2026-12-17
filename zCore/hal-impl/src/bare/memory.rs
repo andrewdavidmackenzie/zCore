@@ -119,7 +119,12 @@ mod bitmap {
     pub fn frame_dealloc(target: PhysAddr) {
         use bitmap_allocator::BitAlloc;
         log::trace!("frame_dealloc(): {target:x}");
-        let _ = FRAME_ALLOCATOR.lock().dealloc(target.0 >> PAGE_BITS);
+        if !FRAME_ALLOCATOR.lock().dealloc(target.0 >> PAGE_BITS) {
+            // #523 corruption hunt: freeing a frame that the bitmap says is
+            // already free means it can be handed out twice, aliasing two
+            // live users (random corruption anywhere in the kernel).
+            lock::early_error_fmt(format_args!("\n[frame-double-free] {:#x}\n", target.0));
+        }
     }
 
     struct LockedHeap<const ORDER: usize>(IrqLock<Heap<ORDER>>);

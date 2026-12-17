@@ -3,6 +3,19 @@ use core::arch::{asm, global_asm};
 
 global_asm!(include_str!("trap.S"));
 
+/// #523 tripwire: a user-mode return must never target kernel text.
+///
+/// `trap_return` calls this instead of `eret` when SPSR selects EL0 but ELR
+/// points into the kernel half. That used to fault in EL0 and cascade into
+/// an exception-delivery panic; panic here names the bad frame instead.
+///
+/// # Safety
+/// Called from the trap-return assembly path with interrupts masked.
+#[no_mangle]
+pub unsafe extern "C" fn trapframe_bad_eret(elr: usize, spsr: usize) -> ! {
+    panic!("[bad-eret] EL0 return to kernel address elr={elr:#x} spsr={spsr:#x}");
+}
+
 /// Initialize interrupt handling for the current HART.
 ///
 /// # Safety
