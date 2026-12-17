@@ -62,6 +62,48 @@ if ! grep -qF "sha256 \"$EXPECTED_SHA\"" "$FORMULA"; then
 fi
 echo "patch-musl-cross: config.sub mirror verified ($EXPECTED_SHA)"
 
+# --- Pull the musl release tarball from a Debian mirror ---
+#
+# musl.libc.org (the formula's musl resource URL) suffers extended
+# outages — observed Dec 17 2026: connection failures from both GitHub's
+# macOS runners and local hosts, breaking fresh musl-cross installs.
+# Debian's pool serves the byte-identical upstream release tarball
+# (verified below against the formula's pinned sha256), so only the URL
+# changes.
+MUSL_ORIG_URL='https://musl.libc.org/releases/musl-1.2.5.tar.gz'
+MUSL_MIRROR_URL='https://deb.debian.org/debian/pool/main/m/musl/musl_1.2.5.orig.tar.gz'
+MUSL_SHA='a9a118bbe84d8764da0ea0d28b3ab3fae8477fc7e4085d90102b8596fc7c75e4'
+
+FORMULA="$FORMULA" MUSL_ORIG_URL="$MUSL_ORIG_URL" MUSL_MIRROR_URL="$MUSL_MIRROR_URL" \
+python3 - <<'PY'
+import os
+import pathlib
+import sys
+
+path = pathlib.Path(os.environ["FORMULA"])
+old = os.environ["MUSL_ORIG_URL"]
+new = os.environ["MUSL_MIRROR_URL"]
+text = path.read_text()
+if old in text:
+    path.write_text(text.replace(old, new))
+    print(f"patch-musl-cross: rewrote musl tarball URL to {new}")
+elif new in text:
+    print("patch-musl-cross: musl tarball URL already patched")
+else:
+    sys.exit("patch-musl-cross: could not find the musl tarball URL in the formula")
+PY
+
+actual_musl_sha="$(curl -fsSL "$MUSL_MIRROR_URL" | shasum -a 256 | awk '{print $1}')"
+if [ "$actual_musl_sha" != "$MUSL_SHA" ]; then
+    echo "patch-musl-cross: musl mirror sha256 $actual_musl_sha != $MUSL_SHA" >&2
+    exit 1
+fi
+if ! grep -qF "sha256 \"$MUSL_SHA\"" "$FORMULA"; then
+    echo "patch-musl-cross: formula does not pin the expected musl sha256" >&2
+    exit 1
+fi
+echo "patch-musl-cross: musl tarball mirror verified ($MUSL_SHA)"
+
 # --- Work around Homebrew's formula-patch phase on hosted macOS runners ---
 #
 # Homebrew 7 on GitHub's macOS runners aborts while applying the formula's
