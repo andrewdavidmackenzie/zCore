@@ -1079,6 +1079,13 @@ fn apply_deferred_delivery(
         inner.state,
         InterruptState::Destroy | InterruptState::NeedAck
     ) {
+        // #1050 review (CodeRabbit): a deferred record coalesces the
+        // shared `inner.timestamp` captured at IRQ time. Reaching here
+        // with NeedAck means a packet for that same generation was
+        // already queued (by a prior record's apply or by ack()'s
+        // re-trigger) — restoring the timestamp would re-deliver it.
+        // The drop is correct: the driver drains all pending
+        // completions from the ring when it processes any packet.
         return true;
     }
     let Some(port) = inner.port.clone() else {

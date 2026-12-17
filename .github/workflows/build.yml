@@ -37,7 +37,12 @@ jobs:
         run: .github/scripts/patch-musl-cross-config-sub.sh
 
       - name: Patch Homebrew install sandbox
-        if: steps.cache-musl.outputs.cache-hit != 'true'
+        # Run ALWAYS, not only on cache-miss: on cache-hit the
+        # kernel-headers fallback can still run `make config`, whose
+        # x86_64-completion branch reinstalls musl-cross — and any
+        # source-built formula dies with the Homebrew 7 lock-dir
+        # sandbox bug (Errno::EEXIST mkdir /opt/homebrew/var/homebrew/
+        # locks) unless sandbox.rb is patched.
         run: .github/scripts/patch-homebrew-sandbox.sh
 
       - name: Patch musl-cross config.sub source
@@ -47,7 +52,11 @@ jobs:
         if: steps.cache-musl.outputs.cache-hit != 'true'
         run: |
           export HOMEBREW_NO_AUTO_UPDATE=1
-          make config
+          # The musl-cross formula builds GCC from a source tarball
+          # fetched from ftpmirror.gnu.org — a flaky download on
+          # GitHub's runners (curl verification failures). Retry the
+          # install a few times; brew is idempotent and resumes.
+          make config || (sleep 20 && make config) || (sleep 60 && make config)
 
       - name: Restore musl-cross symlinks
         if: steps.cache-musl.outputs.cache-hit == 'true'

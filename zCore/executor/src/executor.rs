@@ -267,6 +267,17 @@ impl Executor {
                     crate::runtime::note_dispatch();
                     continue;
                 }
+                // #1045 lost-wake fix: the retry scan above defers-and-
+                // restores bits that arrived for mid-poll (borrowed)
+                // slots. If the borrowing poll has since returned, those
+                // restored bits are actionable — halting now would strand
+                // the waiter permanently (its oneshot handler is already
+                // consumed). Loop instead of halting so the next scan
+                // dispatches them.
+                if self.task_collection.has_actionable_notifications() {
+                    crate::set_cpu_halted(self.task_collection_cpu(), false);
+                    continue;
+                }
 
                 let runtime = crate::runtime::get_current_runtime();
                 let task_num = runtime.task_num();
