@@ -829,6 +829,19 @@ config: setup
 config-macos:
 	@echo "==> Installing musl cross-compiler toolchains (macOS)..."
 	@brew tap FiloSottile/musl-cross 2>/dev/null || true
+	@# The tap's formula declares `depends_on "gnu-sed" => :build` and
+	@# `depends_on "make" => :build`. The macOS runner image sometimes
+	@# carries a stale brew registry that claims they are installed
+	@# while /opt/homebrew/opt/<name> is missing or a broken symlink —
+	@# the formula then dies with "RuntimeError: <name> not present or
+	@# broken". Verify the KEG itself; reinstall when broken. brew
+	@# install alone would no-op on the stale registry entry.
+	@for dep in gnu-sed make; do \
+		if ! [ -e "/opt/homebrew/opt/$$dep" ]; then \
+			echo "==> Restoring missing/broken keg: $$dep"; \
+			brew reinstall "$$dep" >/dev/null 2>&1 || brew install "$$dep"; \
+		fi; \
+	done
 	@# If musl-cross is already installed but missing x86_64 (e.g. from a
 	@# previous install with --without-x86_64), reinstall to pick it up.
 	@# 'brew install' on an already-installed formula does not apply new options.
