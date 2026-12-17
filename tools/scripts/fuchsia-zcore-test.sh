@@ -229,14 +229,28 @@ try:
 
         text = buf.decode('utf-8', 'replace')
         if not sent_ps and b'console.shell: enabled' in buf:
-            time.sleep(2)
-            try:
-                s.sendall(b'ps\n')
-            except OSError:
-                break
             sent_ps = True
-            ps_deadline = time.time() + 240
-            print('fuchsia-zcore-test: sent ps', flush=True)
+            last_ps = 0.0
+            ps_deadline = time.time() + 600
+            print('fuchsia-zcore-test: shell enabled, probing ps', flush=True)
+        if sent_ps:
+            # Re-send `ps` periodically rather than once: `ps` is a
+            # snapshot, and under TCG the bring-up keeps going for
+            # minutes after the shell comes up (the DFv1 compat driver
+            # host is the last thing to start, and can take ~6 minutes on
+            # aarch64). One early snapshot reported `driver-host-root`
+            # missing on a healthy boot — a false failure that no re-run
+            # could fix, because the snapshot was always taken too early.
+            now = time.time()
+            if now - last_ps >= 30:
+                time.sleep(2)
+                try:
+                    s.sendall(b'ps\n')
+                except OSError:
+                    break
+                last_ps = now
+                if now - start >= 30:
+                    print('fuchsia-zcore-test: re-sent ps', flush=True)
 
         if sent_ps:
             rows = ps_rows(text)
