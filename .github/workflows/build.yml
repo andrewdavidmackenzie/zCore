@@ -37,7 +37,12 @@ jobs:
         run: .github/scripts/patch-musl-cross-config-sub.sh
 
       - name: Patch Homebrew install sandbox
-        if: steps.cache-musl.outputs.cache-hit != 'true'
+        # Run ALWAYS, not only on cache-miss: on cache-hit the
+        # kernel-headers fallback can still run `make config`, whose
+        # x86_64-completion branch reinstalls musl-cross — and any
+        # source-built formula dies with the Homebrew 7 lock-dir
+        # sandbox bug (Errno::EEXIST mkdir /opt/homebrew/var/homebrew/
+        # locks) unless sandbox.rb is patched.
         run: .github/scripts/patch-homebrew-sandbox.sh
 
       - name: Install cross-compilation toolchain
