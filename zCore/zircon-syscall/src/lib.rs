@@ -1768,13 +1768,22 @@ impl Syscall<'_> {
                 );
             }
             (Err(_), _) => {
-                error!(
-                    "{}|{} {:?} <= {:?}",
-                    self.thread.proc().name(),
-                    self.thread.name(),
-                    sys_type,
-                    ret
-                );
+                // A syscall returning an error is normal, expected
+                // behaviour: core-tests deliberately provoke thousands of
+                // failures (ChannelTest.ReadFaultDoesNotLeakHandles issues
+                // ~263k failing CHANNEL_READs). Logging each one at error
+                // level floods the serial console — the UART became the
+                // bottleneck and the suite could not finish inside the CI
+                // budget, and it buried the real diagnostics.
+                if log::log_enabled!(log::Level::Debug) {
+                    debug!(
+                        "{}|{} {:?} <= {:?}",
+                        self.thread.proc().name(),
+                        self.thread.name(),
+                        sys_type,
+                        ret
+                    );
+                }
             }
             _ => {
                 if log::log_enabled!(log::Level::Trace) {
