@@ -85,6 +85,15 @@ jobs:
         if: runner.os == 'macOS' && steps.cache-musl.outputs.cache-hit != 'true'
         run: .github/scripts/patch-homebrew-sandbox.sh
 
+      - name: Install musl-cross tap dependency (macOS)
+        # The FiloSottile/musl-cross tap's formula requires gnu-sed
+        # (/opt/homebrew/opt/gnu-sed); GitHub's macOS runner image
+        # stopped shipping it, breaking fresh (cache-miss) installs
+        # with "RuntimeError: /opt/homebrew/opt/gnu-sed not present
+        # or broken". Install it before the tap's formula needs it.
+        if: runner.os == 'macOS' && steps.cache-musl.outputs.cache-hit != 'true'
+        run: brew install gnu-sed
+
       - name: Install cross-compilation toolchain (macOS)
         if: runner.os == 'macOS' && steps.cache-musl.outputs.cache-hit != 'true'
         run: |
