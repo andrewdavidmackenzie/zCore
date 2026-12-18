@@ -104,6 +104,39 @@ if ! grep -qF "sha256 \"$MUSL_SHA\"" "$FORMULA"; then
 fi
 echo "patch-musl-cross: musl tarball mirror verified ($MUSL_SHA)"
 
+# --- Route GNU project tarballs around the ftpmirror redirector ---
+#
+# ftpmirror.gnu.org is a redirector that picks a random mirror per
+# request; some targets are broken in ways that fail curl's TLS
+# verification (observed Dec 17 2026 on the macOS runners: binutils
+# and gcc downloads failing "curl failed to verify the legitimacy of
+# the server"). Point the six GNU resources at kernel.org's mirror
+# directly. The formula's pinned sha256s verify each resource at
+# install time, so any host serving identical bytes is fine.
+GNU_ORIG_PREFIX='https://ftpmirror.gnu.org/gnu/'
+GNU_MIRROR_PREFIX='https://mirrors.kernel.org/gnu/'
+
+FORMULA="$FORMULA" GNU_ORIG_PREFIX="$GNU_ORIG_PREFIX" GNU_MIRROR_PREFIX="$GNU_MIRROR_PREFIX" \
+python3 - <<'PY'
+import os
+import pathlib
+import sys
+
+path = pathlib.Path(os.environ["FORMULA"])
+old = os.environ["GNU_ORIG_PREFIX"]
+new = os.environ["GNU_MIRROR_PREFIX"]
+text = path.read_text()
+count = text.count(old)
+if count:
+    path.write_text(text.replace(old, new))
+    print(f"patch-musl-cross: rewrote {count} GNU tarball URLs to {new}")
+else:
+    if new in text:
+        print("patch-musl-cross: GNU tarball URLs already patched")
+    else:
+        sys.exit("patch-musl-cross: could not find ftpmirror.gnu.org URLs in the formula")
+PY
+
 # --- Work around Homebrew's formula-patch phase on hosted macOS runners ---
 #
 # Homebrew 7 on GitHub's macOS runners aborts while applying the formula's
