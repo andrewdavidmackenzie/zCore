@@ -11,8 +11,9 @@ REPO_ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 MODEL=fuchsia-bringup.qemu-aarch64
 KERNEL="$REPO_ROOT/target/$MODEL/release/kernel.bin"
 ELF="$REPO_ROOT/target/$MODEL/release/kernel"
-ZBI="$REPO_ROOT/prebuilt/fuchsia/aarch64/core/fuchsia.zbi"
-SPARSE="$REPO_ROOT/prebuilt/fuchsia/aarch64/core/fxfs.sparse.blk"
+PRODUCT="${D2_PRODUCT:-core}"
+ZBI="$REPO_ROOT/prebuilt/fuchsia/aarch64/$PRODUCT/fuchsia.zbi"
+SPARSE="$REPO_ROOT/prebuilt/fuchsia/aarch64/$PRODUCT/fxfs.sparse.blk"
 GDB="${GDB:-}"
 OUT="$REPO_ROOT/target/fuchsia-d2/hang-capture"
 mkdir -p "$OUT"
@@ -24,7 +25,8 @@ if ! mkdir "$LOCK" 2>/dev/null; then
     echo "another d2-hang-capture is already running ($LOCK)" >&2
     exit 1
 fi
-trap 'rmdir "$LOCK" 2>/dev/null || true' EXIT
+QPID_CURRENT=0
+trap 'kill -9 "$QPID_CURRENT" 2>/dev/null; rmdir "$LOCK" 2>/dev/null || true' EXIT
 
 if [ ! -x "$KERNEL" ] || [ ! -x "$ELF" ]; then
     echo "build first: USERSPACE_ZBI=$ZBI cargo xtask bin -m $MODEL" >&2
@@ -129,6 +131,7 @@ for i in $(seq 1 "$RUNS"); do
         -netdev user,id=n0 -device virtio-net-pci,netdev=n0 \
         < /dev/null >"$OUT/$tag.qemu" 2>&1 &
     qpid=$!
+    QPID_CURRENT=$qpid
 
     result=timeout
     deadline=$(( $(date +%s) + BUDGET ))

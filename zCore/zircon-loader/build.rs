@@ -5,7 +5,35 @@
 //! avoids requiring a C cross-compiler — the ELF is constructed as
 //! raw bytes in pure Rust.
 
-use std::path::PathBuf;
+use std::collections::hash_map::DefaultHasher;
+use std::hash::{Hash, Hasher};
+use std::path::{Path, PathBuf};
+
+/// Copy `src` into `OUT_DIR` under a content-hashed name and return the
+/// destination.
+///
+/// `include_bytes!(env!("…"))` does not make rustc track the binary file
+/// unless `-Zbinary-dep-depinfo` is enabled. `cargo:rerun-if-changed` only
+/// re-runs this build script; it does not force the crate to recompile when
+/// the script emits the same directives. Passing a content-hashed path via
+/// `rustc-env` makes the emitted value change whenever the bytes change, so
+/// cargo rebuilds the crate and embeds the new binary (zBI/userstart/vDSO).
+fn embed_hashed(out: &Path, src: &Path) -> PathBuf {
+    let bytes = std::fs::read(src).unwrap_or_else(|e| panic!("cannot read {}: {e}", src.display()));
+    println!("cargo:rerun-if-changed={}", src.display());
+    let mut hasher = DefaultHasher::new();
+    bytes.hash(&mut hasher);
+    let name = format!(
+        "{}-{:016x}",
+        src.file_name().unwrap_or_default().to_string_lossy(),
+        hasher.finish()
+    );
+    let dst = out.join(name);
+    if !dst.exists() {
+        std::fs::write(&dst, &bytes).unwrap();
+    }
+    dst
+}
 
 fn main() {
     let out = PathBuf::from(std::env::var("OUT_DIR").unwrap());
@@ -13,10 +41,8 @@ fn main() {
     println!("cargo:rerun-if-env-changed=USERSTART_ELF");
     println!("cargo:rerun-if-env-changed=ZCORE_MAX_CPUS");
     if let Ok(path) = std::env::var("USERSTART_ELF") {
-        // Rebuild zircon-loader when the userstart binary changes.
-        // Without this, cargo would re-use a cached build even after
-        // userstart is recompiled, embedding a stale binary.
-        println!("cargo:rerun-if-changed={path}");
+        let dst = embed_hashed(&out, Path::new(&path));
+        println!("cargo:rustc-env=USERSTART_ELF={}", dst.display());
     } else {
         let stub = out.join("empty_userstart.elf");
         std::fs::write(stub.as_path(), b"").unwrap();
@@ -28,8 +54,8 @@ fn main() {
     // need the embedded ZBI.
     println!("cargo:rerun-if-env-changed=USERSPACE_ZBI");
     if let Ok(path) = std::env::var("USERSPACE_ZBI") {
-        // Rebuild when the ZBI file changes.
-        println!("cargo:rerun-if-changed={path}");
+        let dst = embed_hashed(&out, Path::new(&path));
+        println!("cargo:rustc-env=USERSPACE_ZBI={}", dst.display());
     } else {
         let stub = out.join("empty.zbi");
         std::fs::write(stub.as_path(), b"").unwrap();
@@ -38,7 +64,8 @@ fn main() {
 
     println!("cargo:rerun-if-env-changed=VDSO_BIN");
     if let Ok(vdso_path) = std::env::var("VDSO_BIN") {
-        println!("cargo:rerun-if-changed={}", vdso_path);
+        let dst = embed_hashed(&out, Path::new(&vdso_path));
+        println!("cargo:rustc-env=VDSO_BIN={}", dst.display());
     } else {
         let target = std::env::var("TARGET").unwrap_or_default();
 
@@ -46,8 +73,8 @@ fn main() {
         let prebuilt_vdso = PathBuf::from("../../prebuilt/zircon-test/x86_64/libzircon-vdso.so");
         if target.contains("x86_64") && prebuilt_vdso.exists() {
             let vdso_path = prebuilt_vdso.canonicalize().unwrap();
-            println!("cargo:rerun-if-changed={}", vdso_path.display());
-            println!("cargo:rustc-env=VDSO_BIN={}", vdso_path.display());
+            let dst = embed_hashed(&out, &vdso_path);
+            println!("cargo:rustc-env=VDSO_BIN={}", dst.display());
         } else if target.contains("x86_64") {
             panic!(
                 "Prebuilt Fuchsia vDSO not found at {}. \
@@ -68,7 +95,8 @@ fn main() {
                 // Host build or unknown arch — empty stub
                 std::fs::write(&vdso_path, b"").unwrap();
             }
-            println!("cargo:rustc-env=VDSO_BIN={}", vdso_path.display());
+            let dst = embed_hashed(&out, &vdso_path);
+            println!("cargo:rustc-env=VDSO_BIN={}", dst.display());
         }
     }
 }
