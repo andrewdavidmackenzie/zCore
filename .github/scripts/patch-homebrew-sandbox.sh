@@ -67,7 +67,7 @@ parse_report() {
 SANDBOX_RB="$sandbox_rb" SANDBOX_BACKUP="$backup" python3 - <<'PY'
 import os
 import pathlib
-import shutil
+
 import sys
 
 path = pathlib.Path(os.environ["SANDBOX_RB"])
@@ -109,8 +109,11 @@ changed = patched != original
 if changed:
     # Only keep the first backup: it is the true original, and later runs
     # (which see the marker) must never overwrite it with a patched file.
+    # Write the reverted original, not whatever was on disk: on a runner
+    # left broken by the first version of this script the on-disk copy
+    # still carries the (possibly syntax-breaking) comment marker.
     if not backup.exists():
-        shutil.copy2(path, backup)
+        backup.write_text("".join(original))
     path.write_text("".join(patched))
     if had_nil_marker:
         print("patch-homebrew-sandbox: lock rules already disabled")
