@@ -919,6 +919,7 @@ impl Interrupt {
                             inner.trigger_timestamp
                         };
                         inner.timestamp = 0;
+                        inner.last_delivered_ts = timestamp;
                         self.wait_event.signal_clear(Signal::SIGNALED);
                         return Ok(timestamp);
                     }
@@ -934,6 +935,7 @@ impl Interrupt {
                             }
                             let timestamp = inner.timestamp;
                             inner.timestamp = 0;
+                            inner.last_delivered_ts = timestamp;
                             self.wait_event.signal_clear(Signal::SIGNALED);
                             return Ok(timestamp);
                         }
@@ -1092,15 +1094,17 @@ fn apply_deferred_delivery(
     }
     if matches!(inner.state, InterruptState::NeedAck) {
         // #1050/#1052 (per the #1050 review): a packet is already queued,
-        // so this record is redundant IF its generation was already
-        // delivered (a prior record's apply, or ack()'s re-trigger, both
-        // stamp `last_delivered_ts`). Restoring a delivered generation
-        // would double-deliver via ack()'s re-trigger. But a record whose
-        // generation was NEVER delivered (two IRQs coalesced the shared
-        // `inner.timestamp`; a later trigger never made it into a packet)
-        // MUST be restored — dropping it evaporates the completion and the
-        // masked line never re-arms (the stall a hardcoded drop produces).
-        if timestamp != inner.last_delivered_ts {
+        // so this record is superseded IF its generation was already
+        // delivered — by a prior record's apply, ack()'s re-trigger, or a
+        // wait() consumption — all of which stamp `last_delivered_ts`.
+        // Timestamps are monotonic, so "older or equal" means delivered or
+        // superseded; restoring one would double-deliver via ack()'s
+        // re-trigger. But a record with a STRICTLY NEWER generation was
+        // never delivered (two IRQs coalesced the shared `inner.timestamp`;
+        // the later trigger never made it into a packet) and MUST be
+        // restored — dropping it evaporates the completion and the masked
+        // line never re-arms (the stall a hardcoded drop produces).
+        if timestamp > inner.last_delivered_ts {
             if inner.timestamp == 0 {
                 inner.timestamp = timestamp;
             }
