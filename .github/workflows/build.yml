@@ -11,10 +11,10 @@ jobs:
   # the clippy job which does fmt + clippy (superset of build).
 
   bare-metal:
-    name: Bare-metal ${{ matrix.arch }} (macos-latest)
+    name: Bare-metal ${{ matrix.arch }} (self-hosted macOS ARM64)
     # Ubuntu bare-metal builds are covered by boot/zircon tests in test.yml.
     # Keep macOS to validate cross-compilation on a different toolchain.
-    runs-on: macos-latest
+    runs-on: [ self-hosted, macOS, ARM64 ]
     strategy:
       fail-fast: false
       matrix:
