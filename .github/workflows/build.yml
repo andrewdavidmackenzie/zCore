@@ -11,10 +11,12 @@ jobs:
   # the clippy job which does fmt + clippy (superset of build).
 
   bare-metal:
-    name: Bare-metal ${{ matrix.arch }} (macos-latest)
+    name: Bare-metal ${{ matrix.arch }} (macOS)
+    # Fork PRs use a hosted-only label; other macOS runs can use any
+    # runner with the macos-latest label (hosted or self-hosted).
+    runs-on: ${{ (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository) && 'macos-26' || 'macos-latest' }}
     # Ubuntu bare-metal builds are covered by boot/zircon tests in test.yml.
     # Keep macOS to validate cross-compilation on a different toolchain.
-    runs-on: macos-latest
     strategy:
       fail-fast: false
       matrix:
@@ -31,7 +33,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: /opt/homebrew/Cellar/musl-cross
-          key: musl-cross-${{ runner.os }}-${{ runner.arch }}-v0.9.11-r2
+          key: musl-cross-${{ runner.os }}-${{ runner.arch }}-${{ matrix.arch }}-v0.9.11-r3
 
       - name: Patch musl-cross formula
         run: .github/scripts/patch-musl-cross-config-sub.sh

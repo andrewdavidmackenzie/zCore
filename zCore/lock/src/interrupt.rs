@@ -37,7 +37,7 @@ pub(crate) static IRQ_LOCK_DEPTH: core::sync::atomic::AtomicUsize =
 /// starved the shootdown acknowledgement on the holder's CPU).
 #[cfg(all(target_os = "none", not(target_arch = "x86_64")))]
 mod percpu_depth {
-    use core::sync::atomic::{AtomicUsize, Ordering};
+    use core::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
     /// Upper bound on CPUs; slots are indexed by the platform CPU id.
     pub(super) const MAX_CPUS: usize = 16;
@@ -46,6 +46,22 @@ mod percpu_depth {
 
     /// Outermost IrqLock acquisition site per CPU (0 = none recorded).
     static PUSH_SITE: [AtomicUsize; MAX_CPUS] = [const { AtomicUsize::new(0) }; MAX_CPUS];
+
+    /// Per-CPU: inside the user-execution poll whose only IrqLock is the
+    /// thread-future lock, where yielding is how preemption normally works.
+    static PREEMPTIBLE_POLL: [AtomicBool; MAX_CPUS] = [const { AtomicBool::new(false) }; MAX_CPUS];
+
+    #[inline]
+    pub(super) fn set_preemptible(slot: usize, value: bool) {
+        if slot < MAX_CPUS {
+            PREEMPTIBLE_POLL[slot].store(value, Ordering::Relaxed);
+        }
+    }
+
+    #[inline]
+    pub(super) fn preemptible(slot: usize) -> bool {
+        slot < MAX_CPUS && PREEMPTIBLE_POLL[slot].load(Ordering::Relaxed)
+    }
 
     /// This CPU's slot, or `usize::MAX` while the platform CPU-id
     /// function is still unregistered (early boot), where the shared
@@ -119,7 +135,7 @@ pub fn irq_lock_site_on_this_cpu() -> Option<&'static core::panic::Location<'sta
 /// This CPU's IrqLock depth, for the `KernelMutex` tripwire
 /// diagnostics. `None` means the shared early-boot counter is in use
 /// (platform CPU id not available).
-#[cfg(all(target_os = "none", not(target_arch = "x86_64")))]
+#[cfg(not(all(target_os = "none", target_arch = "x86_64")))]
 pub fn irq_lock_depth_on_this_cpu() -> Option<usize> {
     let slot = percpu_depth::current_slot();
     if slot == usize::MAX {
@@ -127,6 +143,38 @@ pub fn irq_lock_depth_on_this_cpu() -> Option<usize> {
     } else {
         Some(percpu_depth::depth(slot))
     }
+}
+
+/// Mark this CPU as executing a user poll whose only IrqLock is the
+/// per-thread future lock (#523).
+///
+/// On aarch64/riscv `ThreadSwitchFuture::poll` holds that IrqLock across the
+/// whole poll, including user-mode execution. A page fault there must be
+/// allowed to yield when a contended `KernelMutex` holder was preempted on
+/// this same CPU; otherwise the fault handler spins with interrupts masked
+/// waiting for a holder that can never be scheduled.
+#[cfg(all(target_os = "none", not(target_arch = "x86_64")))]
+pub fn set_preemptible_poll(value: bool) {
+    let slot = percpu_depth::current_slot();
+    if slot != usize::MAX {
+        percpu_depth::set_preemptible(slot, value);
+    }
+}
+
+#[cfg(not(all(target_os = "none", not(target_arch = "x86_64"))))]
+pub fn set_preemptible_poll(_value: bool) {}
+
+/// Whether this CPU is in a preemptible user poll (see
+/// [`set_preemptible_poll`]).
+#[cfg(all(target_os = "none", not(target_arch = "x86_64")))]
+pub fn preemptible_poll() -> bool {
+    let slot = percpu_depth::current_slot();
+    slot != usize::MAX && percpu_depth::preemptible(slot)
+}
+
+#[cfg(not(all(target_os = "none", not(target_arch = "x86_64"))))]
+pub fn preemptible_poll() -> bool {
+    false
 }
 
 /// Whether an IrqLock critical section is held on THIS CPU.
@@ -391,9 +439,10 @@ cfg_if::cfg_if! {
     }
 }
 
+#[allow(unused_imports)]
 use interrupts::*;
 
-pub(crate) use interrupts::{intr_get, intr_on};
+pub(crate) use interrupts::{intr_get, intr_off, intr_on};
 
 /// Saved interrupt state for a `push_off`/`pop_off` pair.
 ///
