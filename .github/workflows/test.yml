@@ -14,7 +14,7 @@ jobs:
     name: Unit Test
     # Fork PRs use a hosted-only label; other macOS runs can use any
     # runner with the macos-latest label (hosted or self-hosted).
-    runs-on: ${{ matrix.os == 'macos-latest' && ((github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository) && 'macos-26' || 'macos-latest') || matrix.os }}
+    runs-on: ${{ (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository) && (matrix.os == 'macos-latest' && 'macos-26' || 'ubuntu-24.04') || matrix.os }}
     # Runs the same `make host-tests` as pre-push: xtask, zircon-abi,
     # executor, the vfs crates, drivers, zircon-object, hal-impl and
     # zircon-tests.
@@ -49,7 +49,7 @@ jobs:
     name: Boot Smoke Test (aarch64)
     # Fork PRs use a hosted-only label; other macOS runs can use any
     # runner with the macos-latest label (hosted or self-hosted).
-    runs-on: ${{ matrix.os == 'macos-latest' && ((github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository) && 'macos-26' || 'macos-latest') || matrix.os }}
+    runs-on: ${{ (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository) && (matrix.os == 'macos-latest' && 'macos-26' || 'ubuntu-24.04') || matrix.os }}
     strategy:
       fail-fast: false
       matrix:
@@ -153,7 +153,9 @@ jobs:
     # Linux only: macOS musl-cross doesn't cache x86_64 yet, and building
     # it from source takes 30+ minutes. Will add macOS once the musl-cross
     # cache is updated to include x86_64.
-    runs-on: ubuntu-latest
+    # Fork PRs use a hosted-only label (ubuntu-24.04); other runs can
+    # use any runner with the ubuntu-latest label (hosted or self-hosted).
+    runs-on: ${{ (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository) && 'ubuntu-24.04' || 'ubuntu-latest' }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -184,7 +186,9 @@ jobs:
 
   boot-smoke-test-riscv64:
     name: Boot Smoke Test (riscv64)
-    runs-on: ubuntu-latest
+    # Fork PRs use a hosted-only label (ubuntu-24.04); other runs can
+    # use any runner with the ubuntu-latest label (hosted or self-hosted).
+    runs-on: ${{ (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository) && 'ubuntu-24.04' || 'ubuntu-latest' }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -222,7 +226,7 @@ jobs:
     name: Zircon Boot Test (aarch64)
     # Fork PRs use a hosted-only label; other macOS runs can use any
     # runner with the macos-latest label (hosted or self-hosted).
-    runs-on: ${{ matrix.os == 'macos-latest' && ((github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository) && 'macos-26' || 'macos-latest') || matrix.os }}
+    runs-on: ${{ (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository) && (matrix.os == 'macos-latest' && 'macos-26' || 'ubuntu-24.04') || matrix.os }}
     strategy:
       fail-fast: false
       matrix:
@@ -260,7 +264,9 @@ jobs:
     name: Zircon Boot Test (x86_64)
     # macOS removed: x86_64 guest on ARM macOS = slow TCG emulation.
     # The x86_64 macOS build is validated by build.yml::bare-metal.
-    runs-on: ubuntu-latest
+    # Fork PRs use a hosted-only label (ubuntu-24.04); other runs can
+    # use any runner with the ubuntu-latest label (hosted or self-hosted).
+    runs-on: ${{ (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository) && 'ubuntu-24.04' || 'ubuntu-latest' }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -284,7 +290,7 @@ jobs:
 
   rust-tests-qemu:
     name: Rust Zircon Tests (${{ matrix.arch }})
-    runs-on: ${{ matrix.runner }}
+    runs-on: ${{ (matrix.runner == 'ubuntu-latest' && (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository)) && 'ubuntu-24.04' || matrix.runner }}
     timeout-minutes: 30
     strategy:
       fail-fast: false
@@ -327,7 +333,9 @@ jobs:
 
   petal-tests-qemu:
     name: Petal User-Mode Tests (${{ matrix.arch }})
-    runs-on: ubuntu-latest
+    # Fork PRs use a hosted-only label (ubuntu-24.04); other runs can
+    # use any runner with the ubuntu-latest label (hosted or self-hosted).
+    runs-on: ${{ (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository) && 'ubuntu-24.04' || 'ubuntu-latest' }}
     timeout-minutes: 45
     strategy:
       fail-fast: false
@@ -359,7 +367,9 @@ jobs:
 
   zircon-core-tests-x86:
     name: Zircon Core Tests (x86_64)
-    runs-on: ubuntu-latest
+    # Fork PRs use a hosted-only label (ubuntu-24.04); other runs can
+    # use any runner with the ubuntu-latest label (hosted or self-hosted).
+    runs-on: ${{ (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository) && 'ubuntu-24.04' || 'ubuntu-latest' }}
     # #523: the suite's TCG runtime is bimodal. Measured over 127
     # successful jobs: p50 38 min, p90 62 min, and a slow tail up to
     # 107m41s on the "Run core-tests" step (whole job 111m04s) when
@@ -495,7 +505,9 @@ jobs:
 
   fuchsia-test-x86_64:
     name: Fuchsia Test (x86_64)
-    runs-on: ubuntu-latest
+    # Fork PRs use a hosted-only label (ubuntu-24.04); other runs can
+    # use any runner with the ubuntu-latest label (hosted or self-hosted).
+    runs-on: ${{ (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository) && 'ubuntu-24.04' || 'ubuntu-latest' }}
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
@@ -594,7 +606,9 @@ jobs:
   libc-test-ubuntu:
     name: Libc Test (aarch64, ubuntu)
     # Needs x86_64 musl cross-toolchain for busybox — can't use ARM runner yet.
-    runs-on: ubuntu-latest
+    # Fork PRs use a hosted-only label (ubuntu-24.04); other runs can
+    # use any runner with the ubuntu-latest label (hosted or self-hosted).
+    runs-on: ${{ (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository) && 'ubuntu-24.04' || 'ubuntu-latest' }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -627,7 +641,9 @@ jobs:
   libc-test-x86_64:
     name: Libc Test (x86_64)
     # Linux only: macOS musl-cross cache doesn't include x86_64 yet.
-    runs-on: ubuntu-latest
+    # Fork PRs use a hosted-only label (ubuntu-24.04); other runs can
+    # use any runner with the ubuntu-latest label (hosted or self-hosted).
+    runs-on: ${{ (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository) && 'ubuntu-24.04' || 'ubuntu-latest' }}
     steps:
       - uses: actions/checkout@v4
         with:

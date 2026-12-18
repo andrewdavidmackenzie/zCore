@@ -20,7 +20,9 @@ concurrency:
 
 jobs:
   build:
-    runs-on: ubuntu-latest
+    # Fork PRs use a hosted-only label (ubuntu-24.04); other runs can
+    # use any runner with the ubuntu-latest label (hosted or self-hosted).
+    runs-on: ${{ (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository) && 'ubuntu-24.04' || 'ubuntu-latest' }}
     steps:
       - uses: actions/checkout@v4
 
@@ -43,7 +45,9 @@ jobs:
     environment:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}
-    runs-on: ubuntu-latest
+    # Fork PRs use a hosted-only label (ubuntu-24.04); other runs can
+    # use any runner with the ubuntu-latest label (hosted or self-hosted).
+    runs-on: ${{ (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository) && 'ubuntu-24.04' || 'ubuntu-latest' }}
     needs: build
     steps:
       - name: Deploy to GitHub Pages
