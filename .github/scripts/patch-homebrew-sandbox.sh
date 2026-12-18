@@ -30,6 +30,7 @@ fi
 SANDBOX_RB="$sandbox_rb" python3 - <<'PY'
 import os
 import pathlib
+import shutil
 import sys
 
 path = pathlib.Path(os.environ["SANDBOX_RB"])
@@ -57,12 +58,28 @@ if not changed:
         sys.exit(0)
     sys.exit("patch-homebrew-sandbox: could not find the HOMEBREW_LOCKS rules")
 
+# Keep the unpatched original: Homebrew's sandbox.rb layout changes across
+# releases, and on some versions the rules live inside a larger expression
+# where commenting them out is a syntax error. The caller restores this
+# backup and skips the patch when the patched file does not parse.
+shutil.copy2(path, path.with_suffix(".rb.ci-orig"))
 path.write_text(new)
 print("patch-homebrew-sandbox: disabled sandbox rules on HOMEBREW_LOCKS")
 PY
 
 # The file must still parse; a syntax error would break every brew invocation.
 if command -v ruby >/dev/null 2>&1; then
-    ruby -c "$sandbox_rb" >/dev/null
+    if ! ruby -c "$sandbox_rb" >/dev/null 2>&1; then
+        backup="${sandbox_rb}.ci-orig"
+        if [ -f "$backup" ]; then
+            echo "patch-homebrew-sandbox: patched sandbox.rb does not parse;" \
+                 "restoring the original and continuing unpatched (the" \
+                 "lock-dir bug may not exist on this Homebrew release)" >&2
+            cp "$backup" "$sandbox_rb"
+            exit 0
+        fi
+        echo "patch-homebrew-sandbox: patched sandbox.rb does not parse" >&2
+        exit 1
+    fi
 fi
 echo "patch-homebrew-sandbox: verified $sandbox_rb"
