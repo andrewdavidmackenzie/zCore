@@ -854,6 +854,46 @@ fn thread_fn(thread: CurrentThread) -> Pin<Box<dyn Future<Output = ()> + Send + 
     Box::pin(run_user(thread))
 }
 
+/// aarch64: program guest hardware watchpoints into DBGWCR/DBGWVR.
+#[cfg(all(target_arch = "aarch64", target_os = "none"))]
+fn program_watchpoints(wps: &[(u64, u64); 16]) {
+    for (i, &(wcr, wvr)) in wps.iter().enumerate().take(4) {
+        // SAFETY: writing the architected per-thread debug registers from
+        // EL1; the caller is about to enter user mode on this CPU.
+        unsafe {
+            match i {
+                0 => {
+                    core::arch::asm!("msr dbgwcr0_el1, {wcr}", "msr dbgwvr0_el1, {wvr}", wcr = in(reg) wcr, wvr = in(reg) wvr)
+                }
+                1 => {
+                    core::arch::asm!("msr dbgwcr1_el1, {wcr}", "msr dbgwvr1_el1, {wvr}", wcr = in(reg) wcr, wvr = in(reg) wvr)
+                }
+                2 => {
+                    core::arch::asm!("msr dbgwcr2_el1, {wcr}", "msr dbgwvr2_el1, {wvr}", wcr = in(reg) wcr, wvr = in(reg) wvr)
+                }
+                _ => {
+                    core::arch::asm!("msr dbgwcr3_el1, {wcr}", "msr dbgwvr3_el1, {wvr}", wcr = in(reg) wcr, wvr = in(reg) wvr)
+                }
+            }
+        }
+    }
+    core::sync::atomic::compiler_fence(core::sync::atomic::Ordering::SeqCst);
+}
+
+/// aarch64: disable guest watchpoints on return from user mode.
+#[cfg(all(target_arch = "aarch64", target_os = "none"))]
+fn clear_watchpoints() {
+    // SAFETY: same contract as program_watchpoints.
+    unsafe {
+        core::arch::asm!(
+            "msr dbgwcr0_el1, xzr",
+            "msr dbgwcr1_el1, xzr",
+            "msr dbgwcr2_el1, xzr",
+            "msr dbgwcr3_el1, xzr",
+        );
+    }
+}
+
 async fn run_user(thread: CurrentThread) {
     hal_impl::thread::set_current_thread(Some(thread.inner()));
     if thread.is_first_thread() {
@@ -891,7 +931,11 @@ async fn run_user(thread: CurrentThread) {
         // The code will enter a magic zone from here.
         // `enter_uspace` will be executed into a wrapped library where context switching takes place.
         // The details are available in the `trapframe` crate on crates.io.
+        #[cfg(all(target_arch = "aarch64", target_os = "none"))]
+        program_watchpoints(&thread.inner().debug_watchpoints());
         ctx.enter_uspace();
+        #[cfg(all(target_arch = "aarch64", target_os = "none"))]
+        clear_watchpoints();
 
         // Back from the userspace: the trap reason is fresh here.
         let trap_reason = ctx.trap_reason();
@@ -916,13 +960,18 @@ async fn run_user(thread: CurrentThread) {
             if let ExceptionType::ThreadExiting = e.type_ {
                 break;
             }
-            if e.synth_code != 0 {
-                thread
-                    .handle_exception_with_synth(e.type_, e.synth_code)
-                    .await;
-            } else {
-                thread.handle_exception(e.type_).await;
-            }
+            // aarch64 needs the syndrome/fault address for
+            // ZX_INFO_THREAD_EXCEPTION_REPORT. They were captured when
+            // this trap started being handled — ESR_EL1/FAR_EL1 are
+            // per-CPU and a pager wait may have let other traps (ours or
+            // another task's) overwrite them.
+            #[cfg(all(target_arch = "aarch64", target_os = "none"))]
+            let (esr, far) = thread.inner().trap_arch();
+            #[cfg(not(all(target_arch = "aarch64", target_os = "none")))]
+            let (esr, far) = (0u64, 0u64);
+            thread
+                .handle_exception_with_arch(e.type_, e.synth_code, esr, far)
+                .await;
         } else if !yields_inside_trap
             && (hal_impl::thread::take_preempt_pending()
                 || thread.quantum_exhausted()
@@ -1050,6 +1099,16 @@ async fn handler_user_trap(
         hal_impl::interrupt::intr_on();
     }
 
+    // aarch64: capture the syndrome/fault address now, before anything
+    // can await. A pager-backed fault suspends this coroutine; by the time
+    // an error is turned into an exception report, ESR_EL1/FAR_EL1 belong
+    // to whatever trap ran last on this CPU.
+    #[cfg(all(target_arch = "aarch64", target_os = "none"))]
+    thread.inner().record_trap_arch(
+        hal_impl::arch::trap::current_esr() as u64,
+        hal_impl::arch::trap::current_far() as u64,
+    );
+
     // A thread killed while executing in user mode exits here instead
     // of processing the trap: Zircon threads die at their next kernel
     // entry after zx_task_kill, and a killed thread must not execute
@@ -1167,6 +1226,26 @@ async fn handler_user_trap(
         TrapReason::PageFault(vaddr, flags) => {
             EXCEPTIONS_PGFAULT.add(1);
             trace!("page fault from user mode @ {:#x}({:?})", vaddr, flags);
+            // aarch64 TBI0: the hardware reports the faulting address with
+            // its top-byte tag; resolve the mapping at the untagged address
+            // (the exception report keeps the raw FAR_EL1 for debuggers).
+            //
+            // Only tag-strip when the result is a user address. Tags exist
+            // only on user pointers (TBI0 is an EL0 property); a fault at a
+            // kernel address (e.g. a user thread that jumped to a kernel
+            // text address) must be reported VERBATIM, otherwise masking
+            // turns 0xffff_0000_4008_201c into the meaningless
+            // 0x00ff_0000_4008_201c and hides the real fault.
+            #[cfg(target_arch = "aarch64")]
+            let vaddr = {
+                const USER_TOP: usize = 0x0001_0000_0000_0000;
+                let untagged = vaddr & !(0xffusize << 56);
+                if untagged < USER_TOP {
+                    untagged
+                } else {
+                    vaddr
+                }
+            };
             let vmar = thread.proc().vmar();
             match vmar.handle_page_fault(vaddr, flags) {
                 Ok(()) => Ok(()),
@@ -1467,10 +1546,26 @@ async fn handler_user_trap(
             type_: ExceptionType::HardwareBreakpoint,
             synth_code: 0,
         }),
-        TrapReason::UnalignedAccess => Err(ExceptionInfo {
-            type_: ExceptionType::UnalignedAccess,
-            synth_code: 0,
-        }),
+        TrapReason::UnalignedAccess => {
+            // aarch64: PC alignment (EC 0x22) is ZX_EXCP_UNALIGNED_ACCESS;
+            // SP alignment (EC 0x26) is ZX_EXCP_GENERAL, matching
+            // Fuchsia's far-exceptions test.
+            #[cfg(all(target_arch = "aarch64", target_os = "none"))]
+            let type_ = {
+                let ec = (hal_impl::arch::trap::current_esr() >> 26) & 0x3f;
+                if ec == 0x26 {
+                    ExceptionType::General
+                } else {
+                    ExceptionType::UnalignedAccess
+                }
+            };
+            #[cfg(not(all(target_arch = "aarch64", target_os = "none")))]
+            let type_ = ExceptionType::UnalignedAccess;
+            Err(ExceptionInfo {
+                type_,
+                synth_code: 0,
+            })
+        }
         TrapReason::GeneralFault(_) => Err(ExceptionInfo {
             type_: ExceptionType::General,
             synth_code: 0,

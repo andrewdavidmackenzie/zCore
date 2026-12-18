@@ -506,7 +506,20 @@ pub fn build_zircon_rootfs(arch: Arch, fuchsia: bool) -> PathBuf {
             } else {
                 bin_dir.join(&name)
             };
-            let copied = copy_if_newer(&entry.path(), &dest);
+            // The kernel-rootfs `libzircon.so` must be the REAL vDSO
+            // on targets whose core-tests binaries use Fuchsia's fixed
+            // VDSO_SYSCALL_* layout (x86_64 already stages it that way;
+            // the aarch64 prebuilt dir ships a small stub under that
+            // name). Without this, the test's vdso_base + offset
+            // arithmetic points outside the vDSO code.
+            let mut src = entry.path();
+            if name_str == "libzircon.so" && !matches!(arch, Arch::X86_64) {
+                let real_vdso = prebuilt_dir.join("libzircon-vdso.so");
+                if real_vdso.is_file() {
+                    src = real_vdso;
+                }
+            }
+            let copied = copy_if_newer(&src, &dest);
             // Fuchsia prebuilt ELFs use ELFOSABI_ZIRCON (0xFC). The
             // imported aarch64 artifacts arrive with the GNU/Linux
             // OSABI, and the kernel rejects them as Linux ELFs
@@ -517,6 +530,30 @@ pub fn build_zircon_rootfs(arch: Arch, fuchsia: bool) -> PathBuf {
             }
             if copied {
                 println!("  {} (prebuilt) -> {}", name_str, dest.display());
+            }
+        }
+
+        // The standalone ELF-loader test loads a module for EVERY ISA
+        // (kTestModules in standalone-elf-load.cc), not only the
+        // current one. The per-arch prebuilt directory carries just its
+        // own variant; the other ISA variants are the same
+        // architecture-independent test ELFs and live in the x86_64
+        // prebuilt directory. Stage them so the test resolves every
+        // name on aarch64 too (they are loaded as data by the test's
+        // ELF loader, never executed by the kernel).
+        let all_variants = PROJECT_DIR.join("prebuilt/zircon-test/x86_64");
+        if !matches!(arch, Arch::X86_64) && all_variants.is_dir() {
+            for entry in std::fs::read_dir(&all_variants).unwrap() {
+                let entry = entry.unwrap();
+                let name = entry.file_name();
+                let name_str = name.to_string_lossy();
+                if !name_str.starts_with("standalone-elf-load-test-module.") {
+                    continue;
+                }
+                let dest = lib_dir.join(&name);
+                if !dest.exists() && copy_if_newer(&entry.path(), &dest) {
+                    println!("  {} (prebuilt, cross-isa) -> {}", name_str, dest.display());
+                }
             }
         }
     }

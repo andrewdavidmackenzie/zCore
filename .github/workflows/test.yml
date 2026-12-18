@@ -98,10 +98,15 @@ jobs:
       - name: Install musl-cross tap dependency (macOS)
         # The FiloSottile/musl-cross tap's formula requires gnu-sed
         # (/opt/homebrew/opt/gnu-sed); GitHub's macOS runner image
-        # stopped shipping it, breaking fresh (cache-miss) installs
-        # with "RuntimeError: /opt/homebrew/opt/gnu-sed not present
-        # or broken". Install it before the tap's formula needs it.
-        if: runner.os == 'macOS' && steps.cache-musl.outputs.cache-hit != 'true'
+        # stopped shipping it, breaking the install with
+        # "RuntimeError: /opt/homebrew/opt/gnu-sed not present or broken".
+        #
+        # Installed even on a cache HIT: the "Install kernel headers
+        # (macOS, cached)" step below can still call `make config`, whose
+        # completion branch reinstalls musl-cross — and that reinstall
+        # needs gnu-sed too. Gating this on cache-miss made every run with
+        # an incomplete cached toolchain fail in setup (never green).
+        if: runner.os == 'macOS'
         run: brew install gnu-sed
 
       - name: Install cross-compilation toolchain (macOS)
@@ -422,13 +427,11 @@ jobs:
     # (prebuilt/zircon-test/aarch64). TCG on a native arm runner; allow
     # the same long tail as the x86 job.
     #
-    # Tracking lane, not a gate yet: the aarch64 kernel can run a large
-    # part of the suite (the PortTest, VMO, VMAR and threading suites),
-    # but kernel gaps such as exception-channel delivery to a death
-    # test's port still kill the root process (#523). Run the full suite
-    # and upload the log so those gaps are visible, without blocking
-    # merges on work tracked in #523. The run step is continue-on-error so
-    # the check is green; remove it once the whole suite passes.
+    # This lane is a real gate: a failing or incomplete run fails CI.
+    # `continue-on-error` is prohibited (AGENTS.md, "CI must not soft-fail
+    # tests"): it would report a green check while the suite dies early,
+    # which is exactly what happened before (the suite stopped at test 5
+    # and the job still showed success).
     timeout-minutes: 180
     steps:
       - uses: actions/checkout@v4
@@ -452,9 +455,6 @@ jobs:
         run: make core-tests-build CORE_TESTS_ARCH=aarch64
 
       - name: Run core-tests (aarch64)
-        # Tracking lane: see the job comment. The suite runs in full, but
-        # known aarch64 kernel gaps (#523) must not fail the check yet.
-        continue-on-error: true
         run: make core-tests CORE_TESTS_ARCH=aarch64 CORE_TESTS_TIMEOUT=9000
 
       - name: Upload core-tests log
@@ -556,11 +556,17 @@ jobs:
         # fallback.
         run: .github/scripts/patch-homebrew-sandbox.sh
 
+      - name: Install musl-cross tap dependency (macOS)
+        # gnu-sed is required by the tap's formula and is missing from the
+        # runner image; needed on the cached path too (see the other job).
+        if: runner.os == 'macOS'
+        run: brew install gnu-sed
+
       - name: Install cross-compilation toolchain (macOS)
         if: steps.cache-musl.outputs.cache-hit != 'true'
         run: |
           export HOMEBREW_NO_AUTO_UPDATE=1
-          make config
+          make config || (sleep 20 && make config) || (sleep 60 && make config)
 
       - name: Restore musl-cross symlinks (macOS)
         if: steps.cache-musl.outputs.cache-hit == 'true'

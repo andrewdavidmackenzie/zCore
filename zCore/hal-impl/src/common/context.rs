@@ -476,6 +476,24 @@ impl UserContext {
         *self.field_ref(which) = value;
     }
 
+    /// aarch64: saved ELR_EL1 (user PC), for the zx_thread_*_state ABI.
+    #[cfg(target_arch = "aarch64")]
+    pub fn get_pc(&self) -> usize {
+        self.inner.elr
+    }
+
+    /// aarch64: saved SP_EL0 (user stack pointer), for the state ABI.
+    #[cfg(target_arch = "aarch64")]
+    pub fn get_sp(&self) -> usize {
+        self.inner.sp
+    }
+
+    /// aarch64: saved TPIDR_EL0 (user thread pointer), for the state ABI.
+    #[cfg(target_arch = "aarch64")]
+    pub fn get_tpidr(&self) -> usize {
+        self.inner.tpidr
+    }
+
     /// Get the saved program status register (aarch64: SPSR_EL1).
     #[cfg(target_arch = "aarch64")]
     pub fn get_spsr(&self) -> usize {

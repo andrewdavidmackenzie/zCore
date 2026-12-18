@@ -89,10 +89,37 @@ pub(crate) fn vdso_constants_template() -> VdsoConstants {
     let mut constants = VdsoConstants {
         max_num_cpus: crate::hal_fn::cpu::num_cpus() as u32,
         features: Features {
-            cpu: 0,
+            // zx_system_get_features(ZX_FEATURE_KIND_CPU) reads this via
+            // the vDSO. ZX_HAS_CPU_FEATURES (bit 0) is required, else the
+            // vDSO reports NOT_SUPPORTED. aarch64 additionally reports the
+            // ARMv8.0 baseline FP/ASIMD; optional ISA extensions (MOPS,
+            // SVE, ...) are deliberately not claimed so tests that need
+            // them skip instead of executing unsupported instructions.
+            cpu: {
+                #[cfg(target_arch = "aarch64")]
+                {
+                    (1 << 0) | (1 << 1) | (1 << 2)
+                }
+                #[cfg(not(target_arch = "aarch64"))]
+                {
+                    1 << 0
+                }
+            },
             hw_breakpoint_count: 0,
             hw_watchpoint_count: 0,
-            address_tagging: 0,
+            // aarch64 enables TCR_EL1.TBI0 (top-byte ignore for user
+            // addresses), so report the TBI feature. Fuchsia's
+            // zx_system_get_features(ADDRESS_TAGGING) contract.
+            address_tagging: {
+                #[cfg(target_arch = "aarch64")]
+                {
+                    1
+                }
+                #[cfg(not(target_arch = "aarch64"))]
+                {
+                    0
+                }
+            },
             vm: 0,
         },
         dcache_line_size: 64,
