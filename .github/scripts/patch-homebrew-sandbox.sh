@@ -16,6 +16,18 @@
 # This breaks any source-built formula on the hosted macOS runners (bottles
 # are poured without that install sandbox, which is why only musl-cross fails).
 # Comment out those two rules; the temp-Cellar protection stays.
+#
+# The edit is reversible ("# CI: lock-dir rules disabled: <original line>"),
+# which matters in two ways:
+#  * Homebrew's sandbox.rb layout changes across releases. On some versions
+#    the rules sit inside a larger expression, so commenting them out is a
+#    Ruby syntax error. We keep the original next to the file and restore it
+#    when the patched version does not parse: that Homebrew release may not
+#    carry the bug at all, and a working brew beats a patched sandbox.
+#  * Self-hosted runners persist. An earlier, blunter version of this script
+#    left such a broken file behind with no backup (and its marker in place).
+#    The marker edit is reverted here to repair the machine, so a persistent
+#    runner heals itself instead of failing every macOS job forever.
 set -euo pipefail
 
 export HOMEBREW_NO_AUTO_UPDATE=1
@@ -26,6 +38,11 @@ if [ ! -f "$sandbox_rb" ]; then
     echo "patch-homebrew-sandbox: not found: $sandbox_rb" >&2
     exit 1
 fi
+backup="${sandbox_rb}.ci-orig"
+
+parse_ok() {
+    ruby -c "$1" >/dev/null 2>&1
+}
 
 SANDBOX_RB="$sandbox_rb" python3 - <<'PY'
 import os
@@ -36,49 +53,67 @@ import sys
 path = pathlib.Path(os.environ["SANDBOX_RB"])
 text = path.read_text()
 marker = "CI: lock-dir rules disabled"
+prefix = f"# {marker}: "
+reverted = False
 
 def disable(line: str) -> str:
-    return line.replace(line.strip(), f"# {marker}: {line.strip()}")
+    return line.replace(line.strip(), prefix + line.strip())
+
+# Repair path: the file already carries our marker. That means this script
+# (or, on a persistent runner, an older version of it) already ran. Revert
+# the marker edits first so the *original* content becomes the backup; the
+# patch below is then applied on top of a known-good original.
+if marker in text:
+    restored = "".join(
+        line.replace(prefix, "", 1) if prefix in line else line
+        for line in text.splitlines(keepends=True)
+    )
+    path.write_text(restored)
+    text = restored
+    reverted = True
+    print("patch-homebrew-sandbox: reverted an earlier marker edit")
 
 changed = False
-lines = text.splitlines(keepends=True)
 out = []
-for line in lines:
-    stripped = line.strip()
-    if stripped in ("deny_write_path HOMEBREW_LOCKS", "deny_read_path HOMEBREW_LOCKS"):
+for line in text.splitlines(keepends=True):
+    if line.strip() in ("deny_write_path HOMEBREW_LOCKS", "deny_read_path HOMEBREW_LOCKS"):
         out.append(disable(line))
         changed = True
     else:
         out.append(line)
 
-new = "".join(out)
 if not changed:
-    if marker in new:
-        print("patch-homebrew-sandbox: lock rules already disabled")
+    if reverted:
+        # The marker was undone; the rules are not in this Homebrew release.
+        # Leave the restored original in place and let the caller validate it.
+        print("patch-homebrew-sandbox: restored the original; this Homebrew"
+              " release has no HOMEBREW_LOCKS rules")
         sys.exit(0)
     sys.exit("patch-homebrew-sandbox: could not find the HOMEBREW_LOCKS rules")
 
-# Keep the unpatched original: Homebrew's sandbox.rb layout changes across
-# releases, and on some versions the rules live inside a larger expression
-# where commenting them out is a syntax error. The caller restores this
-# backup and skips the patch when the patched file does not parse.
 shutil.copy2(path, path.with_suffix(".rb.ci-orig"))
-path.write_text(new)
+path.write_text("".join(out))
 print("patch-homebrew-sandbox: disabled sandbox rules on HOMEBREW_LOCKS")
 PY
 
 # The file must still parse; a syntax error would break every brew invocation.
 if command -v ruby >/dev/null 2>&1; then
-    if ! ruby -c "$sandbox_rb" >/dev/null 2>&1; then
-        backup="${sandbox_rb}.ci-orig"
+    if ! parse_ok "$sandbox_rb"; then
         if [ -f "$backup" ]; then
             echo "patch-homebrew-sandbox: patched sandbox.rb does not parse;" \
-                 "restoring the original and continuing unpatched (the" \
-                 "lock-dir bug may not exist on this Homebrew release)" >&2
+                 "restoring the original and continuing unpatched (this" \
+                 "Homebrew release may not have the lock-dir bug)" >&2
             cp "$backup" "$sandbox_rb"
+            if ! parse_ok "$sandbox_rb"; then
+                echo "patch-homebrew-sandbox: the ORIGINAL sandbox.rb does" \
+                     "not parse either (broken Homebrew checkout); run" \
+                     "'brew update' on this machine" >&2
+                exit 1
+            fi
             exit 0
         fi
-        echo "patch-homebrew-sandbox: patched sandbox.rb does not parse" >&2
+        echo "patch-homebrew-sandbox: sandbox.rb does not parse and there is" \
+             "no backup; run 'brew update' on this machine" >&2
         exit 1
     fi
 fi
