@@ -40,8 +40,21 @@ if [ ! -f "$sandbox_rb" ]; then
 fi
 backup="${sandbox_rb}.ci-orig"
 
+# Validate with the Ruby Homebrew itself uses when the portable one is
+# installed: sandbox.rb ships with Homebrew 7 and may use syntax the
+# system Ruby rejects, in which case a "broken" verdict from the system
+# Ruby is meaningless.
+ruby_bin="ruby"
+portable="$repo/Library/Homebrew/vendor/portable-ruby/current/bin/ruby"
+if [ -x "$portable" ]; then
+    ruby_bin="$portable"
+fi
 parse_ok() {
-    ruby -c "$1" >/dev/null 2>&1
+    "$ruby_bin" -c "$1" >/dev/null 2>&1
+}
+parse_report() {
+    echo "patch-homebrew-sandbox: validator: $("$ruby_bin" -v 2>&1)" >&2
+    "$ruby_bin" -c "$1" 2>&1 | head -n 5 >&2 || true
 }
 
 SANDBOX_RB="$sandbox_rb" python3 - <<'PY'
@@ -99,17 +112,25 @@ PY
 # The file must still parse; a syntax error would break every brew invocation.
 if command -v ruby >/dev/null 2>&1; then
     if ! parse_ok "$sandbox_rb"; then
+        parse_report "$sandbox_rb"
         if [ -f "$backup" ]; then
             echo "patch-homebrew-sandbox: patched sandbox.rb does not parse;" \
                  "restoring the original and continuing unpatched (this" \
                  "Homebrew release may not have the lock-dir bug)" >&2
             cp "$backup" "$sandbox_rb"
-            if ! parse_ok "$sandbox_rb"; then
-                echo "patch-homebrew-sandbox: the ORIGINAL sandbox.rb does" \
-                     "not parse either (broken Homebrew checkout); run" \
-                     "'brew update' on this machine" >&2
-                exit 1
+            if parse_ok "$sandbox_rb"; then
+                exit 0
             fi
+            # The unpatched original is already broken. That is a broken
+            # Homebrew checkout on this (persistent) runner, not something
+            # this patch caused or can repair: continuing unpatched leaves
+            # the machine exactly as we found it, and the brew step that
+            # needs it will report the real error. Failing here would block
+            # every macOS job with a misleading message.
+            echo "patch-homebrew-sandbox: the ORIGINAL sandbox.rb does not" \
+                 "parse either; this Homebrew checkout needs 'brew update'" \
+                 "on the machine. Continuing unpatched." >&2
+            parse_report "$sandbox_rb" || true
             exit 0
         fi
         echo "patch-homebrew-sandbox: sandbox.rb does not parse and there is" \
