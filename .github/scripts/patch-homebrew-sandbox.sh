@@ -13,21 +13,28 @@
 #   Errno::EEXIST: File exists @ dir_s_mkdir -
 #   /opt/homebrew/var/homebrew/locks
 #
-# This breaks any source-built formula on the hosted macOS runners (bottles
-# are poured without that install sandbox, which is why only musl-cross fails).
-# Comment out those two rules; the temp-Cellar protection stays.
+# This breaks any source-built formula on the macOS runners (bottles are
+# poured without that install sandbox, which is why only musl-cross fails).
 #
-# The edit is reversible ("# CI: lock-dir rules disabled: <original line>"),
-# which matters in two ways:
-#  * Homebrew's sandbox.rb layout changes across releases. On some versions
-#    the rules sit inside a larger expression, so commenting them out is a
-#    Ruby syntax error. We keep the original next to the file and restore it
-#    when the patched version does not parse: that Homebrew release may not
-#    carry the bug at all, and a working brew beats a patched sandbox.
-#  * Self-hosted runners persist. An earlier, blunter version of this script
-#    left such a broken file behind with no backup (and its marker in place).
-#    The marker edit is reverted here to repair the machine, so a persistent
-#    runner heals itself instead of failing every macOS job forever.
+# The two statements are replaced by `nil`, not commented out: `nil` is a
+# valid expression in every Ruby context, so the substitution cannot break
+# syntax even when Homebrew nests the rules inside a larger expression
+# (commenting them out there produced "unexpected ')'"). Each edit records
+# the original statement after a marker, so it is reversible:
+#
+#     nil  # CI: lock-dir rules disabled: deny_write_path HOMEBREW_LOCKS
+#
+# Reversibility matters because self-hosted runners persist: an earlier
+# version of this script commented the rules out and left one machine's
+# sandbox.rb broken. The marker edits are reverted here before re-patching,
+# so a persistent runner heals itself.
+#
+# The patched file is validated with Ruby before use. When it does not
+# parse, the original is restored and the job continues unpatched (that
+# Homebrew release may not carry the bug). When even the unpatched original
+# does not parse, the checkout itself is damaged - not something this script
+# can repair - so report it and continue: the brew step that needs it will
+# surface the real error instead of every macOS job dying here.
 set -euo pipefail
 
 export HOMEBREW_NO_AUTO_UPDATE=1
@@ -41,9 +48,9 @@ fi
 backup="${sandbox_rb}.ci-orig"
 
 # Validate with the Ruby Homebrew itself uses when the portable one is
-# installed: sandbox.rb ships with Homebrew 7 and may use syntax the
-# system Ruby rejects, in which case a "broken" verdict from the system
-# Ruby is meaningless.
+# installed: sandbox.rb ships with Homebrew 7 and may use syntax the system
+# Ruby rejects, in which case a "broken" verdict from the system Ruby is
+# meaningless.
 ruby_bin="ruby"
 portable="$repo/Library/Homebrew/vendor/portable-ruby/current/bin/ruby"
 if [ -x "$portable" ]; then
@@ -57,60 +64,72 @@ parse_report() {
     "$ruby_bin" -c "$1" 2>&1 | head -n 5 >&2 || true
 }
 
-SANDBOX_RB="$sandbox_rb" python3 - <<'PY'
+SANDBOX_RB="$sandbox_rb" SANDBOX_BACKUP="$backup" python3 - <<'PY'
 import os
 import pathlib
 import shutil
 import sys
 
 path = pathlib.Path(os.environ["SANDBOX_RB"])
-text = path.read_text()
+backup = pathlib.Path(os.environ["SANDBOX_BACKUP"])
+
 marker = "CI: lock-dir rules disabled"
-prefix = f"# {marker}: "
-reverted = False
+old_comment = f"# {marker}: "   # how the first version of this script patched
+nil_marker = f"  # {marker}: "  # how this version patches
+rules = ("deny_write_path HOMEBREW_LOCKS", "deny_read_path HOMEBREW_LOCKS")
 
-def disable(line: str) -> str:
-    return line.replace(line.strip(), prefix + line.strip())
+original = []
+had_nil_marker = False
+for line in path.read_text().splitlines(keepends=True):
+    stripped = line.strip()
+    # Undo a `nil`-style edit (this version): restore the original statement
+    # so the patch below is computed from the real original text.
+    if nil_marker in line and stripped.startswith("nil"):
+        had_nil_marker = True
+        head, _, statement = line.partition(nil_marker)
+        indent = head[: len(head) - len(head.lstrip())]
+        eol = "\n" if line.endswith("\n") else ""
+        line = f"{indent}{statement.strip()}{eol}"
+    # Undo a comment-style edit left by the first version of this script.
+    if old_comment in line:
+        line = line.replace(old_comment, "", 1)
+    original.append(line)
 
-# Repair path: the file already carries our marker. That means this script
-# (or, on a persistent runner, an older version of it) already ran. Revert
-# the marker edits first so the *original* content becomes the backup; the
-# patch below is then applied on top of a known-good original.
-if marker in text:
-    restored = "".join(
-        line.replace(prefix, "", 1) if prefix in line else line
-        for line in text.splitlines(keepends=True)
-    )
-    path.write_text(restored)
-    text = restored
-    reverted = True
-    print("patch-homebrew-sandbox: reverted an earlier marker edit")
-
-changed = False
-out = []
-for line in text.splitlines(keepends=True):
-    if line.strip() in ("deny_write_path HOMEBREW_LOCKS", "deny_read_path HOMEBREW_LOCKS"):
-        out.append(disable(line))
-        changed = True
+patched = []
+for line in original:
+    stripped = line.strip()
+    if stripped in rules:
+        indent = line[: len(line) - len(line.lstrip())]
+        eol = "\n" if line.endswith("\n") else ""
+        patched.append(f"{indent}nil{nil_marker}{stripped}{eol}")
     else:
-        out.append(line)
+        patched.append(line)
 
-if not changed:
-    if reverted:
-        # The marker was undone; the rules are not in this Homebrew release.
-        # Leave the restored original in place and let the caller validate it.
-        print("patch-homebrew-sandbox: restored the original; this Homebrew"
-              " release has no HOMEBREW_LOCKS rules")
-        sys.exit(0)
-    sys.exit("patch-homebrew-sandbox: could not find the HOMEBREW_LOCKS rules")
-
-shutil.copy2(path, path.with_suffix(".rb.ci-orig"))
-path.write_text("".join(out))
-print("patch-homebrew-sandbox: disabled sandbox rules on HOMEBREW_LOCKS")
+changed = patched != original
+if changed:
+    # Only keep the first backup: it is the true original, and later runs
+    # (which see the marker) must never overwrite it with a patched file.
+    if not backup.exists():
+        shutil.copy2(path, backup)
+    path.write_text("".join(patched))
+    if had_nil_marker:
+        print("patch-homebrew-sandbox: lock rules already disabled")
+    else:
+        print("patch-homebrew-sandbox: disabled the lock-dir rules on HOMEBREW_LOCKS")
+else:
+    text = "".join(original)
+    if marker in text:
+        print("patch-homebrew-sandbox: lock rules already disabled")
+    else:
+        # Put the original back before reporting: a stale marker edit must
+        # not stay in place when the rules are not where we expect them.
+        path.write_text(text)
+        print("patch-homebrew-sandbox: no HOMEBREW_LOCKS rules in this Homebrew"
+              " release; leaving the file untouched")
 PY
 
 # The file must still parse; a syntax error would break every brew invocation.
-if command -v ruby >/dev/null 2>&1; then
+if command -v "$ruby_bin" >/dev/null 2>&1; then
     if ! parse_ok "$sandbox_rb"; then
         parse_report "$sandbox_rb"
         if [ -f "$backup" ]; then
@@ -121,11 +140,10 @@ if command -v ruby >/dev/null 2>&1; then
             if parse_ok "$sandbox_rb"; then
                 exit 0
             fi
-            # The unpatched original is already broken. That is a broken
-            # Homebrew checkout on this (persistent) runner, not something
-            # this patch caused or can repair: continuing unpatched leaves
-            # the machine exactly as we found it, and the brew step that
-            # needs it will report the real error. Failing here would block
+            # The unpatched original is already broken: a damaged Homebrew
+            # checkout on this (persistent) runner. Continuing unpatched
+            # leaves the machine exactly as found; the brew step that needs
+            # sandbox.rb reports the real error. Failing here would block
             # every macOS job with a misleading message.
             echo "patch-homebrew-sandbox: the ORIGINAL sandbox.rb does not" \
                  "parse either; this Homebrew checkout needs 'brew update'" \
