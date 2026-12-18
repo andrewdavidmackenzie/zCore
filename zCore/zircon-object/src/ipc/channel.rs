@@ -134,6 +134,16 @@ impl Channel {
             // Bind the lookup to a local so the call_reply lock is
             // released before the (possibly closing) send below.
             let sender = peer.call_reply.lock().remove(&txid);
+            // LOCAL ONLY #1053 diag: a handle-bearing reply taken by the
+            // call_reply fast-path (bypasses push_general and READABLE).
+            // found=true + no matching [callwake] = the oneshot wake was
+            // lost on the way to the caller.
+            if !msg.handles.is_empty() {
+                lock::early_error_fmt(format_args!(
+                    "[callrep] koid={} txid={:#x} found={} n={}\n",
+                    peer.base.id, txid, sender.is_some(), msg.handles.len()
+                ));
+            }
             if let Some(sender) = sender {
                 if let Err(Ok(mut undelivered)) = sender.send(Ok(msg)) {
                     // The caller vanished (killed / timed out / canceled)
@@ -211,6 +221,16 @@ impl Channel {
         // dropping it bare would leak them.
         let mut receiver = CallReplyReceiver(receiver);
         let result = (&mut receiver.0).await.unwrap();
+        // LOCAL ONLY #1053 diag: the call future completed (the oneshot
+        // wake landed) for a handle-bearing reply.
+        if let Ok(ref m) = result {
+            if !m.handles.is_empty() {
+                lock::early_error_fmt(format_args!(
+                    "[callwake] koid={} txid={:#x} done n={}\n",
+                    self.base.id, txid, m.handles.len()
+                ));
+            }
+        }
         // Reply received successfully — disarm the guard.
         guard.disarm();
         result
@@ -227,6 +247,19 @@ impl Channel {
         let queued = {
             let mut send_queue = self.recv_queue.lock();
             if send_queue.len() < Self::MAX_PENDING_MSG_COUNT {
+                // LOCAL ONLY #1053/#1052 diag: for handle-bearing
+                // messages, record the queue depth and the number of
+                // registered signal callbacks BEFORE the READABLE
+                // fire — a parked reader with fired=0 means the
+                // waiter was not registered (re-registration race);
+                // fired>0 with the reader still stuck means the wake
+                // was lost downstream (notify/slot/executor).
+                let diag = !msg.as_ref().unwrap().handles.is_empty();
+                let cb_before = if diag {
+                    Some(self.base.signal_callback_count())
+                } else {
+                    None
+                };
                 send_queue.push_back(msg.take().unwrap());
                 // INV-CHANNEL-1: the queue never exceeds the pending-message
                 // budget.
@@ -246,6 +279,16 @@ impl Channel {
                 // immediately in add_signal_callback, but if push_general
                 // skips signal_set, a subsequent push won't re-notify.
                 self.base.signal_set(Signal::READABLE);
+                // LOCAL ONLY #1053/#1052 diag: emit the observables for
+                // handle-bearing pushes (see the cb_before capture above).
+                if let Some(cb) = cb_before {
+                    lock::early_error_fmt(format_args!(
+                        "[chq] koid={} qlen={} waiters={}\n",
+                        self.base.id,
+                        send_queue.len(),
+                        cb
+                    ));
+                }
                 // INV-CHANNEL-2: a non-empty queue is always READABLE (the
                 // queue lock freezes the queue; the signal update above is
                 // under the same lock, so no drain can interleave).

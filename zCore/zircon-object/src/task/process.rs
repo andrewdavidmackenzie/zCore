@@ -793,13 +793,42 @@ impl Process {
 
     /// Add a handle to the process
     pub fn add_handle(&self, handle: Handle) -> HandleValue {
-        self.inner.lock().add_handle(handle)
+        // LOCAL ONLY D3b diag (#1052): a channel endpoint arrives at
+        // component_manager as handle value ZERO (CHANNEL_WRITE_ETC
+        // a0=0x0 <= BAD_HANDLE at t~92) — a handle lost in transfer.
+        // Log every handle-table mutation in the suspect processes so
+        // the failing handle value's full lifecycle is reconstructable.
+        let diag = self.base.name().contains("scenic") || self.base.name().contains("component_manager");
+        let koid = handle.object.id();
+        let rights = handle.rights;
+        let key = self.inner.lock().add_handle(handle);
+        if diag {
+            lock::early_error_fmt(format_args!(
+                "[hdl] ADD proc={} key={:#x} koid={} rights={:#x}\n",
+                self.base.name(), key, koid, rights.bits()
+            ));
+        }
+        key
     }
 
     /// Add all handles to the process
     pub fn add_handles(&self, handles: Vec<Handle>) -> Vec<HandleValue> {
         let mut inner = self.inner.lock();
-        handles.into_iter().map(|h| inner.add_handle(h)).collect()
+        let diag = self.base.name().contains("scenic");
+        let entries: Vec<(KoID, Rights)> = handles.iter().map(|h| (h.object.id(), h.rights)).collect();
+        let values: Vec<HandleValue> = handles.into_iter().map(|h| inner.add_handle(h)).collect();
+        // LOCAL ONLY #1052 diag: the plural allocation path (eventpair
+        // creation etc.) was previously untraced — the failing semaphore
+        // handles were born here.
+        if diag {
+            for (i, (koid, rights)) in entries.iter().enumerate() {
+                lock::early_error_fmt(format_args!(
+                    "[hdl] ADDS proc={} key={:#x} koid={} rights={:#x}\n",
+                    self.base.name(), values[i], koid, rights.bits()
+                ));
+            }
+        }
+        values
     }
 
     /// Add handles received via transfer (e.g. channel_read).
@@ -810,10 +839,25 @@ impl Process {
     /// handle transfers preserve the existing handle count.
     pub fn add_handles_for_transfer(&self, handles: Vec<Handle>) -> Vec<HandleValue> {
         let mut inner = self.inner.lock();
-        handles
+        let diag = self.base.name().contains("scenic");
+        let entries: Vec<(KoID, Rights, HandleValue)> = handles
+            .iter()
+            .map(|h| (h.object.id(), h.rights, 0))
+            .collect();
+        let values: Vec<HandleValue> = handles
             .into_iter()
             .map(|h| inner.add_handle_for_transfer(h))
-            .collect()
+            .collect();
+        // LOCAL ONLY #1052 diag: handles RECEIVED via channel transfer.
+        if diag {
+            for (i, (koid, rights, _)) in entries.iter().enumerate() {
+                lock::early_error_fmt(format_args!(
+                    "[hdl] XFER proc={} key={:#x} koid={} rights={:#x}\n",
+                    self.base.name(), values[i], koid, rights.bits()
+                ));
+            }
+        }
+        values
     }
 
     /// Add a single handle received via transfer (the one-handle
@@ -829,6 +873,15 @@ impl Process {
     /// Remove a handle from the process
     pub fn remove_handle(&self, handle_value: HandleValue) -> ZxResult<Handle> {
         let handle = self.inner.lock().remove_handle(handle_value)?;
+        // LOCAL ONLY D3b diag (#1052): see add_handle.
+        if self.base.name().contains("scenic") || self.base.name().contains("component_manager") {
+            lock::early_error_fmt(format_args!(
+                "[hdl] REM proc={} key={:#x} koid={}\n",
+                self.base.name(),
+                handle_value,
+                handle.object.id()
+            ));
+        }
         // Run zero-handle hooks AFTER releasing the ProcessInner lock
         // to avoid deadlocks (e.g., Process::on_zero_handles acquires
         // the same lock via self.inner.lock()).
@@ -925,12 +978,21 @@ impl Process {
         // comment there).
         let (handles, senders, first_err) = {
             let mut inner = self.inner.lock();
+            let diag = self.base.name().contains("scenic");
             let mut handles = Vec::with_capacity(handle_values.len());
             let mut senders = Vec::new();
             let mut first_err = None;
             for &hv in handle_values {
                 match inner.remove_handle_for_transfer(hv) {
                     Ok((h, mut queue)) => {
+                        // LOCAL ONLY #1052 diag: handles SENT via channel
+                        // transfer (the write side of the lifecycle).
+                        if diag {
+                            lock::early_error_fmt(format_args!(
+                                "[hdl] XOUT proc={} key={:#x} koid={} rights={:#x}\n",
+                                self.base.name(), hv, h.object.id(), h.rights.bits()
+                            ));
+                        }
                         handles.push(h);
                         senders.append(&mut queue);
                     }
@@ -1002,7 +1064,17 @@ impl Process {
             None => return Err(ZxError::BAD_HANDLE),
         };
         handle.rights = operation(handle.rights)?;
+        let rights = handle.rights;
+        let koid = handle.object.id();
         let new_handle_value = inner.add_handle(handle);
+        // LOCAL ONLY #1052 diag: duplicate results (the failing
+        // zx_handle_duplicate(SAME_RIGHTS) path).
+        if self.base.name().contains("scenic") {
+            lock::early_error_fmt(format_args!(
+                "[hdl] DUP proc={} from={:#x} key={:#x} koid={} rights={:#x}\n",
+                self.base.name(), handle_value, new_handle_value, koid, rights.bits()
+            ));
+        }
         Ok(new_handle_value)
     }
 

@@ -16,6 +16,20 @@ impl Syscall<'_> {
             handle_value, rights
         );
         let proc = self.thread.proc();
+        // LOCAL ONLY #1052 diag: log the SOURCE handle's rights for every
+        // duplicate attempt in scenic (success or failure) — the failing
+        // zx_handle_duplicate(SAME_RIGHTS) that leaves Mesa's poison
+        // appears here with the rights the handle actually holds.
+        if proc.name().contains("scenic") {
+            let src = proc
+                .get_handle_info(handle_value)
+                .map(|i| (i.koid(), i.rights()))
+                .unwrap_or((0, 0));
+            lock::early_error_fmt(format_args!(
+                "[hdl] DUPTRY proc={} from={:#x} koid={} src_rights={:#x} want={:#x}\n",
+                proc.name(), handle_value, src.0, src.1, rights.bits()
+            ));
+        }
         // Handle pseudo-handles: create a real handle from the pseudo-handle object.
         if let Some(obj) = self.resolve_pseudo_handle(handle_value) {
             let dup_rights = if rights.contains(Rights::SAME_RIGHTS) {

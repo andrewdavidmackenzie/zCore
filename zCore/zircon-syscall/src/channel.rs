@@ -96,6 +96,14 @@ impl Syscall<'_> {
                 .map(|handle| handle.get_handle_info())
                 .collect();
             let values = proc.add_handles_for_transfer(core::mem::take(&mut msg.handles));
+            // LOCAL ONLY #1052 diag: handle-bearing transfers only.
+            if !values.is_empty() {
+                lock::early_error_fmt(format_args!(
+                    "[hdlt] READ proc={} n={}\n",
+                    proc.name(),
+                    values.len()
+                ));
+            }
             for (i, value) in values.iter().enumerate() {
                 handle_infos[i].handle = *value;
             }
@@ -110,6 +118,14 @@ impl Syscall<'_> {
             }
         } else {
             let values = proc.add_handles_for_transfer(core::mem::take(&mut msg.handles));
+            // LOCAL ONLY #1052 diag: handle-bearing transfers only.
+            if !values.is_empty() {
+                lock::early_error_fmt(format_args!(
+                    "[hdlt] READ proc={} n={}\n",
+                    proc.name(),
+                    values.len()
+                ));
+            }
             if let Err(e) = UserOutPtr::<HandleValue>::from(handles).write_array(&values) {
                 // Copy-out failed — remove handles to prevent leaking.
                 for &v in &values {
@@ -157,7 +173,14 @@ impl Syscall<'_> {
         // Use remove_handles_for_transfer: does NOT fire cancel tokens
         // or decrement handle counts. The handles are "in transit".
         let (mut handles, mut cancel_senders) = if !handle_values.is_empty() {
-            proc.remove_handles_for_transfer(&handle_values)?
+            let r = proc.remove_handles_for_transfer(&handle_values)?;
+            // LOCAL ONLY #1052 diag: handle-bearing transfers only.
+            lock::early_error_fmt(format_args!(
+                "[hdlt] WRITE proc={} n={}\n",
+                proc.name(),
+                handle_values.len()
+            ));
+            r
         } else {
             (alloc::vec::Vec::new(), alloc::vec::Vec::new())
         };
@@ -397,6 +420,19 @@ impl Syscall<'_> {
         // checking options or data, matching Fuchsia's behavior where
         // MOVE handles are always consumed regardless of other errors.
         let mut dispositions = user_handles.read_array(num_handles as usize)?;
+        // LOCAL ONLY #1052 diag: handle-bearing transfers only.
+        if !dispositions.is_empty() {
+            let mut s = alloc::string::String::new();
+            for d in dispositions.iter().take(16) {
+                s.push_str(&alloc::format!("({:#x},{:#x},r{:#x}) ", d.op, d.handle, d.rights));
+            }
+            lock::early_error_fmt(format_args!(
+                "[hdlt] WRITEETC proc={} n={} {}\n",
+                proc.name(),
+                dispositions.len(),
+                s
+            ));
+        }
         let mut handles: Vec<Handle> = Vec::new();
         // Cancel tokens from the senders' tables for the transferred
         // handles; fired on channel_read, dropped with the packet.

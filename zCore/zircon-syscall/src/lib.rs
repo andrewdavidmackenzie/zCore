@@ -1735,7 +1735,14 @@ impl Syscall<'_> {
                 );
             }
             (Err(_), _) => {
-                error!("{}|{} {:?} <= {:?}", proc_name, thread_name, sys_type, ret);
+                // LOCAL ONLY D3b diag (#523): include a0 — the handle
+                // value for the handle syscalls whose failures we are
+                // tracking (OBJECT_SIGNAL/HANDLE_CLOSE/HANDLE_DUPLICATE
+                // in scenic's Vulkan signaller path).
+                error!(
+                    "{}|{} {:?} a0={:#x} a1={:#x} <= {:?}",
+                    proc_name, thread_name, sys_type, a0, a1, ret
+                );
             }
             _ => {
                 trace!("{}|{} {:?} <= {:?}", proc_name, thread_name, sys_type, ret);

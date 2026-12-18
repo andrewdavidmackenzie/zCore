@@ -61,6 +61,18 @@ pub struct HandleBasicInfo {
     padding: u32,
 }
 
+impl HandleBasicInfo {
+    /// LOCAL ONLY #1052 diag accessor.
+    pub fn koid(&self) -> u64 {
+        self.koid
+    }
+
+    /// LOCAL ONLY #1052 diag accessor.
+    pub fn rights(&self) -> u32 {
+        self.rights
+    }
+}
+
 /// Get an object's type.
 pub fn obj_type(object: &Arc<dyn KernelObject>) -> u32 {
     match object.type_name() {
