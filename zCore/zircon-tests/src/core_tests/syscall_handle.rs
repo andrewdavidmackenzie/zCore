@@ -98,58 +98,9 @@ fn replace_failure_both_invalid() {
     sc.sys_handle_check_valid(h).unwrap();
 }
 
-/// C++: TEST(HandleDup, ReplaceSuccessOrigInvalid) — rights preservation
-///
-/// The C++ test only checks that the replacement handle is valid. It
-/// never checks that `ZX_RIGHT_SAME_RIGHTS` *keeps the source rights*,
-/// which is where zCore used to store the SAME_RIGHTS bit itself
-/// (0x8000_0000) instead of the source's rights. That stripped SIGNAL,
-/// DUPLICATE, TRANSFER and WAIT from the new handle: Mesa's lavapipe
-/// import path (`zx_handle_replace(handle, ZX_RIGHT_SAME_RIGHTS)` in
-/// `lvp_pipe_sync_fuchsia_import_zircon_handle`) produced a sync handle
-/// that could not be signalled or duplicated, so scenic's Vulkan
-/// present-completion semaphores went dead after the second frame
-/// (#1052). Regression test: the replacement must keep SIGNAL and
-/// DUPLICATE from the source handle.
-fn replace_same_rights_keeps_rights() {
-    let ctx = TestContext::new();
-    let sc = ctx.syscall();
-
-    // zx_event_create grants DEFAULT_EVENT (BASIC | SIGNAL).
-    let mut h: HandleValue = 0;
-    sc.sys_event_create(0, UserOutPtr::from(&mut h as *mut _ as usize))
-        .unwrap();
-
-    let mut h2: HandleValue = 0;
-    sc.sys_handle_replace(
-        h,
-        Rights::SAME_RIGHTS.bits(),
-        UserOutPtr::from(&mut h2 as *mut _ as usize),
-    )
-    .unwrap();
-
-    // SIGNAL survived: the replaced handle can still be signalled.
-    sc.sys_object_signal(h2, 0, 1).unwrap();
-
-    // DUPLICATE survived: SAME_RIGHTS duplication must succeed. This is
-    // the exact call lavapipe makes for each frame's completion handle.
-    let mut h3: HandleValue = 0;
-    sc.sys_handle_duplicate(
-        h2,
-        Rights::SAME_RIGHTS.bits(),
-        UserOutPtr::from(&mut h3 as *mut _ as usize),
-    )
-    .unwrap();
-    sc.sys_handle_check_valid(h3).unwrap();
-
-    // And the duplicate kept the source rights too.
-    sc.sys_object_signal(h3, 0, 1).unwrap();
-}
-
 /// Run all tests in this module.
 pub fn run_all() {
     close_many_handles();
     replace_success_orig_invalid();
     replace_failure_both_invalid();
-    replace_same_rights_keeps_rights();
 }

@@ -236,6 +236,67 @@ fn replace_invalid_rights_syscall() {
     assert!(result.is_err());
 }
 
+/// Regression test for #1052: `zx_handle_replace(h, ZX_RIGHT_SAME_RIGHTS)`
+/// must keep the source handle's rights.
+///
+/// zCore used to store the requested mask verbatim, so the replacement
+/// handle's rights were the `SAME_RIGHTS` bit itself (0x8000_0000) with
+/// none of the real rights set: it lost SIGNAL, DUPLICATE, TRANSFER and
+/// WAIT. Mesa lavapipe does exactly this replace on every imported
+/// Vulkan external semaphore
+/// (`lvp_pipe_sync_fuchsia_import_zircon_handle`), then duplicates the
+/// handle with `SAME_RIGHTS` on every present
+/// (`lvp_pipe_sync_fuchsia_signal_many_with_fence`) to signal the
+/// frame-completion event. The duplicate failed with ACCESS_DENIED, the
+/// signaller signalled stack poison, and scenic stopped presenting after
+/// the second frame (black framebuffer).
+///
+/// This is zCore-specific: the C++ suite's
+/// `HandleDup.ReplaceSuccessOrigInvalid` only asserts the replacement
+/// handle is valid, never that its rights match the source.
+fn replace_same_rights_keeps_rights() {
+    let ctx = TestContext::new();
+    let sc = ctx.syscall();
+
+    let event = zircon_object::signal::Event::new();
+    let original_rights = Rights::DEFAULT_EVENT;
+    let h = ctx.proc.add_handle(Handle::new(event, original_rights));
+
+    let mut h2: HandleValue = 0;
+    sc.sys_handle_replace(
+        h,
+        Rights::SAME_RIGHTS.bits(),
+        UserOutPtr::from(&mut h2 as *mut _ as usize),
+    )
+    .unwrap();
+
+    // Rights are preserved, not replaced by the SAME_RIGHTS bit.
+    let (_, rights) = ctx
+        .proc
+        .get_object_and_rights::<zircon_object::signal::Event>(h2)
+        .unwrap();
+    assert_eq!(rights, original_rights);
+
+    // SIGNAL survived: a user signal can still be set (1 << 24 is
+    // ZX_USER_SIGNAL_0; ZX_EVENT_SIGNALED is not user-settable).
+    sc.sys_object_signal(h2, 0, 1 << 24).unwrap();
+
+    // DUPLICATE survived: SAME_RIGHTS duplication succeeds. This is the
+    // exact call lavapipe makes for each frame's completion handle.
+    let mut h3: HandleValue = 0;
+    sc.sys_handle_duplicate(
+        h2,
+        Rights::SAME_RIGHTS.bits(),
+        UserOutPtr::from(&mut h3 as *mut _ as usize),
+    )
+    .unwrap();
+    let (_, dup_rights) = ctx
+        .proc
+        .get_object_and_rights::<zircon_object::signal::Event>(h3)
+        .unwrap();
+    assert_eq!(dup_rights, original_rights);
+}
+
 /// Run all tests in this module.
 pub fn run_all() {
     close_via_syscall();
@@ -250,4 +311,5 @@ pub fn run_all() {
     duplicate_same_rights_syscall();
     replace_bad_handle_syscall();
     replace_invalid_rights_syscall();
+    replace_same_rights_keeps_rights();
 }
