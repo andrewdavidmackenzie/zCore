@@ -87,8 +87,32 @@ impl<T: ?Sized> TicketMutex<T> {
                 "[spin-reenter] RE-ENTERED a spinlock behind its own hold — this CPU will spin forever\n",
             );
         }
+        // #523 hang-hunt: a spin that lasts tens of milliseconds means the
+        // holder is not making progress (parked/halted while holding, or a
+        // lost/out-of-order release). Report ticket/serving/holder so a
+        // silent hang names the holder instead of only the waiter.
+        let mut spins: u64 = 0;
         while self.next_serving.load(Ordering::Acquire) != ticket {
             core::hint::spin_loop();
+            spins = spins.wrapping_add(1);
+            if spins == 20_000_000 || (spins > 20_000_000 && spins % 200_000_000 == 0) {
+                let serving = self.next_serving.load(Ordering::Relaxed);
+                let holder = self.holder_cpu.load(Ordering::Relaxed);
+                let next_ticket = self.next_ticket.load(Ordering::Relaxed);
+                let caller = core::panic::Location::caller();
+                crate::early_error_fmt(format_args!(
+                    "\n[spin-hang] cpu={} lock={:#x} ticket={} next_ticket={} serving={} holder_cpu={} spins={} at {}:{}\n",
+                    my_cpu,
+                    self as *const Self as *const () as usize,
+                    ticket,
+                    next_ticket,
+                    serving,
+                    if holder == usize::MAX { -1i64 } else { holder as i64 },
+                    spins,
+                    caller.file(),
+                    caller.line(),
+                ));
+            }
         }
         self.holder_cpu.store(my_cpu, Ordering::Relaxed);
         InterruptSpinLockGuard {
