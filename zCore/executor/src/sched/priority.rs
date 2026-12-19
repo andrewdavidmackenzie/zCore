@@ -26,9 +26,13 @@
 //! `PACING_BUDGET` consecutive picks of the SAME key, if any
 //! lower-priority work is queued, the next pick serves the highest
 //! non-empty lower queue once. The high-priority task still dominates
-//! (it gets PACING_BUDGET of every PACING_BUDGET+1 picks), but the
-//! irq-ack worker is at most one pick away — Fuchsia's fair scheduler
-//! (#783 Phase 3) is the full proportional-sharing end state.
+//! (it gets PACING_BUDGET of every PACING_BUDGET+1 picks).
+//!
+//! The dispatch bound holds for the tasks in that selected queue only:
+//! with storms at several levels, the paced pick always serves the
+//! highest non-empty lower queue, so deeper levels (a level-4 worker
+//! under storms at 16 and 8) can still be bypassed. Full proportional
+//! sharing is Fuchsia's fair scheduler (#783 Phase 3).
 
 /// Maximum consecutive picks of the same task before one round is
 /// served to waiting lower-priority work. 2 means a storming task gets
@@ -162,7 +166,10 @@ pub fn pick_next(state: &mut SchedState) -> Option<Key> {
     }
     // #1049: maintain the streak.
     if state.last_dispatched == Some(key) {
-        state.dispatch_streak += 1;
+        // Cap at the budget: larger values change no decision, and an
+        // unbounded counter would wrap in release builds (delaying
+        // pacing) or overflow-panic in debug builds.
+        state.dispatch_streak = (state.dispatch_streak + 1).min(PACING_BUDGET);
     } else {
         state.last_dispatched = Some(key);
         state.dispatch_streak = 1;
@@ -290,7 +297,6 @@ mod tests {
         assert_eq!(pick_next(&mut s), None);
     }
 
-    #[test]
     /// #1049: a re-arming stormer at a high priority must give waiting
     /// lower-priority work one dispatch round every PACING_BUDGET picks.
     /// The stormer is re-queued after every pick (a polling task that
@@ -375,6 +381,7 @@ mod tests {
         assert_eq!(pick_next(&mut s), Some(0x100));
     }
 
+    #[test]
     fn on_task_notified_is_idempotent() {
         let mut s = new(0);
         on_task_added(&mut s, 3, 4);
