@@ -196,7 +196,29 @@ jobs:
     # Fork PRs use a hosted-only label (ubuntu-24.04); other runs can
     # use any runner with the ubuntu-latest label (hosted or self-hosted).
     runs-on: ${{ (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository) && 'ubuntu-24.04' || 'ubuntu-latest' }}
+    # Hermetic environment: the ubuntu:24.04 image is identical on
+    # hosted and self-hosted runners (the host only provides a
+    # container runtime), so PR results never depend on a machine's
+    # local setup.
+    container: ubuntu:24.04
+    defaults:
+      run:
+        shell: bash
     steps:
+      # The ubuntu:24.04 image is minimal: git for checkout/submodules,
+      # curl/wget for the toolchain downloads, build-essential for
+      # build scripts, python3/pkg-config/libssl-dev for the build.
+      - name: Install container tooling
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends \
+            ca-certificates git curl wget build-essential \
+            python3 pkg-config libssl-dev
+          # The workdir is bind-mounted with the host runner user's
+          # ownership, which the container's root does not match:
+          # git (checkout, submodules, and the git_version! proc-macro
+          # that builds run) refuses it as "dubious ownership".
+          git config --global --add safe.directory '*'
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
@@ -279,7 +301,29 @@ jobs:
     # Fork PRs use a hosted-only label (ubuntu-24.04); other runs can
     # use any runner with the ubuntu-latest label (hosted or self-hosted).
     runs-on: ${{ (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository) && 'ubuntu-24.04' || 'ubuntu-latest' }}
+    # Hermetic environment: the ubuntu:24.04 image is identical on
+    # hosted and self-hosted runners (the host only provides a
+    # container runtime), so PR results never depend on a machine's
+    # local setup.
+    container: ubuntu:24.04
+    defaults:
+      run:
+        shell: bash
     steps:
+      # The ubuntu:24.04 image is minimal: git for checkout/submodules,
+      # curl/wget for the toolchain downloads, build-essential for
+      # build scripts, python3/pkg-config/libssl-dev for the build.
+      - name: Install container tooling
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends \
+            ca-certificates git curl wget build-essential \
+            python3 pkg-config libssl-dev
+          # The workdir is bind-mounted with the host runner user's
+          # ownership, which the container's root does not match:
+          # git (checkout, submodules, and the git_version! proc-macro
+          # that builds run) refuses it as "dubious ownership".
+          git config --global --add safe.directory '*'
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
@@ -357,7 +401,29 @@ jobs:
             qemu-pkg: qemu-system-arm
           - arch: x86_64
             qemu-pkg: qemu-system-x86 ovmf
+    # Hermetic environment: the ubuntu:24.04 image is identical on
+    # hosted and self-hosted runners (the host only provides a
+    # container runtime), so PR results never depend on a machine's
+    # local setup.
+    container: ubuntu:24.04
+    defaults:
+      run:
+        shell: bash
     steps:
+      # The ubuntu:24.04 image is minimal: git for checkout/submodules,
+      # curl/wget for the toolchain downloads, build-essential for
+      # build scripts, python3/pkg-config/libssl-dev for the build.
+      - name: Install container tooling
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends \
+            ca-certificates git curl wget build-essential \
+            python3 pkg-config libssl-dev
+          # The workdir is bind-mounted with the host runner user's
+          # ownership, which the container's root does not match:
+          # git (checkout, submodules, and the git_version! proc-macro
+          # that builds run) refuses it as "dubious ownership".
+          git config --global --add safe.directory '*'
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
@@ -397,7 +463,29 @@ jobs:
     # every observed passing run (slowest 107m41s); 100 min would fail
     # the two ~107-minute outliers, 90 min would fail 9 of 126.
     timeout-minutes: 135
+    # Hermetic environment: the ubuntu:24.04 image is identical on
+    # hosted and self-hosted runners (the host only provides a
+    # container runtime), so PR results never depend on a machine's
+    # local setup.
+    container: ubuntu:24.04
+    defaults:
+      run:
+        shell: bash
     steps:
+      # The ubuntu:24.04 image is minimal: git for checkout/submodules,
+      # curl/wget for the toolchain downloads, build-essential for
+      # build scripts, python3/pkg-config/libssl-dev for the build.
+      - name: Install container tooling
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends \
+            ca-certificates git curl wget build-essential \
+            python3 pkg-config libssl-dev
+          # The workdir is bind-mounted with the host runner user's
+          # ownership, which the container's root does not match:
+          # git (checkout, submodules, and the git_version! proc-macro
+          # that builds run) refuses it as "dubious ownership".
+          git config --global --add safe.directory '*'
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
@@ -521,7 +609,29 @@ jobs:
     # use any runner with the ubuntu-latest label (hosted or self-hosted).
     runs-on: ${{ (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository) && 'ubuntu-24.04' || 'ubuntu-latest' }}
     timeout-minutes: 30
+    # Hermetic environment: the ubuntu:24.04 image is identical on
+    # hosted and self-hosted runners (the host only provides a
+    # container runtime), so PR results never depend on a machine's
+    # local setup.
+    container: ubuntu:24.04
+    defaults:
+      run:
+        shell: bash
     steps:
+      # The ubuntu:24.04 image is minimal: git for checkout/submodules,
+      # curl/wget for the toolchain downloads, build-essential for
+      # build scripts, python3/pkg-config/libssl-dev for the build.
+      - name: Install container tooling
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends \
+            ca-certificates git curl wget build-essential \
+            python3 pkg-config libssl-dev
+          # The workdir is bind-mounted with the host runner user's
+          # ownership, which the container's root does not match:
+          # git (checkout, submodules, and the git_version! proc-macro
+          # that builds run) refuses it as "dubious ownership".
+          git config --global --add safe.directory '*'
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
@@ -626,7 +736,29 @@ jobs:
     # Fork PRs use a hosted-only label (ubuntu-24.04); other runs can
     # use any runner with the ubuntu-latest label (hosted or self-hosted).
     runs-on: ${{ (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository) && 'ubuntu-24.04' || 'ubuntu-latest' }}
+    # Hermetic environment: the ubuntu:24.04 image is identical on
+    # hosted and self-hosted runners (the host only provides a
+    # container runtime), so PR results never depend on a machine's
+    # local setup.
+    container: ubuntu:24.04
+    defaults:
+      run:
+        shell: bash
     steps:
+      # The ubuntu:24.04 image is minimal: git for checkout/submodules,
+      # curl/wget for the toolchain downloads, build-essential for
+      # build scripts, python3/pkg-config/libssl-dev for the build.
+      - name: Install container tooling
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends \
+            ca-certificates git curl wget build-essential \
+            python3 pkg-config libssl-dev
+          # The workdir is bind-mounted with the host runner user's
+          # ownership, which the container's root does not match:
+          # git (checkout, submodules, and the git_version! proc-macro
+          # that builds run) refuses it as "dubious ownership".
+          git config --global --add safe.directory '*'
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
