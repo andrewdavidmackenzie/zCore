@@ -23,7 +23,29 @@ jobs:
     # Fork PRs use a hosted-only label (ubuntu-24.04); other runs can
     # use any runner with the ubuntu-latest label (hosted or self-hosted).
     runs-on: ${{ (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository) && 'ubuntu-24.04' || 'ubuntu-latest' }}
+    # Hermetic environment: the ubuntu:24.04 image is identical on
+    # hosted and self-hosted runners (the host only provides a
+    # container runtime), so PR results never depend on a machine's
+    # local setup.
+    container: ubuntu:24.04
+    defaults:
+      run:
+        shell: bash
     steps:
+      # The ubuntu:24.04 image is minimal: git for checkout/submodules,
+      # curl/wget for the toolchain downloads, build-essential for
+      # build scripts, python3/pkg-config/libssl-dev for the build.
+      - name: Install container tooling
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends \
+            ca-certificates git curl wget build-essential \
+            python3 pkg-config libssl-dev file mtools
+          # The workdir is bind-mounted with the host runner user's
+          # ownership, which the container's root does not match:
+          # git (checkout, submodules, and the git_version! proc-macro
+          # that builds run) refuses it as "dubious ownership".
+          git config --global --add safe.directory '*'
       - uses: actions/checkout@v4
 
       - name: Install mdbook

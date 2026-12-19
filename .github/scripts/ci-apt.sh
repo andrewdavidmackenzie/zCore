@@ -40,5 +40,12 @@ if [ "${#missing[@]}" -eq 0 ]; then
 fi
 
 echo "ci-apt: installing: ${missing[*]}"
-sudo apt-get update
-sudo apt-get install -y "${missing[@]}"
+# In job containers there is no sudo (the job runs as root); bare
+# runners need it.
+if [ "$(id -u)" = 0 ]; then
+    apt-get update
+    apt-get install -y "${missing[@]}"
+else
+    sudo apt-get update
+    sudo apt-get install -y "${missing[@]}"
+fi
