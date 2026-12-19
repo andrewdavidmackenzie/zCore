@@ -214,7 +214,9 @@ jobs:
 
       - name: Install QEMU and tools
         run: |
-          .github/scripts/ci-apt.sh qemu-system-misc qemu-system-riscv qemu-utils wget
+          # qemu-system-misc provides qemu-system-riscv64 on Ubuntu;
+          # there is no qemu-system-riscv package to install.
+          .github/scripts/ci-apt.sh qemu-system-misc qemu-utils wget
           qemu-system-riscv64 --version
 
       - name: Build kernel and rootfs

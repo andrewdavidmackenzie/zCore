@@ -19,7 +19,9 @@ probe() {
         qemu-system-misc) command -v qemu-system-riscv64 >/dev/null ;;
         qemu-system-riscv) command -v qemu-system-riscv64 >/dev/null ;;
         qemu-utils)       command -v qemu-img >/dev/null ;;
-        ovmf)             [ -f /usr/share/OVMF/OVMF_CODE.fd ] ;;
+        # find-ovmf.sh and fuchsia-zcore-test.sh accept either file.
+        ovmf)             [ -f /usr/share/OVMF/OVMF_CODE.fd ] ||
+                          [ -f /usr/share/OVMF/OVMF_CODE_4M.fd ] ;;
         wget)             command -v wget >/dev/null ;;
         *)                return 1 ;;
     esac
