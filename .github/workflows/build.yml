@@ -51,6 +51,9 @@ jobs:
         if: steps.cache-musl.outputs.cache-hit != 'true'
         run: |
           export HOMEBREW_NO_AUTO_UPDATE=1
+          # mirrors.kernel.org resets connections at random; make
+          # brew's fetch retry instead of failing the whole lane.
+          export HOMEBREW_CURL_RETRIES=8
           # The musl-cross formula builds GCC from a source tarball
           # fetched from ftpmirror.gnu.org — a flaky download on
           # GitHub's runners (curl verification failures). Retry the
@@ -87,7 +90,9 @@ jobs:
   libos:
     name: LibOS build
     # macOS removed: 3x slower than ubuntu, redundant. See #248.
-    runs-on: ubuntu-latest
+    # Fork PRs use a hosted-only label (ubuntu-24.04); other runs can
+    # use any runner with the ubuntu-latest label (hosted or self-hosted).
+    runs-on: ${{ (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository) && 'ubuntu-24.04' || 'ubuntu-latest' }}
     steps:
       - uses: actions/checkout@v4
 
@@ -107,7 +112,9 @@ jobs:
 
   clippy:
     name: Clippy (all targets)
-    runs-on: ubuntu-latest
+    # Fork PRs use a hosted-only label (ubuntu-24.04); other runs can
+    # use any runner with the ubuntu-latest label (hosted or self-hosted).
+    runs-on: ${{ (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository) && 'ubuntu-24.04' || 'ubuntu-latest' }}
     steps:
       - uses: actions/checkout@v4
 
@@ -124,7 +131,9 @@ jobs:
 
   hardware-targets:
     name: Hardware targets (build-only)
-    runs-on: ubuntu-latest
+    # Fork PRs use a hosted-only label (ubuntu-24.04); other runs can
+    # use any runner with the ubuntu-latest label (hosted or self-hosted).
+    runs-on: ${{ (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository) && 'ubuntu-24.04' || 'ubuntu-latest' }}
     steps:
       - uses: actions/checkout@v4
 
@@ -150,7 +159,9 @@ jobs:
 
   docs:
     name: Documentation build
-    runs-on: ubuntu-latest
+    # Fork PRs use a hosted-only label (ubuntu-24.04); other runs can
+    # use any runner with the ubuntu-latest label (hosted or self-hosted).
+    runs-on: ${{ (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository) && 'ubuntu-24.04' || 'ubuntu-latest' }}
     steps:
       - uses: actions/checkout@v4
 
