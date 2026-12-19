@@ -18,7 +18,7 @@ jobs:
     # Ubuntu bare-metal builds are covered by boot/zircon tests in test.yml.
     # Keep macOS to validate cross-compilation on a different toolchain.
     strategy:
-      fail-fast: true
+      fail-fast: false
       matrix:
         arch: [aarch64, riscv64, x86_64]
     steps:
