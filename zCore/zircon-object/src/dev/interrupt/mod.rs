@@ -389,6 +389,16 @@ struct InterruptInner {
     /// if this still matches its own token, so a stale guard cannot clear a
     /// later wait's state.
     wait_token: u64,
+    /// #1052: the timestamp of the most recently DELIVERED trigger (pushed
+    /// to the port, or consumed by ack()'s re-trigger). A deferred record
+    /// carries the shared coalesced timestamp captured at IRQ time; when
+    /// the drain reaches it in NeedAck state, the record is a duplicate if
+    /// its timestamp equals this value (the generation was already
+    /// delivered), and a genuinely pending trigger otherwise. The latter
+    /// must be restored for ack()'s re-trigger path — dropping it
+    /// evaporates a hardware completion and leaves the line masked
+    /// (the pre-#1050 lost-wake stall).
+    last_delivered_ts: i64,
 }
 
 impl Drop for Interrupt {
@@ -671,6 +681,7 @@ impl Interrupt {
                 inner.timestamp
             };
             inner.packet_id = port.as_ref().push_interrupt(ts, inner.key);
+            inner.last_delivered_ts = ts;
             inner.timestamp = 0;
             inner.state = InterruptState::NeedAck;
             // Clear UNTRIGGERED signal.
@@ -738,6 +749,7 @@ impl Interrupt {
         inner.trigger_timestamp = timestamp;
         if let Some(port) = &inner.port {
             inner.packet_id = port.push_interrupt(timestamp, inner.key);
+            inner.last_delivered_ts = timestamp;
             if self.flags.contains(InterruptFlags::MASK_POSTWAIT) {
                 self.trait_.mask()?;
             }
@@ -801,6 +813,7 @@ impl Interrupt {
                     .as_ref()
                     .unwrap()
                     .push_interrupt(inner.timestamp, inner.key);
+                inner.last_delivered_ts = inner.timestamp;
                 if self.flags.contains(InterruptFlags::MASK_POSTWAIT) {
                     self.trait_.mask()?;
                 }
@@ -906,6 +919,7 @@ impl Interrupt {
                             inner.trigger_timestamp
                         };
                         inner.timestamp = 0;
+                        inner.last_delivered_ts = timestamp;
                         self.wait_event.signal_clear(Signal::SIGNALED);
                         return Ok(timestamp);
                     }
@@ -921,6 +935,7 @@ impl Interrupt {
                             }
                             let timestamp = inner.timestamp;
                             inner.timestamp = 0;
+                            inner.last_delivered_ts = timestamp;
                             self.wait_event.signal_clear(Signal::SIGNALED);
                             return Ok(timestamp);
                         }
@@ -1074,18 +1089,27 @@ fn apply_deferred_delivery(
     push: &mut PushInterruptFn<'_>,
 ) -> bool {
     let mut inner = interrupt.inner.lock();
-    // A destroy, or a bind() that already queued from Triggered, wins.
-    if matches!(
-        inner.state,
-        InterruptState::Destroy | InterruptState::NeedAck
-    ) {
-        // #1050 review (CodeRabbit): a deferred record coalesces the
-        // shared `inner.timestamp` captured at IRQ time. Reaching here
-        // with NeedAck means a packet for that same generation was
-        // already queued (by a prior record's apply or by ack()'s
-        // re-trigger) — restoring the timestamp would re-deliver it.
-        // The drop is correct: the driver drains all pending
-        // completions from the ring when it processes any packet.
+    if matches!(inner.state, InterruptState::Destroy) {
+        return true;
+    }
+    if matches!(inner.state, InterruptState::NeedAck) {
+        // #1050/#1052 (per the #1050 review): a packet is already queued,
+        // so this record is superseded IF its generation was already
+        // delivered — by a prior record's apply, ack()'s re-trigger, or a
+        // wait() consumption — all of which stamp `last_delivered_ts`.
+        // Timestamps are monotonic, so "older or equal" means delivered or
+        // superseded; restoring one would double-deliver via ack()'s
+        // re-trigger. But a record with a STRICTLY NEWER generation was
+        // never delivered (two IRQs coalesced the shared `inner.timestamp`;
+        // the later trigger never made it into a packet) and MUST be
+        // restored — dropping it evaporates the completion and the masked
+        // line never re-arms (the stall a hardcoded drop produces).
+        if timestamp > inner.last_delivered_ts {
+            if inner.timestamp == 0 {
+                inner.timestamp = timestamp;
+            }
+            inner.trigger_timestamp = timestamp;
+        }
         return true;
     }
     let Some(port) = inner.port.clone() else {
@@ -1107,6 +1131,7 @@ fn apply_deferred_delivery(
         return false; // contended — retry next pass
     };
     inner.packet_id = pid;
+    inner.last_delivered_ts = timestamp;
     // The level line is already masked in IRQ context by handle_interrupt
     // (MASK_POSTWAIT). Masking again here would need a second unmask that
     // never happens: ack() unmasks once. (#523 aarch64 D2.)
