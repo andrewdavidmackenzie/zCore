@@ -1,13 +1,45 @@
-//! Strict-priority round-robin scheduler with priority-dependent quanta.
+//! Strict-priority round-robin scheduler with priority-dependent quanta
+//! and dispatch pacing (#1049).
 //!
 //! Tasks are grouped by priority level (0-31, higher = more important).
-//! `pick_next()` always returns the highest-priority ready task.
+//! `pick_next()` returns the highest-priority ready task.
 //! Within the same priority level, tasks are served round-robin.
 //!
 //! Time slice quanta vary by priority (set in `thread.rs` via the
 //! Fuchsia weight table). This controls how long a thread runs before
 //! yielding to same-priority peers, but does NOT provide cross-priority
 //! proportional sharing — higher-priority threads always preempt lower.
+//!
+//! #1049 dispatch pacing: without it, strict priority starves. A task
+//! that re-arms itself faster than it parks (a polling loop — observed
+//! at one wake per ~10 executor scans on the D2 boot) is ALWAYS ready
+//! at its level, so `pick_next` returns it every round and every
+//! lower-level task on that CPU never dispatches. Userspace threads
+//! live at Zircon default priority 16 while kernel-spawned workers
+//! (interrupt delivery, timer drains) run at executor DEFAULT_PRIORITY
+//! (4), so one userspace poller could starve the irq-ack path
+//! indefinitely — pre-#1054, a lost wake made the poller permanently
+//! ready and the resulting irq starvation amplified a stall into a
+//! system-wide deadlock.
+//!
+//! Pacing bounds the damage while preserving priority semantics: after
+//! `PACING_BUDGET` consecutive picks of the SAME key, if any
+//! lower-priority work is queued, the next pick serves the highest
+//! non-empty lower queue once. The high-priority task still dominates
+//! (it gets PACING_BUDGET of every PACING_BUDGET+1 picks).
+//!
+//! The dispatch bound holds for the tasks in that selected queue only:
+//! with storms at several levels, the paced pick always serves the
+//! highest non-empty lower queue, so deeper levels (a level-4 worker
+//! under storms at 16 and 8) can still be bypassed. Full proportional
+//! sharing is Fuchsia's fair scheduler (#783 Phase 3).
+
+/// Maximum consecutive picks of the same task before one round is
+/// served to waiting lower-priority work. 2 means a storming task gets
+/// at most two polls per lower-priority dispatch: cheap for the common
+/// case (streaks break naturally when tasks alternate or park) while
+/// bounding the starvation window to a single pick.
+pub const PACING_BUDGET: u32 = 2;
 
 use crate::task_collection::{Key, MAX_PRIORITY};
 use alloc::collections::VecDeque;
@@ -21,6 +53,11 @@ pub struct SchedState {
     queues: [VecDeque<Key>; 32],
     /// Maps task key to its priority level.
     task_priorities: HashMap<Key, usize>,
+    /// The key returned by the last successful `pick_next` (#1049
+    /// pacing; None after an empty pick so an idle CPU starts fresh).
+    last_dispatched: Option<Key>,
+    /// Consecutive picks of `last_dispatched`.
+    dispatch_streak: u32,
 }
 
 /// Create a new per-CPU scheduler state.
@@ -29,6 +66,8 @@ pub fn new(_cpu_id: u8) -> SchedState {
         ready_bitmap: 0,
         queues: core::array::from_fn(|_| VecDeque::new()),
         task_priorities: HashMap::new(),
+        last_dispatched: None,
+        dispatch_streak: 0,
     }
 }
 
@@ -83,12 +122,34 @@ pub fn on_task_notified(state: &mut SchedState, key: Key) {
 }
 
 /// Select the highest-priority ready task.
+///
+/// #1049 pacing: after `PACING_BUDGET` consecutive picks of the same
+/// key, if lower-priority work is queued, one pick is served from the
+/// highest non-empty lower queue so a re-arming poller cannot starve
+/// it. Priority order is otherwise strict.
 pub fn pick_next(state: &mut SchedState) -> Option<Key> {
     if state.ready_bitmap == 0 {
+        state.last_dispatched = None;
+        state.dispatch_streak = 0;
         return None;
     }
     // Highest set bit = highest priority with ready tasks.
-    let p = 31 - state.ready_bitmap.leading_zeros() as usize;
+    let mut p = 31 - state.ready_bitmap.leading_zeros() as usize;
+    // #1049: the storm bound. When the same task was picked
+    // PACING_BUDGET times in a row and lower-priority queues hold
+    // work, drop to the highest non-empty lower level for this pick.
+    // The bitmap's bits below `p` are exactly the waiting lower levels.
+    if state.dispatch_streak >= PACING_BUDGET {
+        if let Some(&last) = state.last_dispatched.as_ref() {
+            let lower_mask = state.ready_bitmap & ((1 << p) - 1);
+            // Only pace when the top pick would be the SAME task again:
+            // alternating high-priority tasks break the streak
+            // naturally and keep full priority semantics.
+            if lower_mask != 0 && state.queues[p].front() == Some(&last) {
+                p = 31 - lower_mask.leading_zeros() as usize;
+            }
+        }
+    }
     // #943: a set bit over an empty queue would shadow every lower
     // priority forever (pop returns None without clearing the bit, so
     // pick_next can never move past this level). Clear the stale bit
@@ -102,6 +163,16 @@ pub fn pick_next(state: &mut SchedState) -> Option<Key> {
     };
     if state.queues[p].is_empty() {
         state.ready_bitmap &= !(1 << p);
+    }
+    // #1049: maintain the streak.
+    if state.last_dispatched == Some(key) {
+        // Cap at the budget: larger values change no decision, and an
+        // unbounded counter would wrap in release builds (delaying
+        // pacing) or overflow-panic in debug builds.
+        state.dispatch_streak = (state.dispatch_streak + 1).min(PACING_BUDGET);
+    } else {
+        state.last_dispatched = Some(key);
+        state.dispatch_streak = 1;
     }
     Some(key)
 }
@@ -224,6 +295,90 @@ mod tests {
         assert_ne!(s.ready_bitmap & (1 << 4), 0, "bit must be healed");
         assert_eq!(pick_next(&mut s), Some(7));
         assert_eq!(pick_next(&mut s), None);
+    }
+
+    /// #1049: a re-arming stormer at a high priority must give waiting
+    /// lower-priority work one dispatch round every PACING_BUDGET picks.
+    /// The stormer is re-queued after every pick (a polling task that
+    /// parks and re-arms at loop speed).
+    #[test]
+    fn pacing_bounds_streak_of_requeued_task() {
+        let mut s = new(0);
+        on_task_added(&mut s, 0x100, 16);
+        on_task_added(&mut s, 0x200, 4);
+        on_task_notified(&mut s, 0x100);
+        on_task_notified(&mut s, 0x200);
+
+        let mut stormer_picks = 0;
+        let mut low_picks = 0;
+        for i in 0..12 {
+            let key = pick_next(&mut s).expect("task must be ready");
+            if key == 0x100 {
+                stormer_picks += 1;
+                // The stormer immediately re-queues itself.
+                on_task_notified(&mut s, 0x100);
+            } else {
+                assert_eq!(key, 0x200, "pick {} must be the stormer or the low task", i);
+                low_picks += 1;
+                // The lower task also re-arms (it is busy too).
+                on_task_notified(&mut s, 0x200);
+            }
+        }
+        // 12 picks with budget 2: 8 stormer, 4 lower.
+        assert_eq!(stormer_picks, 8);
+        assert_eq!(low_picks, 4);
+    }
+
+    /// #1049: with no lower-priority work queued, strict priority
+    /// semantics are untouched — the high-priority task monopolizes.
+    #[test]
+    fn pacing_inert_without_lower_work() {
+        let mut s = new(0);
+        on_task_added(&mut s, 0x100, 16);
+        on_task_notified(&mut s, 0x100);
+        for _ in 0..10 {
+            assert_eq!(pick_next(&mut s), Some(0x100));
+            on_task_notified(&mut s, 0x100);
+        }
+    }
+
+    /// #1049: alternating high-priority tasks break the streak
+    /// naturally — pacing never fires and strict order is kept.
+    #[test]
+    fn pacing_inert_when_high_tasks_alternate() {
+        let mut s = new(0);
+        on_task_added(&mut s, 0xa, 16);
+        on_task_added(&mut s, 0xb, 16);
+        on_task_added(&mut s, 0xc, 4);
+        on_task_notified(&mut s, 0xa);
+        on_task_notified(&mut s, 0xb);
+        on_task_notified(&mut s, 0xc);
+        for _ in 0..6 {
+            let key = pick_next(&mut s).unwrap();
+            assert!(
+                key == 0xa || key == 0xb,
+                "high-priority tasks only, got {key:#x}"
+            );
+            on_task_notified(&mut s, key);
+        }
+        // The level-4 task was never picked: alternating high tasks are
+        // outside pacing's scope (strict priority by design; the fair
+        // scheduler is #783 Phase 3).
+        assert!(!s.queues[4].is_empty());
+    }
+
+    /// #1049: pacing resets when the CPU goes idle (empty pick), so a
+    /// fresh busy period starts with a clean streak.
+    #[test]
+    fn pacing_streak_resets_on_idle() {
+        let mut s = new(0);
+        on_task_added(&mut s, 0x100, 16);
+        on_task_notified(&mut s, 0x100);
+        assert_eq!(pick_next(&mut s), Some(0x100));
+        assert_eq!(pick_next(&mut s), None);
+        // Queue work again: the streak must have been cleared.
+        on_task_notified(&mut s, 0x100);
+        assert_eq!(pick_next(&mut s), Some(0x100));
     }
 
     #[test]
