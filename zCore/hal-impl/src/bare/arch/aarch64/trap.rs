@@ -18,6 +18,13 @@ pub fn current_esr() -> usize {
     ESR_EL1.get() as usize
 }
 
+/// Read FAR_EL1 — the fault address of the exception currently being
+/// handled. Valid only in the synchronous-exception path, before any
+/// nested trap overwrites it.
+pub fn current_far() -> usize {
+    FAR_EL1.get() as usize
+}
+
 /// Get [`TrapReason`] from aarch64 ESR value.
 pub fn trap_reason_from(esr: usize) -> TrapReason {
     use crate::{Fault, Syndrome};
@@ -28,6 +35,12 @@ pub fn trap_reason_from(esr: usize) -> TrapReason {
         kind: Kind::from((esr >> 16) & 0xffff),
     };
     let esr = ESR_EL1.get() as u32;
+    // Guest hardware watchpoint exceptions: EC 0x34 (lower EL) /
+    // 0x35 (same EL). Deliver them as HardwareBreakpoint (the FAR is
+    // the watched address, preserved for the report).
+    if matches!((esr >> 26) & 0x3f, 0x34 | 0x35) {
+        return TrapReason::HardwareBreakpoint;
+    }
     match info.kind {
         Kind::Synchronous => match Syndrome::from(esr) {
             Syndrome::Breakpoint | Syndrome::Brk(_) => TrapReason::SoftwareBreakpoint,

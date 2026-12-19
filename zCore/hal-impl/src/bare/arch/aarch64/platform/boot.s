@@ -169,6 +169,7 @@ _boot:
      * EPD0  = 0 (Enable TTBR0 walks, bit[7])
      * EPD1  = 0 (Enable TTBR1 walks, bit[23])
      * IPS   = 0b010 (40-bit PA, bits[34:32])
+     * TBI0  = 1 (Top Byte Ignore for TTBR0/user addresses, bit[37])
      *
      * T0SZ = 16:      0x10
      * IRGN0 = 01:     0x100
@@ -184,7 +185,7 @@ _boot:
      *
      * Total: 0x2_B510_3510
      */
-    ldr     x0, =0x00000002B5103510
+    ldr     x0, =0x00000022B5103510
     msr     tcr_el1, x0
     isb
 
@@ -208,6 +209,11 @@ _boot:
     orr     x0, x0, #(1 << 0)     /* M: Enable MMU */
     orr     x0, x0, #(1 << 2)     /* C: Enable D-cache */
     orr     x0, x0, #(1 << 12)    /* I: Enable I-cache */
+    orr     x0, x0, #(1 << 22)    /* SA: EL1 stack-pointer alignment check */
+    orr     x0, x0, #(1 << 23)    /* SA0: EL0 stack-pointer alignment check */
+    orr     x0, x0, #(1 << 26)    /* UCI: do not trap EL0 DC/IC cache ops */
+    orr     x0, x0, #(1 << 15)    /* UCT: do not trap EL0 CTR_EL0 reads */
+    orr     x0, x0, #(1 << 14)    /* DZE: do not trap EL0 DC ZVA */
     msr     sctlr_el1, x0
     isb
 
@@ -302,7 +308,7 @@ _secondary_entry:
     isb
 
     /* Configure TCR_EL1 (same as primary) */
-    ldr     x0, =0x00000002B5103510
+    ldr     x0, =0x00000022B5103510
     msr     tcr_el1, x0
     isb
 
@@ -324,6 +330,11 @@ _secondary_entry:
     orr     x0, x0, #(1 << 0)     /* M: Enable MMU */
     orr     x0, x0, #(1 << 2)     /* C: Enable D-cache */
     orr     x0, x0, #(1 << 12)    /* I: Enable I-cache */
+    orr     x0, x0, #(1 << 22)    /* SA: EL1 stack-pointer alignment check */
+    orr     x0, x0, #(1 << 23)    /* SA0: EL0 stack-pointer alignment check */
+    orr     x0, x0, #(1 << 26)    /* UCI: do not trap EL0 DC/IC cache ops */
+    orr     x0, x0, #(1 << 15)    /* UCT: do not trap EL0 CTR_EL0 reads */
+    orr     x0, x0, #(1 << 14)    /* DZE: do not trap EL0 DC ZVA */
     msr     sctlr_el1, x0
     isb
 

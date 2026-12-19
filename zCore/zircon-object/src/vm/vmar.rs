@@ -740,6 +740,7 @@ impl VmAddressRegion {
     /// If a mapping is only partially in the range, the mapping is split and the requested
     /// portion is unmapped.
     pub fn unmap(&self, addr: VirtAddr, len: usize) -> ZxResult {
+        check_untagged_addr(addr)?;
         if !page_aligned(addr) || !page_aligned(len) || len == 0 {
             return Err(ZxError::INVALID_ARGS);
         }
@@ -798,6 +799,7 @@ impl VmAddressRegion {
     /// protect() will fail.
     /// Set protection on a range of virtual addresses (simple interface).
     pub fn protect(&self, addr: usize, len: usize, flags: MMUFlags) -> ZxResult {
+        check_untagged_addr(addr)?;
         self.protect_ext(addr, len, flags, true, false)
     }
 
@@ -981,6 +983,7 @@ impl VmAddressRegion {
     /// - `Decommit`: decommit pages (release physical memory)
     /// - `MapRange`: populate page table entries for committed pages
     pub fn op_range(&self, op: VmarOpType, addr: usize, len: usize) -> ZxResult {
+        check_untagged_addr(addr)?;
         if !page_aligned(addr) || len == 0 {
             return Err(ZxError::INVALID_ARGS);
         }
@@ -1146,24 +1149,41 @@ impl VmAddressRegion {
         // unmap_inner's recursion — same-type VMAR-tree nesting, the
         // documented parent-before-child discipline, not
         // graph-expressible).
-        let mut locked = lock::lockgraph::Locked::new(self);
-        let mut guard = locked.lock_and::<super::lock_order::VmarInnerLock>().0;
-        let inner = guard.as_mut().ok_or(ZxError::BAD_STATE)?;
-        for vmar in inner.children.drain(..) {
+        // Collect under the lock, then tear down with it released.
+        //
+        // Dropping a `VmMapping`/`VmAddressRegion` Arc runs VMO teardown
+        // (`on_zero_handles`, pager state, frame release) and taking the
+        // page-table lock — all of which can BLOCK (KernelMutex yields
+        // after ~150us of contention). Blocking while holding
+        // `VmarInnerLock` leaves a parked holder: the next page fault on
+        // this CPU then finds the VMAR lock un-releasable and, with
+        // interrupts disabled (aarch64 polls under an IrqLock), panics
+        // with "KernelMutex ... non-releasing holder". Fuchsia never
+        // blocks while holding the aspace lock.
+        //
+        // `mapping.unmap()` still runs here, under the lock: the range
+        // becomes allocatable the moment the mapping leaves `inner`, so
+        // deferring the page-table invalidation to a stale Drop could
+        // unmap whatever new mapping took the range (unmap is idempotent,
+        // so the eventual Drop's unmap is a no-op).
+        let (children, mappings) = {
+            let mut locked = lock::lockgraph::Locked::new(self);
+            let mut guard = locked.lock_and::<super::lock_order::VmarInnerLock>().0;
+            let inner = guard.as_mut().ok_or(ZxError::BAD_STATE)?;
+            let children = core::mem::take(&mut inner.children);
+            let mut mappings = alloc::vec::Vec::with_capacity(inner.mappings.len());
+            for mapping in core::mem::take(&mut inner.mappings) {
+                mapping.unmap();
+                mappings.push(mapping);
+            }
+            *guard = None;
+            (children, mappings)
+        };
+        for vmar in children {
             vmar.destroy_internal()?;
         }
-        for mapping in inner.mappings.drain(..) {
-            // Invalidate page-table entries at removal time, not only
-            // at Drop: a caller may hold an Arc from find_mapping(),
-            // delaying Drop past this VMAR's destruction. The range
-            // becomes allocatable the moment it leaves `inner`, and a
-            // later stale Drop would otherwise unmap whatever new
-            // mapping took the range. unmap() is idempotent — the
-            // eventual Drop's unmap is a no-op.
-            mapping.unmap();
-            drop(mapping);
-        }
-        *guard = None;
+        // Arc drops happen here, with the VMAR lock released.
+        drop(mappings);
         // Eagerly recycle the address space ID for root VMARs so that
         // the host VA range is available for reuse immediately, without
         // waiting for the Arc<VmAddressRegion> to be fully dropped.
@@ -3443,6 +3463,36 @@ impl Drop for VmMapping {
 
 /// The base of kernel address space
 /// In x86 fuchsia this is 0xffff_ff80_0000_0000 instead
+/// Reject a virtual address that is not canonical for either half of the
+/// address space — on aarch64 that is a pointer carrying a top-byte
+/// (TBI) tag.
+///
+/// VMAR *address arguments* (protect / unmap / decommit / op_range) are
+/// not user pointers whose tags the hardware may ignore: Fuchsia returns
+/// INVALID_ARGS for a tagged address, and its `VmarTaggedAddress` test
+/// pins that at this layer too (it calls the VMAR methods directly).
+/// Both halves are accepted here so that in-kernel tests, whose VMARs
+/// live in the kernel half, stay valid; the syscall layer additionally
+/// restricts the argument to the user half.
+fn check_untagged_addr(addr: usize) -> ZxResult {
+    #[cfg(target_arch = "aarch64")]
+    {
+        // 48-bit VA: bits 63:48 must be all zero (user) or all ones
+        // (kernel). A tag byte lands in bits 63:56, making the top
+        // half-word neither.
+        let top = (addr as u64) >> 48;
+        if top != 0 && top != 0xffff {
+            return Err(ZxError::INVALID_ARGS);
+        }
+    }
+    #[cfg(not(target_arch = "aarch64"))]
+    {
+        let _ = addr;
+    }
+    Ok(())
+}
+
+/// The base address of the kernel address space.
 pub const KERNEL_ASPACE_BASE: u64 = 0xffff_ff02_0000_0000;
 /// The size of kernel address space
 pub const KERNEL_ASPACE_SIZE: u64 = 0x0000_0080_0000_0000;
