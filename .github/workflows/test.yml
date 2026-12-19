@@ -214,6 +214,11 @@ jobs:
           apt-get install -y --no-install-recommends \
             ca-certificates git curl wget build-essential \
             python3 pkg-config libssl-dev
+          # The workdir is bind-mounted with the host runner user's
+          # ownership, which the container's root does not match:
+          # git (checkout, submodules, and the git_version! proc-macro
+          # that builds run) refuses it as "dubious ownership".
+          git config --global --add safe.directory '*'
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
@@ -314,6 +319,11 @@ jobs:
           apt-get install -y --no-install-recommends \
             ca-certificates git curl wget build-essential \
             python3 pkg-config libssl-dev
+          # The workdir is bind-mounted with the host runner user's
+          # ownership, which the container's root does not match:
+          # git (checkout, submodules, and the git_version! proc-macro
+          # that builds run) refuses it as "dubious ownership".
+          git config --global --add safe.directory '*'
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
@@ -409,6 +419,11 @@ jobs:
           apt-get install -y --no-install-recommends \
             ca-certificates git curl wget build-essential \
             python3 pkg-config libssl-dev
+          # The workdir is bind-mounted with the host runner user's
+          # ownership, which the container's root does not match:
+          # git (checkout, submodules, and the git_version! proc-macro
+          # that builds run) refuses it as "dubious ownership".
+          git config --global --add safe.directory '*'
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
@@ -466,6 +481,11 @@ jobs:
           apt-get install -y --no-install-recommends \
             ca-certificates git curl wget build-essential \
             python3 pkg-config libssl-dev
+          # The workdir is bind-mounted with the host runner user's
+          # ownership, which the container's root does not match:
+          # git (checkout, submodules, and the git_version! proc-macro
+          # that builds run) refuses it as "dubious ownership".
+          git config --global --add safe.directory '*'
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
@@ -607,6 +627,11 @@ jobs:
           apt-get install -y --no-install-recommends \
             ca-certificates git curl wget build-essential \
             python3 pkg-config libssl-dev
+          # The workdir is bind-mounted with the host runner user's
+          # ownership, which the container's root does not match:
+          # git (checkout, submodules, and the git_version! proc-macro
+          # that builds run) refuses it as "dubious ownership".
+          git config --global --add safe.directory '*'
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
@@ -729,6 +754,11 @@ jobs:
           apt-get install -y --no-install-recommends \
             ca-certificates git curl wget build-essential \
             python3 pkg-config libssl-dev
+          # The workdir is bind-mounted with the host runner user's
+          # ownership, which the container's root does not match:
+          # git (checkout, submodules, and the git_version! proc-macro
+          # that builds run) refuses it as "dubious ownership".
+          git config --global --add safe.directory '*'
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
