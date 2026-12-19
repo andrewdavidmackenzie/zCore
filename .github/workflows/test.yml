@@ -132,7 +132,7 @@ jobs:
           for MUSL_ARCH in aarch64 riscv64; do
             SYSROOT="$MUSL_PREFIX/$MUSL_ARCH-linux-musl"
             if [ ! -f "$SYSROOT/include/linux/compiler.h" ]; then
-              make config
+              make config || (sleep 20 && make config) || (sleep 60 && make config)
               break
             fi
           done
@@ -589,7 +589,7 @@ jobs:
           # mirrors.kernel.org resets connections at random; make
           # brew's fetch retry instead of failing the whole lane.
           export HOMEBREW_CURL_RETRIES=8
-          make config
+          make config || (sleep 20 && make config) || (sleep 60 && make config)
 
       - name: Restore musl-cross symlinks (macOS)
         if: steps.cache-musl.outputs.cache-hit == 'true'
@@ -602,7 +602,7 @@ jobs:
           for MUSL_ARCH in aarch64; do
             SYSROOT="$MUSL_PREFIX/$MUSL_ARCH-linux-musl"
             if [ ! -f "$SYSROOT/include/linux/compiler.h" ]; then
-              make config
+              make config || (sleep 20 && make config) || (sleep 60 && make config)
               break
             fi
           done
