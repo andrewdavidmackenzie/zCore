@@ -363,7 +363,15 @@ impl OutArgs {
         // Generate
         println!("Asm file dumps to '{}'.", out.display());
         dir::create_parent(&out).unwrap();
-        fs::write(out, Ext::new(crate::petal::find_objdump()).arg(obj).arg("-d").output().stdout).unwrap();
+        fs::write(
+            out,
+            Ext::new(crate::petal::find_objdump())
+                .arg(obj)
+                .arg("-d")
+                .output()
+                .stdout,
+        )
+        .unwrap();
     }
 
     /// Generates bin file.
