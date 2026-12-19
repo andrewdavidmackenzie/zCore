@@ -798,14 +798,18 @@ impl Process {
         // a0=0x0 <= BAD_HANDLE at t~92) — a handle lost in transfer.
         // Log every handle-table mutation in the suspect processes so
         // the failing handle value's full lifecycle is reconstructable.
-        let diag = self.base.name().contains("scenic") || self.base.name().contains("component_manager");
+        let diag =
+            self.base.name().contains("scenic") || self.base.name().contains("component_manager");
         let koid = handle.object.id();
         let rights = handle.rights;
         let key = self.inner.lock().add_handle(handle);
         if diag {
             lock::early_error_fmt(format_args!(
                 "[hdl] ADD proc={} key={:#x} koid={} rights={:#x}\n",
-                self.base.name(), key, koid, rights.bits()
+                self.base.name(),
+                key,
+                koid,
+                rights.bits()
             ));
         }
         key
@@ -815,7 +819,8 @@ impl Process {
     pub fn add_handles(&self, handles: Vec<Handle>) -> Vec<HandleValue> {
         let mut inner = self.inner.lock();
         let diag = self.base.name().contains("scenic");
-        let entries: Vec<(KoID, Rights)> = handles.iter().map(|h| (h.object.id(), h.rights)).collect();
+        let entries: Vec<(KoID, Rights)> =
+            handles.iter().map(|h| (h.object.id(), h.rights)).collect();
         let values: Vec<HandleValue> = handles.into_iter().map(|h| inner.add_handle(h)).collect();
         // LOCAL ONLY #1052 diag: the plural allocation path (eventpair
         // creation etc.) was previously untraced — the failing semaphore
@@ -824,7 +829,10 @@ impl Process {
             for (i, (koid, rights)) in entries.iter().enumerate() {
                 lock::early_error_fmt(format_args!(
                     "[hdl] ADDS proc={} key={:#x} koid={} rights={:#x}\n",
-                    self.base.name(), values[i], koid, rights.bits()
+                    self.base.name(),
+                    values[i],
+                    koid,
+                    rights.bits()
                 ));
             }
         }
@@ -853,7 +861,10 @@ impl Process {
             for (i, (koid, rights, _)) in entries.iter().enumerate() {
                 lock::early_error_fmt(format_args!(
                     "[hdl] XFER proc={} key={:#x} koid={} rights={:#x}\n",
-                    self.base.name(), values[i], koid, rights.bits()
+                    self.base.name(),
+                    values[i],
+                    koid,
+                    rights.bits()
                 ));
             }
         }
@@ -990,7 +1001,10 @@ impl Process {
                         if diag {
                             lock::early_error_fmt(format_args!(
                                 "[hdl] XOUT proc={} key={:#x} koid={} rights={:#x}\n",
-                                self.base.name(), hv, h.object.id(), h.rights.bits()
+                                self.base.name(),
+                                hv,
+                                h.object.id(),
+                                h.rights.bits()
                             ));
                         }
                         handles.push(h);
@@ -1072,7 +1086,11 @@ impl Process {
         if self.base.name().contains("scenic") {
             lock::early_error_fmt(format_args!(
                 "[hdl] DUP proc={} from={:#x} key={:#x} koid={} rights={:#x}\n",
-                self.base.name(), handle_value, new_handle_value, koid, rights.bits()
+                self.base.name(),
+                handle_value,
+                new_handle_value,
+                koid,
+                rights.bits()
             ));
         }
         Ok(new_handle_value)

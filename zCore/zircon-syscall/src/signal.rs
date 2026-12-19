@@ -79,6 +79,26 @@ impl Syscall<'_> {
             "timer.set: handle={:#x}, deadline={:#x?}, slack={:#x}",
             handle, deadline, slack
         );
+        // LOCAL ONLY #1062 diag: who arms which timer, and when. The
+        // black-screen boot shows timer expirations nearly stopping after
+        // early boot (expired=218 -> 219 over 700s) while the bochs
+        // framebuffer's fake vsync should be a ~33ms repeating timer armed
+        // at the display mode-set. A SET line with no subsequent
+        // expirations = the lost wake, one level into the timer wheel.
+        {
+            let now = hal_impl::timer::timer_now().as_nanos() as i64;
+            let dl = deadline.as_nanos();
+            lock::early_error_fmt(format_args!(
+                "[tmr] SET proc={} handle={:#x} now={}.{:03}s due={}.{:03}s slack={}\n",
+                self.thread.proc().name(),
+                handle,
+                now / 1_000_000_000,
+                (now % 1_000_000_000) / 1_000_000,
+                dl / 1_000_000_000,
+                (dl % 1_000_000_000) / 1_000_000,
+                slack
+            ));
+        }
         if slack.is_negative() {
             return Err(ZxError::OUT_OF_RANGE);
         }

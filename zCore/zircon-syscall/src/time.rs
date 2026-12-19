@@ -233,6 +233,11 @@ impl Deadline {
         self.0.is_positive()
     }
 
+    /// LOCAL ONLY #1062 diag accessor: the absolute deadline in nanos.
+    pub fn as_nanos(&self) -> i64 {
+        self.0
+    }
+
     pub fn forever() -> Self {
         Deadline(i64::MAX)
     }

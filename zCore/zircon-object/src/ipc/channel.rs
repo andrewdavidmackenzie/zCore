@@ -141,7 +141,10 @@ impl Channel {
             if !msg.handles.is_empty() {
                 lock::early_error_fmt(format_args!(
                     "[callrep] koid={} txid={:#x} found={} n={}\n",
-                    peer.base.id, txid, sender.is_some(), msg.handles.len()
+                    peer.base.id,
+                    txid,
+                    sender.is_some(),
+                    msg.handles.len()
                 ));
             }
             if let Some(sender) = sender {
@@ -227,7 +230,9 @@ impl Channel {
             if !m.handles.is_empty() {
                 lock::early_error_fmt(format_args!(
                     "[callwake] koid={} txid={:#x} done n={}\n",
-                    self.base.id, txid, m.handles.len()
+                    self.base.id,
+                    txid,
+                    m.handles.len()
                 ));
             }
         }

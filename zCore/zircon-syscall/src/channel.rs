@@ -424,7 +424,12 @@ impl Syscall<'_> {
         if !dispositions.is_empty() {
             let mut s = alloc::string::String::new();
             for d in dispositions.iter().take(16) {
-                s.push_str(&alloc::format!("({:#x},{:#x},r{:#x}) ", d.op, d.handle, d.rights));
+                s.push_str(&alloc::format!(
+                    "({:#x},{:#x},r{:#x}) ",
+                    d.op,
+                    d.handle,
+                    d.rights
+                ));
             }
             lock::early_error_fmt(format_args!(
                 "[hdlt] WRITEETC proc={} n={} {}\n",
