@@ -136,7 +136,7 @@ jobs:
 
       - name: Install cross-compilation toolchain (Linux)
         if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y qemu-system-arm qemu-system-misc qemu-utils wget
+        run: .github/scripts/ci-apt.sh qemu-system-arm qemu-system-misc qemu-utils wget
 
       - name: Install QEMU (macOS)
         if: runner.os == 'macOS'
@@ -176,7 +176,7 @@ jobs:
           key: boot-x86_64
 
       - name: Install QEMU and tools
-        run: sudo apt-get update && sudo apt-get install -y qemu-system-x86 ovmf qemu-utils wget
+        run: .github/scripts/ci-apt.sh qemu-system-x86 ovmf qemu-utils wget
 
       - name: Build kernel and rootfs
         run: make build CONFIG=busybox.qemu-x86_64 ARCH=x86_64
@@ -210,10 +210,7 @@ jobs:
 
       - name: Install QEMU and tools
         run: |
-          sudo apt-get update
-          sudo apt-get install -y qemu-system-misc qemu-utils wget
-          # Verify QEMU riscv64 is available (may be in qemu-system-misc or qemu-system-riscv)
-          which qemu-system-riscv64 || sudo apt-get install -y qemu-system-riscv || true
+          .github/scripts/ci-apt.sh qemu-system-misc qemu-system-riscv qemu-utils wget
           qemu-system-riscv64 --version
 
       - name: Build kernel and rootfs
@@ -248,7 +245,7 @@ jobs:
 
       - name: Install QEMU (Linux)
         if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y qemu-system-arm
+        run: .github/scripts/ci-apt.sh qemu-system-arm
 
       - name: Install QEMU (macOS)
         if: runner.os == 'macOS'
@@ -283,7 +280,7 @@ jobs:
           key: zircon-x86_64
 
       - name: Install QEMU and OVMF
-        run: sudo apt-get update && sudo apt-get install -y qemu-system-x86 ovmf
+        run: .github/scripts/ci-apt.sh qemu-system-x86 ovmf
 
       - name: Zircon boot smoke test (x86_64)
         run: make zircon-boot-test ARCH=x86_64
@@ -322,7 +319,7 @@ jobs:
           key: rust-tests-${{ matrix.arch }}-${{ matrix.runner }}
 
       - name: Install QEMU
-        run: sudo apt-get update && sudo apt-get install -y ${{ matrix.qemu-pkg }}
+        run: .github/scripts/ci-apt.sh ${{ matrix.qemu-pkg }}
 
       - name: Build and run Rust zircon-tests (kernel mode)
         run: make rust-tests RUST_TESTS_ARCH=${{ matrix.arch }}
@@ -360,7 +357,7 @@ jobs:
           key: petal-tests-${{ matrix.arch }}
 
       - name: Install QEMU
-        run: sudo apt-get update && sudo apt-get install -y ${{ matrix.qemu-pkg }}
+        run: .github/scripts/ci-apt.sh ${{ matrix.qemu-pkg }}
 
       - name: Run petal user-mode test suite (single boot)
         run: tools/scripts/petal-tests.sh ${{ matrix.arch }}
@@ -401,7 +398,7 @@ jobs:
           key: core-tests-x86_64
 
       - name: Install QEMU and OVMF
-        run: sudo apt-get update && sudo apt-get install -y qemu-system-x86 ovmf
+        run: .github/scripts/ci-apt.sh qemu-system-x86 ovmf
 
       - name: Build core-tests
         run: make core-tests-build
@@ -456,7 +453,7 @@ jobs:
           key: core-tests-aarch64
 
       - name: Install QEMU
-        run: sudo apt-get update && sudo apt-get install -y qemu-system-arm
+        run: .github/scripts/ci-apt.sh qemu-system-arm
 
       - name: Build core-tests (aarch64)
         run: make core-tests-build CORE_TESTS_ARCH=aarch64
@@ -494,7 +491,7 @@ jobs:
         with:
           key: fuchsia-aarch64
       - name: Install QEMU (Linux)
-        run: sudo apt-get update && sudo apt-get install -y qemu-system-arm
+        run: .github/scripts/ci-apt.sh qemu-system-arm
       - name: Verify Fuchsia aarch64 prebuilt
         run: test -f prebuilt/fuchsia/aarch64/fuchsia.zbi && test -f prebuilt/fuchsia/aarch64/userboot.elf && test -f prebuilt/fuchsia/aarch64/vdso.elf
       - name: Build Fuchsia aarch64 lane
@@ -521,7 +518,7 @@ jobs:
         with:
           key: fuchsia-x86_64
       - name: Install QEMU and OVMF
-        run: sudo apt-get update && sudo apt-get install -y qemu-system-x86 ovmf
+        run: .github/scripts/ci-apt.sh qemu-system-x86 ovmf
       - name: Verify Fuchsia x86_64 prebuilt
         run: test -f prebuilt/fuchsia/x86_64/fuchsia.zbi && test -f prebuilt/fuchsia/x86_64/userboot.elf && test -f prebuilt/fuchsia/x86_64/vdso.elf
       - name: Build Fuchsia x86_64 lane
@@ -630,7 +627,7 @@ jobs:
           key: libc-aarch64-ubuntu
 
       - name: Install QEMU and tools
-        run: sudo apt-get update && sudo apt-get install -y qemu-system-arm qemu-utils wget
+        run: .github/scripts/ci-apt.sh qemu-system-arm qemu-utils wget
 
       - name: Build kernel and rootfs
         run: make build CONFIG=busybox.qemu-aarch64 ARCH=aarch64
@@ -665,7 +662,7 @@ jobs:
           key: libc-x86_64
 
       - name: Install QEMU and tools
-        run: sudo apt-get update && sudo apt-get install -y qemu-system-x86 ovmf qemu-utils wget
+        run: .github/scripts/ci-apt.sh qemu-system-x86 ovmf qemu-utils wget
 
       - name: Build kernel and rootfs
         run: make build CONFIG=busybox.qemu-x86_64 ARCH=x86_64
