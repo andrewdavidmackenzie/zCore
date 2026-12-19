@@ -1,6 +1,6 @@
 use crate::config::Selection;
 use crate::{Arch, PROJECT_DIR};
-use os_xtask_utils::{dir, BinUtil, Cargo, CommandExt, Ext, Qemu};
+use os_xtask_utils::{dir, Cargo, CommandExt, Ext, Qemu};
 use std::{
     collections::{HashMap, HashSet},
     ffi::OsString,
@@ -336,7 +336,7 @@ impl BuildConfig {
         // Generate
         println!("strip kernel to {}", out.display());
         dir::create_parent(&out).unwrap();
-        let mut objcopy = BinUtil::objcopy();
+        let mut objcopy = Ext::new(crate::petal::find_objcopy());
         // riscv64 requires explicit --binary-architecture for objcopy
         if matches!(self.arch, Arch::Riscv64) {
             objcopy.arg("--binary-architecture=riscv64");
@@ -363,7 +363,7 @@ impl OutArgs {
         // Generate
         println!("Asm file dumps to '{}'.", out.display());
         dir::create_parent(&out).unwrap();
-        fs::write(out, BinUtil::objdump().arg(obj).arg("-d").output().stdout).unwrap();
+        fs::write(out, Ext::new(crate::petal::find_objdump()).arg(obj).arg("-d").output().stdout).unwrap();
     }
 
     /// Generates bin file.

@@ -199,32 +199,42 @@ fn strip_to_flat_binary(elf_path: &std::path::Path, arch: Arch, bin_name: &str) 
     flat_path
 }
 
-/// Find an objcopy tool, checking PATH and the Rust toolchain's llvm-tools.
-#[allow(dead_code)]
-fn find_objcopy() -> String {
+/// Find an objcopy tool: rust-objcopy (cargo-binutils), llvm-objcopy on
+/// PATH, or the llvm-objcopy shipped with the llvm-tools-preview rustup
+/// component (which every CI lane already installs).
+pub(crate) fn find_objcopy() -> String {
+    find_binutil("objcopy")
+}
+
+/// Find an objdump tool with the same fallback chain.
+pub(crate) fn find_objdump() -> String {
+    find_binutil("objdump")
+}
+
+fn find_binutil(tool: &str) -> String {
     // Try common names in PATH
-    for name in ["rust-objcopy", "llvm-objcopy"] {
-        if Command::new(name)
+    for name in [format!("rust-{tool}"), format!("llvm-{tool}")] {
+        if Command::new(&name)
             .arg("--version")
             .stdout(std::process::Stdio::null())
             .stderr(std::process::Stdio::null())
             .status()
             .is_ok()
         {
-            return name.to_string();
+            return name;
         }
     }
 
-    // Try to find llvm-objcopy in the Rust toolchain (installed by llvm-tools-preview)
+    // Try to find llvm-<tool> in the Rust toolchain (installed by llvm-tools-preview)
     if let Ok(output) = Command::new("rustc").args(["--print", "sysroot"]).output() {
         let sysroot = String::from_utf8_lossy(&output.stdout).trim().to_string();
         let lib_dir = PathBuf::from(&sysroot).join("lib/rustlib");
         if let Ok(entries) = std::fs::read_dir(&lib_dir) {
             for entry in entries.flatten() {
-                let candidate = entry.path().join("bin/llvm-objcopy");
+                let candidate = entry.path().join(format!("bin/llvm-{tool}"));
                 if candidate.exists() {
                     let path = candidate.to_string_lossy().to_string();
-                    println!("Found objcopy: {}", path);
+                    println!("Found {tool}: {}", path);
                     return path;
                 }
             }
