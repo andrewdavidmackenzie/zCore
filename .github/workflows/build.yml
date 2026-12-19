@@ -51,6 +51,9 @@ jobs:
         if: steps.cache-musl.outputs.cache-hit != 'true'
         run: |
           export HOMEBREW_NO_AUTO_UPDATE=1
+          # mirrors.kernel.org resets connections at random; make
+          # brew's fetch retry instead of failing the whole lane.
+          export HOMEBREW_CURL_RETRIES=8
           # The musl-cross formula builds GCC from a source tarball
           # fetched from ftpmirror.gnu.org — a flaky download on
           # GitHub's runners (curl verification failures). Retry the

@@ -112,6 +112,9 @@ jobs:
         if: runner.os == 'macOS' && steps.cache-musl.outputs.cache-hit != 'true'
         run: |
           export HOMEBREW_NO_AUTO_UPDATE=1
+          # mirrors.kernel.org resets connections at random; make
+          # brew's fetch retry instead of failing the whole lane.
+          export HOMEBREW_CURL_RETRIES=8
           # The musl-cross formula builds GCC from a source tarball
           # fetched from ftpmirror.gnu.org — a flaky download on
           # GitHub's runners (curl verification failures). Retry the
@@ -214,9 +217,13 @@ jobs:
 
       - name: Install QEMU and tools
         run: |
-          # qemu-system-misc provides qemu-system-riscv64 on Ubuntu;
-          # there is no qemu-system-riscv package to install.
+          # Ubuntu <= 24.04 ships qemu-system-riscv64 in
+          # qemu-system-misc; 26.04 moved it to a separate
+          # qemu-system-riscv package. Probe the binary and install
+          # whichever package the running release actually has.
           .github/scripts/ci-apt.sh qemu-system-misc qemu-utils wget
+          command -v qemu-system-riscv64 >/dev/null || \
+            .github/scripts/ci-apt.sh qemu-system-riscv
           qemu-system-riscv64 --version
 
       - name: Build kernel and rootfs
@@ -579,6 +586,9 @@ jobs:
         if: steps.cache-musl.outputs.cache-hit != 'true'
         run: |
           export HOMEBREW_NO_AUTO_UPDATE=1
+          # mirrors.kernel.org resets connections at random; make
+          # brew's fetch retry instead of failing the whole lane.
+          export HOMEBREW_CURL_RETRIES=8
           make config
 
       - name: Restore musl-cross symlinks (macOS)
