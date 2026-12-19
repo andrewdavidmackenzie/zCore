@@ -12,9 +12,11 @@ permissions:
 jobs:
   unit-test:
     name: Unit Test
-    # Fork PRs use a hosted-only label; other macOS runs can use any
-    # runner with the macos-latest label (hosted or self-hosted).
-    runs-on: ${{ (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository) && (matrix.os == 'macos-latest' && 'macos-26' || 'ubuntu-24.04') || matrix.os }}
+    # Fork PRs use hosted-only labels (macos-26 / ubuntu-24.04); other
+    # runs can use any runner with the macos-latest / ubuntu-latest
+    # labels (hosted or self-hosted). Non-shared labels (e.g.
+    # ubuntu-24.04-arm) pass through unchanged.
+    runs-on: ${{ (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository) && (matrix.os == 'macos-latest' && 'macos-26' || matrix.os == 'ubuntu-latest' && 'ubuntu-24.04' || matrix.os) || matrix.os }}
     # Runs the same `make host-tests` as pre-push: xtask, zircon-abi,
     # executor, the vfs crates, drivers, zircon-object, hal-impl and
     # zircon-tests.
@@ -47,9 +49,11 @@ jobs:
 
   boot-smoke-test:
     name: Boot Smoke Test (aarch64)
-    # Fork PRs use a hosted-only label; other macOS runs can use any
-    # runner with the macos-latest label (hosted or self-hosted).
-    runs-on: ${{ (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository) && (matrix.os == 'macos-latest' && 'macos-26' || 'ubuntu-24.04') || matrix.os }}
+    # Fork PRs use hosted-only labels (macos-26 / ubuntu-24.04); other
+    # runs can use any runner with the macos-latest / ubuntu-latest
+    # labels (hosted or self-hosted). Non-shared labels (e.g.
+    # ubuntu-24.04-arm) pass through unchanged.
+    runs-on: ${{ (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository) && (matrix.os == 'macos-latest' && 'macos-26' || matrix.os == 'ubuntu-latest' && 'ubuntu-24.04' || matrix.os) || matrix.os }}
     strategy:
       fail-fast: false
       matrix:
@@ -221,9 +225,11 @@ jobs:
 
   zircon-boot-test:
     name: Zircon Boot Test (aarch64)
-    # Fork PRs use a hosted-only label; other macOS runs can use any
-    # runner with the macos-latest label (hosted or self-hosted).
-    runs-on: ${{ (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository) && (matrix.os == 'macos-latest' && 'macos-26' || 'ubuntu-24.04') || matrix.os }}
+    # Fork PRs use hosted-only labels (macos-26 / ubuntu-24.04); other
+    # runs can use any runner with the macos-latest / ubuntu-latest
+    # labels (hosted or self-hosted). Non-shared labels (e.g.
+    # ubuntu-24.04-arm) pass through unchanged.
+    runs-on: ${{ (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository) && (matrix.os == 'macos-latest' && 'macos-26' || matrix.os == 'ubuntu-latest' && 'ubuntu-24.04' || matrix.os) || matrix.os }}
     strategy:
       fail-fast: false
       matrix:
@@ -529,8 +535,10 @@ jobs:
 
   libc-test:
     name: Libc Test (aarch64, macOS)
-    # Fork PRs use a hosted-only label; other macOS runs can use any
-    # runner with the macos-latest label (hosted or self-hosted).
+    # Fork PRs use hosted-only labels (macos-26 / ubuntu-24.04); other
+    # runs can use any runner with the macos-latest / ubuntu-latest
+    # labels (hosted or self-hosted). Non-shared labels (e.g.
+    # ubuntu-24.04-arm) pass through unchanged.
     runs-on: ${{ (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository) && 'macos-26' || 'macos-latest' }}
     steps:
       - uses: actions/checkout@v4
