@@ -2011,17 +2011,28 @@ struct ThreadSwitchFuture {
     // interrupt state (verified: fuchsia bringup, busybox and
     // boot-test all pass).
     //
-    // #1057: also removed on aarch64 — the IrqLock→KernelMutex
-    // nesting (every page fault / channel syscall inside the poll
-    // contended VmarInner while IrqLock+IF=0) panicked on the
-    // ChannelTest/PortStressTest bring-up. The aarch64 DAIF-restore
-    // path now saves/restores DAIF in trap.S (like x86 rflags).
+    // KEPT on aarch64/riscv64 for now: their executor switches do
+    // not yet save/restore the interrupt state correctly (the
+    // aarch64 DAIF attempt regressed busybox boot — GIC EOI ordering
+    // and per-CPU state still need auditing against Zircon's
+    // "context switch only with interrupts disabled" invariant).
+    // Until that lands, polls there run under the lock as they
+    // always have — the previously-green behavior.
+    #[cfg(target_arch = "x86_64")]
     future: ThreadFuturePinned,
+    #[cfg(not(target_arch = "x86_64"))]
+    future: lock::IrqLock<ThreadFuturePinned>,
 }
 
 impl ThreadSwitchFuture {
     pub fn new(thread: Arc<Thread>, future: ThreadFuturePinned) -> Self {
-        Self { future, thread }
+        Self {
+            #[cfg(target_arch = "x86_64")]
+            future,
+            #[cfg(not(target_arch = "x86_64"))]
+            future: lock::IrqLock::new(future),
+            thread,
+        }
     }
 }
 
@@ -2050,7 +2061,20 @@ impl Future for ThreadSwitchFuture {
             }
         }
         hal_impl::thread::set_current_thread(Some(self.thread.clone()));
+        #[cfg(target_arch = "x86_64")]
         let ret = self.future.as_mut().poll(cx);
+        #[cfg(not(target_arch = "x86_64"))]
+        let ret = {
+            // #523: mark the poll as preemptible while its only IrqLock is
+            // the thread-future lock, so a page fault can yield to a
+            // preempted KernelMutex holder instead of spinning forever.
+            #[cfg(target_os = "none")]
+            lock::set_preemptible_poll(true);
+            let ret = self.future.lock().as_mut().poll(cx);
+            #[cfg(target_os = "none")]
+            lock::set_preemptible_poll(false);
+            ret
+        };
         hal_impl::thread::set_current_thread(None);
         // Switch back to the kernel page table and clear tracking.
         // This ensures that when we drop(proc), if the page table
