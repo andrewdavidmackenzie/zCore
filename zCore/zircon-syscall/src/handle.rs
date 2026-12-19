@@ -18,7 +18,7 @@ impl Syscall<'_> {
         let proc = self.thread.proc();
         // Handle pseudo-handles: create a real handle from the pseudo-handle object.
         if let Some(obj) = self.resolve_pseudo_handle(handle_value) {
-            let dup_rights = if rights.contains(Rights::SAME_RIGHTS) {
+            let dup_rights = if rights == Rights::SAME_RIGHTS {
                 Rights::all()
             } else {
                 rights
@@ -31,7 +31,12 @@ impl Syscall<'_> {
             if !handle_rights.contains(Rights::DUPLICATE) {
                 return Err(ZxError::ACCESS_DENIED);
             }
-            if !rights.contains(Rights::SAME_RIGHTS) {
+            // ZX_RIGHT_SAME_RIGHTS is an exact sentinel: a mask mixing it
+            // with real rights is not "keep the source rights" but a
+            // (nonsensical) explicit-rights request the source cannot
+            // satisfy. Fuchsia compares with ==; so do object.rs and
+            // channel.rs.
+            if rights != Rights::SAME_RIGHTS {
                 if (handle_rights & rights).bits() != rights.bits() {
                     return Err(ZxError::INVALID_ARGS);
                 }
@@ -157,7 +162,7 @@ impl Syscall<'_> {
             // zx_handle_duplicate(SAME_RIGHTS) with ACCESS_DENIED and left
             // the frame-completion handles poisoned with 0xAAAAAAAA
             // (#1052: scenic stopped presenting after the second frame).
-            if rights.contains(Rights::SAME_RIGHTS) {
+            if rights == Rights::SAME_RIGHTS {
                 return Ok(handle_rights);
             }
             if (handle_rights & rights).bits() != rights.bits() {
@@ -166,7 +171,14 @@ impl Syscall<'_> {
             Ok(rights)
         })?;
         proc.remove_handle(handle_value)?;
-        out.write(new_value)?;
+        if let Err(e) = out.write(new_value) {
+            // The caller never learns the new handle value, so the entry
+            // would leak in the table (and the object's handle count
+            // stays inflated) until process exit. The source stays
+            // consumed: that is the replace contract on failure.
+            let _ = proc.remove_handle(new_value);
+            return Err(e.into());
+        }
         Ok(())
     }
 }

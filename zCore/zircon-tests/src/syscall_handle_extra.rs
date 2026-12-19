@@ -297,6 +297,45 @@ fn replace_same_rights_keeps_rights() {
     assert_eq!(dup_rights, original_rights);
 }
 
+/// A mask mixing SAME_RIGHTS with a real right is not the sentinel.
+///
+/// Fuchsia compares with ==, so `ZX_RIGHT_SAME_RIGHTS | ZX_RIGHT_READ`
+/// is an explicit-rights request - and INVALID_ARGS, because the source
+/// handle's rights cannot contain the SAME_RIGHTS bit. This pins the
+/// duplicate/replace consistency (both used to accept any mask with the
+/// bit set).
+fn replace_mixed_rights_mask_fails() {
+    let ctx = TestContext::new();
+    let sc = ctx.syscall();
+
+    let event = zircon_object::signal::Event::new();
+    let h = ctx
+        .proc
+        .add_handle(Handle::new(event, Rights::DEFAULT_EVENT));
+
+    let mut h2: HandleValue = 0;
+    let result = sc.sys_handle_replace(
+        h,
+        (Rights::SAME_RIGHTS | Rights::READ).bits(),
+        UserOutPtr::from(&mut h2 as *mut _ as usize),
+    );
+    assert!(result.is_err());
+
+    // And the same for duplicate.
+    let result = sc.sys_handle_duplicate(
+        h,
+        (Rights::SAME_RIGHTS | Rights::READ).bits(),
+        UserOutPtr::from(&mut h2 as *mut _ as usize),
+    );
+    assert!(result.is_err());
+
+    // The source survives both failures (replace consumes the source
+    // only after the rights check passes).
+    ctx.proc
+        .get_object::<zircon_object::signal::Event>(h)
+        .unwrap();
+}
+
 /// Run all tests in this module.
 pub fn run_all() {
     close_via_syscall();
@@ -312,4 +351,5 @@ pub fn run_all() {
     replace_bad_handle_syscall();
     replace_invalid_rights_syscall();
     replace_same_rights_keeps_rights();
+    replace_mixed_rights_mask_fails();
 }
