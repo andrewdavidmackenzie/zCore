@@ -40,7 +40,7 @@ jobs:
           apt-get update
           apt-get install -y --no-install-recommends \
             ca-certificates git curl wget build-essential \
-            python3 pkg-config libssl-dev
+            python3 pkg-config libssl-dev file mtools
           # The workdir is bind-mounted with the host runner user's
           # ownership, which the container's root does not match:
           # git (checkout, submodules, and the git_version! proc-macro
