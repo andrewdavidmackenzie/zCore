@@ -56,6 +56,22 @@ impl Syscall<'_> {
             }
             Some(owner)
         };
+        // LOCAL ONLY #1062 diag: terminal.cm parks 4 threads on futexes
+        // for the whole late boot — record each contended wait (and its
+        // deadline) so the wake-side log can show whether a wake ever
+        // targets the same address.
+        if proc.name().contains("terminal") {
+            lock::early_error_fmt(format_args!(
+                "[fux] WAIT proc={} tid={} addr={:#x} val={:#x} owner={:#x} deadline={}
+",
+                proc.name(),
+                self.thread.inner().id(),
+                value_ptr.as_addr(),
+                current_value,
+                new_futex_owner,
+                deadline.as_nanos()
+            ));
+        }
         let future = futex.wait_with_owner(current_value, Some(self.thread.inner()), new_owner);
         self.thread
             .blocking_run::<_, (), _>(future, ThreadState::BlockedFutex, deadline.into(), None)
@@ -117,7 +133,22 @@ impl Syscall<'_> {
         self.validate_futex_addr(value_ptr.as_addr())?;
         let proc = self.thread.proc();
         let futex = proc.get_futex(value_ptr.as_addr());
-        futex.wake(count as usize);
+        let woken = futex.wake(count as usize);
+        // LOCAL ONLY #1062 diag: wake-side counterpart of [fux] WAIT —
+        // a wake that hits the same address with woken=0 while waiters
+        // stay parked is the lost-wake; woken>0 with still-parked
+        // waiters means the wake landed but the waiter refused it.
+        if proc.name().contains("terminal") {
+            lock::early_error_fmt(format_args!(
+                "[fux] WAKE proc={} tid={} addr={:#x} req={} woken={}
+",
+                proc.name(),
+                self.thread.inner().id(),
+                value_ptr.as_addr(),
+                count,
+                woken
+            ));
+        }
         Ok(())
     }
 
