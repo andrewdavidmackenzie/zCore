@@ -54,6 +54,44 @@ pub extern "Rust" fn primary_core_init(config: hal_impl::KernelConfig) -> ! {
     // races (ChannelTest.CallPending* hangs) and hung shutdown by
     // keeping task_num > 0 forever.
     executor::set_deferred_drain_fn(|| {
+        // LOCAL ONLY #1062 diag: every 60s, dump every blocked thread
+        // aggregated by (process, state). The black-screen boot leaves
+        // terminal.cm idle — this names what it (and everything else) is
+        // parked on. Runs in task context (locks OK); throttled with a
+        // CAS so only one CPU dumps per window.
+        {
+            use alloc::collections::BTreeMap;
+            use core::sync::atomic::AtomicU64;
+            use zircon_object::task::Job;
+            static LAST_DUMP: AtomicU64 = AtomicU64::new(0);
+            let now = hal_impl::timer::timer_now().as_nanos() as u64;
+            let last = LAST_DUMP.load(Ordering::Relaxed);
+            if now.saturating_sub(last) > 60_000_000_000
+                && LAST_DUMP
+                    .compare_exchange(last, now, Ordering::Relaxed, Ordering::Relaxed)
+                    .is_ok()
+            {
+                let mut counts: BTreeMap<alloc::string::String, usize> = BTreeMap::new();
+                for t in Job::root().get_all_threads() {
+                    let st = t.state();
+                    if !st.is_blocked() {
+                        continue;
+                    }
+                    let pname = match t.proc_try() {
+                        Some(p) => p.name(),
+                        None => alloc::string::String::from("<orphan>"),
+                    };
+                    let key = alloc::format!("{}:{:?}", pname, st);
+                    *counts.entry(key).or_default() += 1;
+                }
+                let mut msg = alloc::string::String::from("[blk] blocked threads:");
+                for (k, n) in counts.iter() {
+                    msg.push_str(&alloc::format!(" {} x{}", k, n));
+                }
+                msg.push('\n');
+                hal_impl::console::console_write_fmt_early(format_args!("{}", msg));
+            }
+        }
         // Deferred level-interrupt port deliveries (#523 aarch64 D2).
         // The dedicated drain task can park on a lost timer wake, so also
         // apply deliveries on every executor pass. The drain is
