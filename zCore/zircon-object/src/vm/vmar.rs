@@ -1568,6 +1568,42 @@ impl VmAddressRegion {
         }
     }
 
+    /// Describe the mapping containing `vaddr`: (start, size, vmo
+    /// name). Used by the user page-fault dump to name the module the
+    /// faulting instruction pointer belongs to.
+    pub fn mapping_info_at(
+        &self,
+        vaddr: VirtAddr,
+    ) -> Option<(usize, usize, alloc::string::String)> {
+        // Direct mappings first; guards drop at scope exit (after the
+        // return value is computed — no explicit drops to fight NLL).
+        if let Some(info) = {
+            let guard = self.inner.lock();
+            let inner = guard.as_ref()?;
+            let mut found = None;
+            for map in inner.mappings.iter() {
+                let m = map.inner.lock();
+                if m.addr <= vaddr && vaddr < m.addr + m.size {
+                    let (start, size) = (m.addr, m.size);
+                    drop(m);
+                    found = Some((start, size, map.vmo.name()));
+                    break;
+                }
+            }
+            found
+        } {
+            return Some(info);
+        }
+        let guard = self.inner.lock();
+        let inner = guard.as_ref()?;
+        for child in inner.children.iter() {
+            if child.contains(vaddr) {
+                return child.mapping_info_at(vaddr);
+            }
+        }
+        None
+    }
+
     /// Get the mapping flags for a virtual address, searching all mappings.
     pub fn get_mapping_flags(&self, vaddr: VirtAddr) -> ZxResult<MMUFlags> {
         let guard = self.inner.lock();
