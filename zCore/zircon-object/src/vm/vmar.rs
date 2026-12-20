@@ -2664,6 +2664,7 @@ impl VmMapping {
                 .expect("failed to unmap");
             inner.size = 0;
             inner.flags.clear();
+            inner.protection_overrides.clear();
             None
         } else if inner.addr >= begin && inner.addr < end {
             // prefix: [xxxx------]
@@ -2677,6 +2678,20 @@ impl VmMapping {
             if !inner.flags.is_empty() {
                 inner.flags.drain(0..pages(cut_len));
             }
+            // Shift protection_overrides: drop prefix, re-key remainder.
+            let cut_pages = pages(cut_len);
+            let new_overrides: BTreeMap<usize, MMUFlags> = inner
+                .protection_overrides
+                .iter()
+                .filter_map(|(&k, &v)| {
+                    if k < cut_pages {
+                        None
+                    } else {
+                        Some((k - cut_pages, v))
+                    }
+                })
+                .collect();
+            inner.protection_overrides = new_overrides;
             None
         } else if inner.end_addr() <= end && inner.end_addr() > begin {
             // postfix: [------xxxx]
@@ -2687,6 +2702,9 @@ impl VmMapping {
                 .expect("failed to unmap");
             inner.size = new_len;
             inner.flags.truncate(new_len);
+            // Drop protection_overrides that were in the removed postfix.
+            let keep_pages = pages(new_len);
+            inner.protection_overrides.retain(|&k, _| k < keep_pages);
             None
         } else {
             // superset: [---xxxx---]
