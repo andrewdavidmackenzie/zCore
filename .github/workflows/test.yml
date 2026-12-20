@@ -10,6 +10,47 @@ permissions:
   contents: read
 
 jobs:
+  # #1068/#1064: the first container job to land on the self-hosted
+  # Linux runner (rootless podman shim) failed at the runner's own
+  # step-script execution ("bash /__w/_temp/<uuid>.sh: Permission
+  # denied") — before any workflow step ran. Reproduce and diagnose on
+  # the runner itself: this job has NO container, so its steps execute
+  # directly on the host (the same mechanism Unit Test used
+  # successfully) and can inspect the runtime the container jobs see.
+  container-diagnose:
+    name: Container runtime diagnose (self-hosted)
+    runs-on: [self-hosted, Linux, X64]
+    timeout-minutes: 10
+    steps:
+      - name: Runner environment
+        run: |
+          set -x
+          id
+          umask
+          ps -eo user,pid,args | grep -E "run.sh|Runner.Listener" | grep -v grep | head -3
+      - name: Step-script permissions the runner writes
+        run: |
+          set -x
+          ls -la ~/actions-runner/_work/_temp | tail -8
+          ls -ld ~/actions-runner/_work/_temp
+      - name: Podman / docker runtime identity
+        run: |
+          set -x
+          podman --version
+          podman info --format 'rootless={{.Host.Security.Rootless}}' 2>&1 | head -2
+          docker version --format 'server={{.Server.Version}}' 2>&1 | head -2
+          mount | grep -iE "noexec" | head -3 || echo "no noexec mounts"
+      - name: Reproduce bind-mounted script exec (the runner mechanism)
+        run: |
+          set -x
+          mkdir -p /tmp/ctx && printf '#!/bin/bash\necho hello-from-bind\n' > /tmp/ctx/s.sh && chmod 755 /tmp/ctx/s.sh
+          echo "--- plain bind mount ---"
+          podman run --rm -v /tmp/ctx:/ctx ubuntu:24.04 bash /ctx/s.sh 2>&1 | head -4
+          echo "--- :Z relabel ---"
+          podman run --rm -v /tmp/ctx:/ctx:Z ubuntu:24.04 bash /ctx/s.sh 2>&1 | head -4
+          echo "--- user match ---"
+          podman run --rm --user "$(id -u):$(id -g)" -v /tmp/ctx:/ctx ubuntu:24.04 bash /ctx/s.sh 2>&1 | head -4
+
   unit-test:
     name: Unit Test
     # Fork PRs use hosted-only labels (macos-26 / ubuntu-24.04); other
