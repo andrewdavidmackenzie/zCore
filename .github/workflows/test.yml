@@ -9,6 +9,13 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  # A new push to the same branch/PR supersedes the previous run;
+  # cancel it so the (serial, self-hosted) runner pool never churns
+  # through stale runs' jobs.
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   unit-test:
     name: Unit Test
@@ -25,7 +32,25 @@ jobs:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, macos-latest]
+    # #1068: containerize the Linux leg (see #1064). Self-hosted
+    # runners with SELinux need label=disable (verified on the runner;
+    # no-op on hosted). null on the macOS leg, which runs on the host.
+    container: ${{ matrix.os == 'ubuntu-latest' && fromJSON('{"image":"ubuntu:24.04","options":"--security-opt label=disable"}') || null }}
     steps:
+      # The ubuntu:24.04 image is minimal; the toolchain actions and
+      # build scripts need these. Containerized (Linux) leg only.
+      - name: Install container tooling
+        if: matrix.os == 'ubuntu-latest'
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends \
+            ca-certificates git curl wget build-essential \
+            python3 pkg-config libssl-dev file
+          # The workdir is bind-mounted with the host runner user's
+          # ownership, which the container's root does not match:
+          # git (checkout, and the git_version! proc-macro that builds
+          # run) refuses it as "dubious ownership".
+          git config --global --add safe.directory '*'
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
@@ -62,7 +87,25 @@ jobs:
         # can't use the x86_64 musl binaries. Keep on ubuntu-latest
         # until a native aarch64 musl toolchain is available.
         os: [ubuntu-latest, macos-latest]
+    # #1068: containerize the Linux leg (see #1064). Self-hosted
+    # runners with SELinux need label=disable (verified on the runner;
+    # no-op on hosted). null on the macOS leg, which runs on the host.
+    container: ${{ matrix.os == 'ubuntu-latest' && fromJSON('{"image":"ubuntu:24.04","options":"--security-opt label=disable"}') || null }}
     steps:
+      # The ubuntu:24.04 image is minimal; the toolchain actions and
+      # build scripts need these. Containerized (Linux) leg only.
+      - name: Install container tooling
+        if: matrix.os == 'ubuntu-latest'
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends \
+            ca-certificates git curl wget build-essential \
+            python3 pkg-config libssl-dev file
+          # The workdir is bind-mounted with the host runner user's
+          # ownership, which the container's root does not match:
+          # git (checkout, and the git_version! proc-macro that builds
+          # run) refuses it as "dubious ownership".
+          git config --global --add safe.directory '*'
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
@@ -163,7 +206,24 @@ jobs:
     # Fork PRs use a hosted-only label (ubuntu-24.04); other runs can
     # use any runner with the ubuntu-latest label (hosted or self-hosted).
     runs-on: ${{ (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository) && 'ubuntu-24.04' || 'ubuntu-latest' }}
+    # #1068: containerize the Linux leg (see #1064). Self-hosted
+    # runners with SELinux need label=disable (verified on the runner;
+    # no-op on hosted).
+    container:
+      image: ubuntu:24.04
+      options: --security-opt label=disable
     steps:
+      - name: Install container tooling
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends \
+            ca-certificates git curl wget build-essential \
+            python3 pkg-config libssl-dev file
+          # The workdir is bind-mounted with the host runner user's
+          # ownership, which the container's root does not match:
+          # git (checkout, and the git_version! proc-macro that builds
+          # run) refuses it as "dubious ownership".
+          git config --global --add safe.directory '*'
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
@@ -200,7 +260,15 @@ jobs:
     # hosted and self-hosted runners (the host only provides a
     # container runtime), so PR results never depend on a machine's
     # local setup.
-    container: ubuntu:24.04
+    container:
+      image: ubuntu:24.04
+      # #1068: self-hosted runners with SELinux (rootful podman) label
+      # containers container_t, which cannot read the runner's
+      # user_home_t _temp step scripts ("bash /__w/_temp/<uuid>.sh:
+      # Permission denied" — verified: label=disable makes the exact
+      # runner mechanism pass; rootless sessions skip labeling, which
+      # is why the failure was intermittent). No-op on hosted runners.
+      options: --security-opt label=disable
     defaults:
       run:
         shell: bash
@@ -265,7 +333,25 @@ jobs:
       fail-fast: false
       matrix:
         os: [ubuntu-24.04-arm, macos-latest]
+    # #1068: containerize the hosted-ARM leg (see #1064); macOS stays
+    # on the host (no container runtime there).
+    container: ${{ matrix.os == 'ubuntu-24.04-arm' && fromJSON('{"image":"ubuntu:24.04","options":"--security-opt label=disable"}') || null }}
     steps:
+      # The ubuntu:24.04 image is minimal; the toolchain actions and
+      # build scripts need these (git for checkout + the git_version!
+      # proc-macro, curl/wget for toolchain downloads, build-essential
+      # for build scripts).
+      - name: Install container tooling
+        if: matrix.os == 'ubuntu-24.04-arm'
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends \
+            ca-certificates git curl wget build-essential \
+            python3 pkg-config libssl-dev file
+          # The workdir is bind-mounted with the host runner user's
+          # ownership, which the container's root does not match:
+          # git refuses it as "dubious ownership".
+          git config --global --add safe.directory '*'
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
@@ -305,7 +391,15 @@ jobs:
     # hosted and self-hosted runners (the host only provides a
     # container runtime), so PR results never depend on a machine's
     # local setup.
-    container: ubuntu:24.04
+    container:
+      image: ubuntu:24.04
+      # #1068: self-hosted runners with SELinux (rootful podman) label
+      # containers container_t, which cannot read the runner's
+      # user_home_t _temp step scripts ("bash /__w/_temp/<uuid>.sh:
+      # Permission denied" — verified: label=disable makes the exact
+      # runner mechanism pass; rootless sessions skip labeling, which
+      # is why the failure was intermittent). No-op on hosted runners.
+      options: --security-opt label=disable
     defaults:
       run:
         shell: bash
@@ -363,7 +457,24 @@ jobs:
           # - arch: riscv64
           #   runner: ubuntu-latest
           #   qemu-pkg: qemu-system-misc
+    # #1068: containerize both legs (see #1064) — hosted ARM runners
+    # support containers too. SELinux self-hosted runners need
+    # label=disable (verified; no-op hosted).
+    container:
+      image: ubuntu:24.04
+      options: --security-opt label=disable
     steps:
+      - name: Install container tooling
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends \
+            ca-certificates git curl wget build-essential \
+            python3 pkg-config libssl-dev file
+          # The workdir is bind-mounted with the host runner user's
+          # ownership, which the container's root does not match:
+          # git (checkout, and the git_version! proc-macro that builds
+          # run) refuses it as "dubious ownership".
+          git config --global --add safe.directory '*'
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
@@ -405,7 +516,15 @@ jobs:
     # hosted and self-hosted runners (the host only provides a
     # container runtime), so PR results never depend on a machine's
     # local setup.
-    container: ubuntu:24.04
+    container:
+      image: ubuntu:24.04
+      # #1068: self-hosted runners with SELinux (rootful podman) label
+      # containers container_t, which cannot read the runner's
+      # user_home_t _temp step scripts ("bash /__w/_temp/<uuid>.sh:
+      # Permission denied" — verified: label=disable makes the exact
+      # runner mechanism pass; rootless sessions skip labeling, which
+      # is why the failure was intermittent). No-op on hosted runners.
+      options: --security-opt label=disable
     defaults:
       run:
         shell: bash
@@ -468,7 +587,15 @@ jobs:
     # hosted and self-hosted runners (the host only provides a
     # container runtime), so PR results never depend on a machine's
     # local setup.
-    container: ubuntu:24.04
+    container:
+      image: ubuntu:24.04
+      # #1068: self-hosted runners with SELinux (rootful podman) label
+      # containers container_t, which cannot read the runner's
+      # user_home_t _temp step scripts ("bash /__w/_temp/<uuid>.sh:
+      # Permission denied" — verified: label=disable makes the exact
+      # runner mechanism pass; rootless sessions skip labeling, which
+      # is why the failure was intermittent). No-op on hosted runners.
+      options: --security-opt label=disable
     defaults:
       run:
         shell: bash
@@ -542,7 +669,29 @@ jobs:
     # merges on work tracked in #523. The run step is continue-on-error so
     # the check is green; remove it once the whole suite passes.
     timeout-minutes: 180
+    # #1068: containerize (see #1064) — hosted ARM runners support
+    # containers (multi-arch ubuntu:24.04); completes the hermetic
+    # matrix and protects future ARM self-hosted runners. SELinux
+    # self-hosted runners need label=disable (verified; no-op hosted).
+    container:
+      image: ubuntu:24.04
+      options: --security-opt label=disable
     steps:
+      # The ubuntu:24.04 image is minimal; the toolchain actions and
+      # build scripts need these (git for checkout + the git_version!
+      # proc-macro, curl/wget for toolchain downloads, build-essential
+      # for build scripts).
+      - name: Install container tooling
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends \
+            ca-certificates git curl wget build-essential \
+            python3 pkg-config libssl-dev file
+          # The workdir is bind-mounted with the host runner user's
+          # ownership, which the container's root does not match:
+          # git (checkout, and the git_version! proc-macro that builds
+          # run) refuses it as "dubious ownership".
+          git config --global --add safe.directory '*'
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
@@ -584,7 +733,29 @@ jobs:
     name: Fuchsia Test (aarch64)
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 30
+    # #1068: containerize (see #1064) — hosted ARM runners support
+    # containers (multi-arch ubuntu:24.04); completes the hermetic
+    # matrix and protects future ARM self-hosted runners. SELinux
+    # self-hosted runners need label=disable (verified; no-op hosted).
+    container:
+      image: ubuntu:24.04
+      options: --security-opt label=disable
     steps:
+      # The ubuntu:24.04 image is minimal; the toolchain actions and
+      # build scripts need these (git for checkout + the git_version!
+      # proc-macro, curl/wget for toolchain downloads, build-essential
+      # for build scripts).
+      - name: Install container tooling
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends \
+            ca-certificates git curl wget build-essential \
+            python3 pkg-config libssl-dev file
+          # The workdir is bind-mounted with the host runner user's
+          # ownership, which the container's root does not match:
+          # git (checkout, and the git_version! proc-macro that builds
+          # run) refuses it as "dubious ownership".
+          git config --global --add safe.directory '*'
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
@@ -615,7 +786,15 @@ jobs:
     # hosted and self-hosted runners (the host only provides a
     # container runtime), so PR results never depend on a machine's
     # local setup.
-    container: ubuntu:24.04
+    container:
+      image: ubuntu:24.04
+      # #1068: self-hosted runners with SELinux (rootful podman) label
+      # containers container_t, which cannot read the runner's
+      # user_home_t _temp step scripts ("bash /__w/_temp/<uuid>.sh:
+      # Permission denied" — verified: label=disable makes the exact
+      # runner mechanism pass; rootless sessions skip labeling, which
+      # is why the failure was intermittent). No-op on hosted runners.
+      options: --security-opt label=disable
     defaults:
       run:
         shell: bash
@@ -742,7 +921,15 @@ jobs:
     # hosted and self-hosted runners (the host only provides a
     # container runtime), so PR results never depend on a machine's
     # local setup.
-    container: ubuntu:24.04
+    container:
+      image: ubuntu:24.04
+      # #1068: self-hosted runners with SELinux (rootful podman) label
+      # containers container_t, which cannot read the runner's
+      # user_home_t _temp step scripts ("bash /__w/_temp/<uuid>.sh:
+      # Permission denied" — verified: label=disable makes the exact
+      # runner mechanism pass; rootless sessions skip labeling, which
+      # is why the failure was intermittent). No-op on hosted runners.
+      options: --security-opt label=disable
     defaults:
       run:
         shell: bash
@@ -795,7 +982,24 @@ jobs:
     # Fork PRs use a hosted-only label (ubuntu-24.04); other runs can
     # use any runner with the ubuntu-latest label (hosted or self-hosted).
     runs-on: ${{ (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository) && 'ubuntu-24.04' || 'ubuntu-latest' }}
+    # #1068: containerize the Linux leg (see #1064). Self-hosted
+    # runners with SELinux need label=disable (verified on the runner;
+    # no-op on hosted).
+    container:
+      image: ubuntu:24.04
+      options: --security-opt label=disable
     steps:
+      - name: Install container tooling
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends \
+            ca-certificates git curl wget build-essential \
+            python3 pkg-config libssl-dev file
+          # The workdir is bind-mounted with the host runner user's
+          # ownership, which the container's root does not match:
+          # git (checkout, and the git_version! proc-macro that builds
+          # run) refuses it as "dubious ownership".
+          git config --global --add safe.directory '*'
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
