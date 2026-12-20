@@ -190,14 +190,7 @@ the kernel heap (`#[global_allocator]`). The pools are separate: frames
 come from direct-mapped physical regions, the heap is a static arena
 (128 MiB x86_64, 64 MiB aarch64/riscv64).
 
-aarch64/riscv64 previously used a unified `customizable-buddy` heap for
-both frames and kernel objects. Its per-order free lists are ordered,
-so every free/split is O(list length); with the unified pool serving
-frame traffic too, the minimum-order lists grew to tens of thousands of
-blocks and boots stalled for minutes under TCG. The bitmap +
-`buddy_system_allocator` pair has O(1) allocation and a separate,
-bounded heap; aarch64 core boots now reach DHCP in ~35 s instead of
-~350–500 s (and without the intermittent multi-minute stalls).
+The pools are separate so heap and frame pressure are independent: small-object traffic never grows the frame allocator's lists, and a frame allocation for an ELF segment never steals heap memory. The bitmap is O(1) per word, and the heap sizes are explicit.
 
 
 - `src/fs.rs` -- Rootfs/ZBI initialization
