@@ -97,7 +97,15 @@ jobs:
     # hosted and self-hosted runners (the host only provides a
     # container runtime), so PR results never depend on a machine's
     # local setup.
-    container: ubuntu:24.04
+    container:
+      image: ubuntu:24.04
+      # #1068: self-hosted runners with SELinux (rootful podman) label
+      # containers container_t, which cannot read the runner's
+      # user_home_t _temp step scripts ("bash /__w/_temp/<uuid>.sh:
+      # Permission denied" — verified: label=disable makes the exact
+      # runner mechanism pass; rootless sessions skip labeling, which
+      # is why the failure was intermittent). No-op on hosted runners.
+      options: --security-opt label=disable
     defaults:
       run:
         shell: bash
@@ -141,7 +149,15 @@ jobs:
     # hosted and self-hosted runners (the host only provides a
     # container runtime), so PR results never depend on a machine's
     # local setup.
-    container: ubuntu:24.04
+    container:
+      image: ubuntu:24.04
+      # #1068: self-hosted runners with SELinux (rootful podman) label
+      # containers container_t, which cannot read the runner's
+      # user_home_t _temp step scripts ("bash /__w/_temp/<uuid>.sh:
+      # Permission denied" — verified: label=disable makes the exact
+      # runner mechanism pass; rootless sessions skip labeling, which
+      # is why the failure was intermittent). No-op on hosted runners.
+      options: --security-opt label=disable
     defaults:
       run:
         shell: bash
@@ -182,7 +198,15 @@ jobs:
     # hosted and self-hosted runners (the host only provides a
     # container runtime), so PR results never depend on a machine's
     # local setup.
-    container: ubuntu:24.04
+    container:
+      image: ubuntu:24.04
+      # #1068: self-hosted runners with SELinux (rootful podman) label
+      # containers container_t, which cannot read the runner's
+      # user_home_t _temp step scripts ("bash /__w/_temp/<uuid>.sh:
+      # Permission denied" — verified: label=disable makes the exact
+      # runner mechanism pass; rootless sessions skip labeling, which
+      # is why the failure was intermittent). No-op on hosted runners.
+      options: --security-opt label=disable
     defaults:
       run:
         shell: bash
@@ -232,7 +256,15 @@ jobs:
     # hosted and self-hosted runners (the host only provides a
     # container runtime), so PR results never depend on a machine's
     # local setup.
-    container: ubuntu:24.04
+    container:
+      image: ubuntu:24.04
+      # #1068: self-hosted runners with SELinux (rootful podman) label
+      # containers container_t, which cannot read the runner's
+      # user_home_t _temp step scripts ("bash /__w/_temp/<uuid>.sh:
+      # Permission denied" — verified: label=disable makes the exact
+      # runner mechanism pass; rootless sessions skip labeling, which
+      # is why the failure was intermittent). No-op on hosted runners.
+      options: --security-opt label=disable
     defaults:
       run:
         shell: bash
