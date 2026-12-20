@@ -2503,7 +2503,14 @@ impl VmMapping {
         // has_parent() (outer Zircon object parent) because after
         // create_child(SNAPSHOT) the original VMO is reparented under
         // a hidden node but has no outer parent.
-        let skip_uncommitted = cfg!(target_os = "none") && self.vmo.has_cow_parent();
+        // Large lazy mappings (flags.is_empty() == pages>65536) also
+        // skip uncommitted pages: Fuchsia's MapRange(commit=false)
+        // only populates PTEs for already-committed pages. Without
+        // this, a plain large paged VMO (no COW parent) eagerly allocates
+        // a zero frame per page — 1 GiB = 262k frames → OOM.
+        let is_large_lazy = page_num > 65536;
+        let skip_uncommitted =
+            cfg!(target_os = "none") && (self.vmo.has_cow_parent() || is_large_lazy);
         let mut is_committed =
             alloc::vec![true; page_num.min(vmo_pages.saturating_sub(vmo_offset))];
         if skip_uncommitted {
