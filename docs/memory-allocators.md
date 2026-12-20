@@ -1,6 +1,6 @@
 # Memory allocators in zCore
 
-zCore runs two kinds of allocators, and the distinction is not "vendor vs in-tree" — it is **what they allocate**. Every bare-metal arch uses the same pair, after a deliberate unification. Every bare-metal arch uses the same pair today, after a deliberate unification; the historical divergence explains why two vendors still exist on disk.
+zCore runs two kinds of allocators, and the distinction is not "vendor vs in-tree" — it is **what they allocate**. Every bare-metal arch uses the same pair.
 
 ## What `vendor/` actually holds
 
@@ -34,9 +34,7 @@ Concretely:
 
 Heap allocations do not consume frames, and frame allocations do not consume heap — the pools are disjoint static arenas. That separation is the point: a frame allocation (e.g. "give me 512 contiguous pages for an ELF segment") can succeed even when the heap is fragmented into small blocks, and a burst of `Box::new` never steals pages from the VM system. Both are protected by `lock::IrqLock` (`zCore/hal-impl/src/bare/memory.rs:30`).
 
-## History: why two allocator *styles* existed
 
-Every bare-metal arch uses the pair described above.
 
 
 ## Pros and cons
