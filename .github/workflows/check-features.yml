@@ -6,6 +6,13 @@ on:
     branches: [master]
   pull_request:
 
+concurrency:
+  # A new push to the same branch/PR supersedes the previous run;
+  # cancel it so the (serial, self-hosted) runner pool never churns
+  # through stale runs' jobs.
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   check-all-features:
     name: Check feature combinations
