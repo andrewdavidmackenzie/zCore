@@ -27,6 +27,11 @@ log = "warn"
 rootfs-contents = "fuchsia"
 extra-cmdline = ["kernel.fuchsia-userboot=true"]
 
+# #1058: the GICv3/HVF board runs the virtual timer (HVF hides EL2 and
+# traps physical-timer MSR) and selects the GICv3 driver at runtime.
+[board-cmdline]
+qemu-aarch64-gicv3 = ["timer=virtual", "gic=v3"]
+
 # The imported artifacts are per-arch under prebuilt/fuchsia/<arch>/
 # (x86_64 from bringup.x64-balanced, aarch64 from
 # bringup.qemu-arm64-balanced); the xtask resolves the directory from

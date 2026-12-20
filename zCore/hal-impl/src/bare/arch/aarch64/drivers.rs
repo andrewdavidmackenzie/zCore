@@ -3,10 +3,12 @@
 #[cfg(not(feature = "board-jollac2"))]
 use crate::hal_fn::mem::phys_to_virt;
 use crate::PhysAddr;
-#[cfg(not(feature = "board-jollac2"))]
+#[cfg(all(not(feature = "board-jollac2"), feature = "gic-400"))]
 use ::drivers::irq::gic_400;
+#[cfg(feature = "gic-400")]
+use ::drivers::scheme::IrqScheme;
 #[cfg(not(feature = "board-jollac2"))]
-use ::drivers::scheme::{EventScheme, IrqScheme, UartScheme};
+use ::drivers::scheme::{EventScheme, UartScheme};
 #[cfg(not(feature = "board-jollac2"))]
 use ::drivers::uart::Pl011Uart;
 #[cfg(not(feature = "board-jollac2"))]
@@ -15,6 +17,7 @@ use ::drivers::Device;
 use alloc::boxed::Box;
 #[cfg(not(feature = "board-jollac2"))]
 use alloc::sync::Arc;
+use core::sync::atomic::{AtomicBool, Ordering};
 
 /// GIC register offsets from gic_base.
 ///
@@ -38,6 +41,45 @@ pub const GIC_GICD_OFFSET: usize = 0x1000;
 pub const GIC_GICC_OFFSET: usize = 0x4_0000; // redistributor (stub — not used)
 #[cfg(feature = "board-jollac2")]
 pub const GIC_GICD_OFFSET: usize = 0x0; // distributor
+
+/// GICv3 (system-register CPU interface) selected at runtime for this boot.
+/// When the build compiles only GICv3, it is the default controller.
+/// A GICv3-only build (HVF board) defaults to GICv3 even though the raw
+/// boot path provides no DTB to detect it from.
+static GIC_IS_V3: AtomicBool =
+    AtomicBool::new(cfg!(feature = "gic-v3") && !cfg!(feature = "gic-400"));
+
+pub fn set_gic_v3(value: bool) {
+    GIC_IS_V3.store(value, Ordering::Relaxed);
+}
+
+pub fn is_gic_v3() -> bool {
+    GIC_IS_V3.load(Ordering::Relaxed)
+}
+
+/// QEMU virt: redistributors start 0xA0000 after the distributor.
+pub const GICR_QEMU_OFFSET: usize = 0x000A_0000;
+
+/// Read the pending IRQ from whichever GIC this boot uses.
+pub fn get_irq_num() -> usize {
+    #[cfg(feature = "gic-v3")]
+    {
+        if is_gic_v3() {
+            return ::drivers::irq::gic_v3::get_irq_num(0, 0);
+        }
+    }
+    #[cfg(feature = "gic-400")]
+    {
+        let gic_base = super::gic_base();
+        let gicc = phys_to_virt(PhysAddr::new(gic_base + GIC_GICC_OFFSET));
+        let gicd = phys_to_virt(PhysAddr::new(gic_base + GIC_GICD_OFFSET));
+        return ::drivers::irq::gic_400::get_irq_num(gicc, gicd);
+    }
+    #[cfg(not(feature = "gic-400"))]
+    {
+        usize::MAX
+    }
+}
 
 /// UART IRQ number.
 #[cfg(all(not(feature = "board-raspi400"), not(feature = "board-jollac2")))]
@@ -103,26 +145,71 @@ pub fn init_early() {
 
     log::info!("PL011 UART initialized");
 
-    // Pi 400: use non-secure Group 1 config (firmware leaves IRQs in Group 0)
-    // SAFETY: vm.rs maps the GICC/GICD regions ([base, +GICC_SIZE)
-    // / [base, +GICD_SIZE)) as device memory before board init runs.
-    #[cfg(feature = "board-raspi400")]
-    let gic = unsafe {
-        gic_400::init_nonsecure(
-            phys_to_virt(PhysAddr::new(gic_base + GIC_GICC_OFFSET)),
-            phys_to_virt(PhysAddr::new(gic_base + GIC_GICD_OFFSET)),
-        )
-    };
-    // SAFETY: same GICC/GICD region contract as above.
-    #[cfg(not(feature = "board-raspi400"))]
-    let gic = unsafe {
-        gic_400::init(
-            phys_to_virt(PhysAddr::new(gic_base + GIC_GICC_OFFSET)),
-            phys_to_virt(PhysAddr::new(gic_base + GIC_GICD_OFFSET)),
-        )
-    };
-    log::info!("GIC-400 initialized");
-    // Wire UART received bytes to the shared console input buffer.
+    #[cfg(feature = "gic-v3")]
+    if is_gic_v3() {
+        // GICv3 MMIO must not be touched before vm::init() installs the
+        // device mappings (init_early runs first). Defer to init().
+        log::info!("gicv3: deferred to drivers::init");
+        return;
+    }
+    #[cfg(not(feature = "gic-400"))]
+    let _ = uart;
+
+    #[cfg(feature = "gic-400")]
+    {
+        // Pi 400: use non-secure Group 1 config (firmware leaves IRQs in Group 0)
+        // SAFETY: vm.rs maps the GICC/GICD regions ([base, +GICC_SIZE)
+        // / [base, +GICD_SIZE)) as device memory before board init runs.
+        #[cfg(feature = "board-raspi400")]
+        let gic = unsafe {
+            gic_400::init_nonsecure(
+                phys_to_virt(PhysAddr::new(gic_base + GIC_GICC_OFFSET)),
+                phys_to_virt(PhysAddr::new(gic_base + GIC_GICD_OFFSET)),
+            )
+        };
+        // SAFETY: same GICC/GICD region contract as above.
+        #[cfg(not(feature = "board-raspi400"))]
+        let gic = unsafe {
+            gic_400::init(
+                phys_to_virt(PhysAddr::new(gic_base + GIC_GICC_OFFSET)),
+                phys_to_virt(PhysAddr::new(gic_base + GIC_GICD_OFFSET)),
+            )
+        };
+        log::info!("GIC-400 initialized");
+        // Wire UART received bytes to the shared console input buffer.
+        let u = uart.clone();
+        uart.subscribe(
+            Box::new(move |_| {
+                while let Some(c) = u.try_recv().unwrap_or(None) {
+                    let c = if c == b'\r' { b'\n' } else { c };
+                    crate::common::console::console_input_push(c);
+                }
+            }),
+            false,
+        );
+        // Register devices BEFORE enabling their IRQs / registering their
+        // handlers (#538): handle_uart_irq looks the UART up in the
+        // registry from interrupt context, so the device must be present
+        // by the time the handler can fire — an invariant held locally
+        // here, not by CPU-level DAIF masking elsewhere in the boot path.
+        crate::device_registry::add_device(Device::Uart(uart));
+        gic.irq_enable(TIMER_IRQ);
+        gic.irq_enable(UART_IRQ);
+        gic.register_handler(UART_IRQ as usize, Box::new(handle_uart_irq))
+            .ok();
+        // Timer re-arming is handled by timer_tick() in the trap handler.
+        gic.register_handler(TIMER_IRQ as usize, Box::new(|| {}))
+            .ok();
+        crate::device_registry::add_device(Device::Irq(Arc::new(gic)));
+    }
+}
+
+/// GICv3 early init for QEMU/HVF: distributor + redistributor + ICC sysregs.
+/// Runs from drivers::init (AFTER vm::init installed the device mappings);
+/// the CPU interface is activated only after the handlers are registered.
+#[cfg(all(not(feature = "board-jollac2"), feature = "gic-v3"))]
+fn init_gicv3_early(uart: Arc<Pl011Uart>) {
+    use ::drivers::scheme::IrqScheme;
     let u = uart.clone();
     uart.subscribe(
         Box::new(move |_| {
@@ -133,20 +220,24 @@ pub fn init_early() {
         }),
         false,
     );
-    // Register devices BEFORE enabling their IRQs / registering their
-    // handlers (#538): handle_uart_irq looks the UART up in the
-    // registry from interrupt context, so the device must be present
-    // by the time the handler can fire — an invariant held locally
-    // here, not by CPU-level DAIF masking elsewhere in the boot path.
     crate::device_registry::add_device(Device::Uart(uart));
-    gic.irq_enable(TIMER_IRQ);
+    let gic_base = super::gic_base();
+    let gicd = phys_to_virt(PhysAddr::new(gic_base));
+    let gicr = phys_to_virt(PhysAddr::new(gic_base + GICR_QEMU_OFFSET));
+    log::info!("gicv3: init start gicd={:#x} gicr={:#x}", gicd, gicr);
+    // SAFETY: vm.rs maps the distributor and redistributor regions as
+    // device memory before board init runs.
+    let gic = unsafe { ::drivers::irq::gic_v3::init_deferred(gicd, gicr) };
+    log::info!("gicv3: init done");
+    // PPI 27 is the virtual timer under timer=virtual (30 physical).
+    gic.irq_enable(27);
     gic.irq_enable(UART_IRQ);
     gic.register_handler(UART_IRQ as usize, Box::new(handle_uart_irq))
         .ok();
-    // Timer re-arming is handled by timer_tick() in the trap handler.
-    gic.register_handler(TIMER_IRQ as usize, Box::new(|| {}))
-        .ok();
-    crate::device_registry::add_device(Device::Irq(Arc::new(gic)));
+    gic.register_handler(27, Box::new(|| {})).ok();
+    gic.activate();
+    log::info!("gicv3: cpu interface active");
+    crate::device_registry::add_device(Device::Irq(Arc::new(*gic)));
 }
 
 #[cfg(feature = "board-jollac2")]
@@ -160,6 +251,15 @@ pub fn init() {
     {
         log::info!("RPi 400: no VirtIO, skipping block device init");
         return;
+    }
+
+    #[cfg(all(not(feature = "board-jollac2"), feature = "gic-v3"))]
+    if is_gic_v3() {
+        // SAFETY: vm.rs maps the UART region before board init runs.
+        let uart = Arc::new(unsafe {
+            Pl011Uart::new_crlf(phys_to_virt(PhysAddr::new(super::uart_base())))
+        });
+        init_gicv3_early(uart);
     }
 
     #[cfg(all(feature = "virtio", not(feature = "board-raspi400")))]

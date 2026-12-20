@@ -139,7 +139,7 @@ impl Syscall<'_> {
                         hal_impl::interrupt::handle_irq(vector);
                         // Yield on timer interrupts to prevent starving
                         // other tasks on the same CPU.
-                        if vector == hal_impl::context::TIMER_INTERRUPT_VEC {
+                        if vector == hal_impl::context::timer_interrupt_vec() {
                             core::hint::spin_loop();
                         }
                         continue;

@@ -4,8 +4,9 @@ use crate::utils::page_table::{GenericPTE, PageTableImpl, PageTableLevel4};
 use crate::MMUFlags;
 use crate::{PhysAddr, VirtAddr, KCONFIG};
 #[cfg(feature = "gic-400")]
+#[cfg(feature = "board-raspi400")]
 use ::drivers::irq::gic_400::{GICC_SIZE, GICD_SIZE};
-#[cfg(feature = "gic-v3")]
+#[cfg(feature = "board-jollac2")]
 use ::drivers::irq::gic_v3::{GICD_SIZE, GICR_SIZE as GICC_SIZE};
 use core::fmt::{Debug, Formatter, Result};
 use cortex_a::registers::*;
@@ -78,18 +79,31 @@ fn init_kernel_page_table() -> PagingResult<PageTable> {
     )?;
     // gic (use the same offsets as drivers.rs)
     let gic_base = super::gic_base();
-    let gicc_offset = super::drivers::GIC_GICC_OFFSET;
-    let gicd_offset = super::drivers::GIC_GICD_OFFSET;
-    map_range(
-        phys_to_virt(PhysAddr::new(gic_base + gicc_offset)),
-        phys_to_virt(PhysAddr::new(gic_base + gicc_offset)) + GICC_SIZE,
-        MMUFlags::READ | MMUFlags::WRITE | MMUFlags::DEVICE,
-    )?;
-    map_range(
-        phys_to_virt(PhysAddr::new(gic_base + gicd_offset)),
-        phys_to_virt(PhysAddr::new(gic_base + gicd_offset)) + GICD_SIZE,
-        MMUFlags::READ | MMUFlags::WRITE | MMUFlags::DEVICE,
-    )?;
+    #[cfg(all(not(feature = "board-raspi400"), not(feature = "board-jollac2")))]
+    {
+        // Cover distributor + all redistributors (GICv2 GICC or GICv3
+        // GICR) with one device mapping. QEMU virt's GIC region is 1 MiB.
+        map_range(
+            phys_to_virt(PhysAddr::new(gic_base)),
+            phys_to_virt(PhysAddr::new(gic_base)) + 0x10_0000,
+            MMUFlags::READ | MMUFlags::WRITE | MMUFlags::DEVICE,
+        )?;
+    }
+    #[cfg(any(feature = "board-raspi400", feature = "board-jollac2"))]
+    {
+        let gicc_offset = super::drivers::GIC_GICC_OFFSET;
+        let gicd_offset = super::drivers::GIC_GICD_OFFSET;
+        map_range(
+            phys_to_virt(PhysAddr::new(gic_base + gicc_offset)),
+            phys_to_virt(PhysAddr::new(gic_base + gicc_offset)) + GICC_SIZE,
+            MMUFlags::READ | MMUFlags::WRITE | MMUFlags::DEVICE,
+        )?;
+        map_range(
+            phys_to_virt(PhysAddr::new(gic_base + gicd_offset)),
+            phys_to_virt(PhysAddr::new(gic_base + gicd_offset)) + GICD_SIZE,
+            MMUFlags::READ | MMUFlags::WRITE | MMUFlags::DEVICE,
+        )?;
+    }
     // virtio_drivers (skip on boards without VirtIO)
     if VIRTIO_BASE != 0 {
         map_range(

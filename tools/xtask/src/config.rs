@@ -160,6 +160,13 @@ pub struct ProductConfig {
     /// Extra kernel command-line items appended after LOG/ROOTPROC
     /// (e.g., "kernel.enable-debugging-syscalls=true").
     pub extra_cmdline: Vec<String>,
+    /// Board-scoped extra kernel command-line items, appended after the
+    /// product's `extra-cmdline` when the named board is part of the
+    /// selection: `{ "qemu-aarch64-gicv3" = ["timer=virtual", "gic=v3"] }`.
+    /// #1058: the HVF board needs `timer=virtual` (HVF hides EL2 and
+    /// traps `msr CNTP_CVAL_EL0`), without changing the default
+    /// GICv2/TCG board's physical-timer behavior.
+    pub board_cmdline: HashMap<String, Vec<String>>,
     /// Software cargo features (e.g., "dynamic-linking").
     pub features: Vec<String>,
     /// Board-scoped software features, applied only when the named board
@@ -356,6 +363,15 @@ impl Selection {
             cmdline.push(' ');
             cmdline.push_str(extra);
         }
+        // #1058: board-scoped extra cmdline (appended after the
+        // product's own extras so a board can switch runtime modes
+        // like timer=virtual without affecting other boards).
+        if let Some(board_cmds) = self.product.board_cmdline.get(&self.board_name) {
+            for extra in board_cmds {
+                cmdline.push(' ');
+                cmdline.push_str(extra);
+            }
+        }
         cmdline
     }
 
@@ -537,6 +553,8 @@ struct RawProductConfig {
     rootfs_contents: Option<String>,
     #[serde(rename = "extra-cmdline", default)]
     extra_cmdline: Option<Vec<String>>,
+    #[serde(rename = "board-cmdline", default)]
+    board_cmdline: Option<HashMap<String, Vec<String>>>,
     #[serde(default)]
     features: Option<Vec<String>>,
     #[serde(rename = "board-features", default)]
@@ -623,6 +641,7 @@ impl RawProductConfig {
             log: or(child.log, parent.log),
             rootfs_contents: or(child.rootfs_contents, parent.rootfs_contents),
             extra_cmdline: append(child.extra_cmdline, parent.extra_cmdline),
+            board_cmdline: merge_maps(child.board_cmdline, parent.board_cmdline),
             features: append(child.features, parent.features),
             board_features: merge_maps(child.board_features, parent.board_features),
             supported_boards: or(child.supported_boards, parent.supported_boards),
@@ -639,6 +658,7 @@ impl RawProductConfig {
             log: self.log.unwrap_or_else(default_log),
             rootfs_contents: self.rootfs_contents.unwrap_or_else(default_rootfs_contents),
             extra_cmdline: self.extra_cmdline.unwrap_or_default(),
+            board_cmdline: self.board_cmdline.unwrap_or_default(),
             features: self.features.unwrap_or_default(),
             board_features: self.board_features.unwrap_or_default(),
             supported_boards: self.supported_boards,
