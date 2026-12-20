@@ -249,10 +249,18 @@ _start_virtual:
     b       1b
 2:
 
-    /* Set up the boot stack for core 0 (first 32 KiB) */
+    /* Set up the boot stack for core 0 (first 128 KiB slot).
+       #1058/#523: the region is 4 cores x 128 KiB; a 32 KiB slot
+       overflows into .data (which ends exactly at boot_stack)
+       whenever a deep frame runs — observed: the GICv3 board's
+       IntController::new builds a 16.5 KB IrqManager inline and the
+       log-format frames use ~18 KB of locals; sp landed 3.4 KB
+       below boot_stack, clobbering log::LOGGER.0/.1 and surrounding
+       statics ("unresolvable kernel page fault at 0x3c", and very
+       likely the "random" aarch64 .data corruption family). */
     adrp    x19, boot_stack
     add     x19, x19, :lo12:boot_stack
-    add     x19, x19, #0x8000       /* top of first 32 KiB slot */
+    add     x19, x19, #0x20000      /* top of first 128 KiB slot */
     mov     sp, x19
 
     /* Restore DTB pointer as first argument */
@@ -354,7 +362,7 @@ _secondary_virtual:
     /* Stack pointer = boot_stack_top + (core_id + 1) * STACK_SIZE */
     /* Core 0 uses the first stack, core 1 the second, etc. */
     add     x0, x0, #1
-    ldr     x1, =0x8000             /* 32 KiB per core */
+    ldr     x1, =0x20000            /* 128 KiB per core (#1058/#523: was 0x8000) */
     mul     x0, x0, x1
     adrp    x1, boot_stack
     add     x1, x1, :lo12:boot_stack
@@ -367,5 +375,5 @@ _secondary_virtual:
 .section .bss.stack
 .align 12
 boot_stack:
-    .space 0x20000   /* 128 KiB (4 cores x 32 KiB) */
+    .space 0x80000   /* 512 KiB (4 cores x 128 KiB) */
 boot_stack_top:
