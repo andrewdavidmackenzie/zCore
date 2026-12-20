@@ -155,11 +155,8 @@ feature), `linux-object`, and `loader` (always included).
 
 ### Allocators
 
-**`customizable-buddy`** (0.0.3) Buddy allocator for heap memory (up to 64
-GiB). Used by `zCore` for the global heap on non-x86 platforms.
-
-**`buddy_system_allocator`** (0.8) Alternative heap allocator. Used by `zCore`
-on bare-metal x86_64 only.
+**`buddy_system_allocator`** (0.8) Heap allocator. Used by `zCore`
+on all bare-metal arches.
 
 ### LibOS-Only Dependencies
 
