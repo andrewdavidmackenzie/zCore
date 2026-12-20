@@ -1323,6 +1323,26 @@ async fn handler_user_trap(
                                 "  rip={:#x} rsp={:#x} rbp={:#x} rdi={:#x} rsi={:#x}",
                                 regs.rip, regs.rsp, regs.rbp, regs.rdi, regs.rsi
                             );
+                            // Name the module the faulting rip belongs
+                            // to: a rip beyond the main binary's text is
+                            // in a dynamically loaded library, and the
+                            // module + offset is what makes the dump
+                            // symbolizable (observed in #1066: a fatal
+                            // fault at 0x51c591 in component_manager
+                            // with no way to name the library).
+                            if let Some((start, size, name)) =
+                                thread.proc().vmar().mapping_info_at(regs.rip)
+                            {
+                                error!(
+                                    "  faulting module: {} [{:#x} +{:#x}] rip_off={:#x}",
+                                    name,
+                                    start,
+                                    size,
+                                    regs.rip - start
+                                );
+                            } else {
+                                error!("  faulting rip is NOT in any mapping");
+                            }
                             let mut fp = regs.rbp;
                             for depth in 0..8 {
                                 if fp == 0 || fp > 0x8000_0000_0000 {
