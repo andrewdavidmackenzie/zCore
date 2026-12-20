@@ -134,7 +134,20 @@ fn sync_handler(tf: &mut TrapFrame) {
             // abandon machinery yet; keep the terminal panic (the
             // dispatcher contract still requires handling the false).
             if !crate::KHANDLER.handle_page_fault(vaddr, flags) {
-                panic!("unresolvable kernel page fault at {:#x}", vaddr);
+                // #1058: print the faulting PC + ESR so the fault site
+                // is symbolizable from the serial log alone (FAR only
+                // names the data address, not the instruction). This
+                // is what cracked the boot-stack overflow: the fault
+                // ELR pointed into log's GlobalLogger::log while FAR
+                // was 0x3c — a NULL-ish deref through a corrupted
+                // vtable, not a bad FAR.
+                use cortex_a::registers::{ELR_EL1, ESR_EL1};
+                panic!(
+                    "unresolvable kernel page fault at {:#x} (elr={:#x} esr={:#x})",
+                    vaddr,
+                    ELR_EL1.get(),
+                    ESR_EL1.get()
+                );
             }
         }
         TrapReason::SoftwareBreakpoint => breakpoint(&mut tf.elr),
