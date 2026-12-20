@@ -1086,14 +1086,25 @@ impl Syscall<'_> {
         if size > vmo.len() {
             return Err(ZxError::OUT_OF_RANGE);
         }
-        // When changing stream_size, zero the range between the old
-        // and new sizes. On decrease: zero [new, vmo_len). On
-        // increase: zero [old, new) so data beyond old stream_size
-        // reads as zero even if previously written.
+        // Zero [min(new, old), max(round_up_page(new), old)) — the union
+        // of Fuchsia's tracked zero at the new-size page boundary and its
+        // "untracked" zero of the rest, clamped to the old stream size.
+        //
+        // Clamping to the old stream size (not to vmo.len()) matters: for
+        // an unbounded stream VMO vmo.len() is the enormous maximum size,
+        // so zeroing to the end of the VMO walked hundreds of thousands of
+        // pages and exhausted the heap (StreamTestCase.WriteShrinkRace/
+        // ReadShrinkRace wedged inside the buddy allocator). The old
+        // stream size bounds the range and matches
+        // `VmoTestCase.ZeroRangeOnSetStreamSize`.
         let old_size = vmo.content_size();
         if size != old_size {
             let zero_start = size.min(old_size);
-            let zero_end = if size < old_size { vmo.len() } else { size };
+            let aligned_end = size
+                .checked_add(PAGE_SIZE - 1)
+                .ok_or(ZxError::OUT_OF_RANGE)?
+                & !(PAGE_SIZE - 1);
+            let zero_end = aligned_end.max(old_size).min(vmo.len());
             if zero_end > zero_start {
                 vmo.zero(zero_start, zero_end - zero_start)?;
             }

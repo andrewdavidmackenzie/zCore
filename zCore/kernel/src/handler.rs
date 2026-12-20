@@ -154,7 +154,16 @@ impl KernelHandler for ZcoreKernelHandler {
 
     fn try_handle_page_fault(&self, fault_vaddr: usize, access_flags: MMUFlags) -> bool {
         if let Some(thread) = hal_impl::thread::get_current_thread() {
-            let thread = thread.downcast::<Thread>().unwrap();
+            // A kernel-mode fault can arrive while the current-task
+            // slot holds a non-Zircon (Linux personality) thread, or a
+            // thread that was already reaped. Neither can serve a
+            // Zircon VMAR fault; report "not handled" and let the trap
+            // dispatcher fail the copy / kill the thread. Panicking
+            // here froze the CPU inside the fault handler with every
+            // lock the faulting poll held still taken.
+            let Ok(thread) = thread.downcast::<Thread>() else {
+                return false;
+            };
             let vmar = thread.proc().vmar();
             match vmar.handle_page_fault(fault_vaddr, access_flags) {
                 Ok(()) => true,

@@ -445,6 +445,7 @@ jobs:
 
   zircon-core-tests-x86:
     name: Zircon Core Tests (x86_64)
+    needs: [unit-test, rust-tests-qemu]
     # Fork PRs use a hosted-only label (ubuntu-24.04); other runs can
     # use any runner with the ubuntu-latest label (hosted or self-hosted).
     runs-on: ${{ (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository) && 'ubuntu-24.04' || 'ubuntu-latest' }}
@@ -526,6 +527,7 @@ jobs:
 
   zircon-core-tests-aarch64:
     name: Zircon Core Tests (aarch64)
+    needs: [unit-test, rust-tests-qemu]
     runs-on: ubuntu-24.04-arm
     # Same prebuilt C++ suite as x86_64, booted on zCore's
     # core-tests.qemu-aarch64 product with the aarch64 prebuilt

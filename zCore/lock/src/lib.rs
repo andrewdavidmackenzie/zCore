@@ -52,7 +52,7 @@ pub fn early_error(msg: &str) {
 #[doc(hidden)]
 pub fn early_error_fmt(args: core::fmt::Arguments<'_>) {
     struct Buf {
-        bytes: [u8; 320],
+        bytes: [u8; 640],
         len: usize,
     }
     impl core::fmt::Write for Buf {
@@ -64,7 +64,7 @@ pub fn early_error_fmt(args: core::fmt::Arguments<'_>) {
         }
     }
     let mut b = Buf {
-        bytes: [0u8; 320],
+        bytes: [0u8; 640],
         len: 0,
     };
     let _ = core::fmt::write(&mut b, args);

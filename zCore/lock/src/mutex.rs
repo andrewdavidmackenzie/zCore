@@ -283,8 +283,6 @@ impl<T: ?Sized> KernelMutex<T> {
                 } else if !crate::interrupt::intr_get() {
                     // Case 2: bounded retry of the acquisition.
                     let mut nested_spins = 0u32;
-                    #[cfg_attr(target_arch = "x86_64", allow(unused_mut, unused_variables))]
-                    let mut nested_yields = 0u32;
                     loop {
                         if self
                             .locked
@@ -298,23 +296,6 @@ impl<T: ?Sized> KernelMutex<T> {
                         {
                             let gen = self.record_holder(core::panic::Location::caller());
                             return KernelMutexGuard { mutex: self, gen };
-                        }
-                        // #523: if the ONLY IrqLock on this CPU is the
-                        // preemptible user-poll scope (the thread-future
-                        // lock held across `poll`), the holder may have
-                        // been preempted on this very CPU. Spinning with
-                        // interrupts masked can never make progress, so
-                        // yield exactly like normal preemption would.
-                        #[cfg(not(target_arch = "x86_64"))]
-                        if nested_yields < 10_000
-                            && crate::preemptible_poll()
-                            && crate::interrupt::irq_lock_depth_on_this_cpu() == Some(1)
-                        {
-                            nested_yields += 1;
-                            crate::interrupt::intr_on();
-                            do_yield();
-                            crate::interrupt::intr_off();
-                            continue;
                         }
                         nested_spins += 1;
                         if nested_spins >= NESTED_SPIN_MAX_ITERS {
@@ -345,21 +326,7 @@ impl<T: ?Sized> KernelMutex<T> {
                                 // Rust code runs.
                                 unsafe { core::slice::from_raw_parts(rsp as *const usize, 40) }
                             };
-                            #[cfg(target_arch = "aarch64")]
-                            let stack = {
-                                let sp: usize;
-                                // SAFETY: as above, for the aarch64 sp.
-                                unsafe {
-                                    core::arch::asm!(
-                                        "mov {}, sp",
-                                        out(reg) sp,
-                                        options(nomem, nostack, preserves_flags)
-                                    )
-                                };
-                                // SAFETY: as above.
-                                unsafe { core::slice::from_raw_parts(sp as *const usize, 40) }
-                            };
-                            #[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
+                            #[cfg(not(target_arch = "x86_64"))]
                             let stack: &[usize] = &[];
                             // #523: name the IrqLock critical section that
                             // forbids yielding here (non-x86 arches keep the
@@ -378,29 +345,24 @@ impl<T: ?Sized> KernelMutex<T> {
                                 };
                             #[cfg(not(all(target_os = "none", not(target_arch = "x86_64"))))]
                             let (irq_file, irq_line, irq_depth) = ("<gs slot>", 0u32, 0i64);
-                            let (holder_file, holder_line, holder_col) = self.holder_site();
-                            let holder_cpu = self.holder_cpu.load(Ordering::Relaxed);
+                            let (hfile, hline, hcol) = self.holder_site();
+                            let hcpu = self.holder_cpu.load(Ordering::Relaxed);
                             panic!(
                                 "KernelMutex @{:#x} contended while interrupts disabled \
                                  and IrqLock(s) held — spinlock→KernelMutex nesting with \
                                  a non-releasing holder (#829/#862) \
-                                 [caller {}:{}:{}] [irq_lock {}:{} depth={}] \
-                                 [holder cpu={} at {}:{}:{}] stack={:#x?}",
+                                 [caller {}:{}:{}] [holder {}:{}:{} cpu={}] [irq_lock {}:{} depth={}] stack={:#x?}",
                                 mutex_addr,
                                 caller.file(),
                                 caller.line(),
                                 caller.column(),
+                                hfile,
+                                hline,
+                                hcol,
+                                hcpu,
                                 irq_file,
                                 irq_line,
                                 irq_depth,
-                                if holder_cpu == usize::MAX {
-                                    -1i64
-                                } else {
-                                    holder_cpu as i64
-                                },
-                                holder_file,
-                                holder_line,
-                                holder_col,
                                 stack,
                             );
                         }

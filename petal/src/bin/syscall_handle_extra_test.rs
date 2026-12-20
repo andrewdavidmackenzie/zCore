@@ -121,10 +121,13 @@ fn replace_via_syscall() {
     if replaced == 0 {
         fail(name, b"replaced handle is 0");
     }
-    // Original should be invalid
+    // Original should be invalid. `zx_handle_check_valid` is a vDSO
+    // function whose contract is ZX_ERR_NOT_FOUND for a handle that is
+    // not in the table (Fuchsia's zx_handle_check_valid.cc converts the
+    // kernel's ZX_ERR_BAD_HANDLE to NOT_FOUND).
     assert_status(
         zx_handle_check_valid(h),
-        ZX_ERR_BAD_HANDLE,
+        ZX_ERR_NOT_FOUND,
         name,
         b"original after replace",
     );

@@ -161,12 +161,12 @@ fn handle_check_valid() {
         ZxError::OUT_OF_RANGE
     );
 
-    // Well-formed but non-existent handle: Fuchsia reports BAD_HANDLE
-    // for a removed handle value (see zx_handle_close and
-    // zx_handle_check_valid).
+    // Well-formed but non-existent handle: zx_handle_check_valid is a
+    // vDSO function whose contract is NOT_FOUND (see the C++
+    // channel-call-etc tests).
     assert_eq!(
         sc.sys_handle_check_valid(0xFFFF_FFFF).unwrap_err(),
-        ZxError::BAD_HANDLE
+        ZxError::NOT_FOUND
     );
 }
 

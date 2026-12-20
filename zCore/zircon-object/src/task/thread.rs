@@ -118,6 +118,24 @@ enum SuspendWait {
 
 #[derive(Default)]
 pub struct ThreadInner {
+    /// aarch64: ESR_EL1/FAR_EL1 captured at the trap that is currently
+    /// being handled.
+    ///
+    /// The per-CPU registers cannot be read when the exception report is
+    /// built: handling a pager-backed fault awaits (the page request may
+    /// fail long after), and any trap taken in between — by this thread or
+    /// another task on this CPU — overwrites them. Reporting the stale
+    /// syndrome made `PagerWriteback.FailDirtyRequests` see an SVC's ESR
+    /// instead of the data abort's FAR.
+    #[cfg(all(target_arch = "aarch64", target_os = "none"))]
+    trap_esr: u64,
+    #[cfg(all(target_arch = "aarch64", target_os = "none"))]
+    trap_far: u64,
+
+    /// aarch64: user-programmed hardware watchpoints (DBGWCR, DBGWVR).
+    #[cfg(all(target_arch = "aarch64", target_os = "none"))]
+    debug_wps: [(u64, u64); 16],
+
     /// Thread context
     ///
     /// It will be taken away when running this thread.
@@ -796,6 +814,31 @@ impl Thread {
             }
             return Err(ZxError::BAD_STATE);
         }
+        // aarch64 debug state: expose the ESR/FAR of the current
+        // exception (far/esr/counts). The struct is Fuchsia's
+        // zx_arm64_thread_state_debug_regs_t (528 bytes).
+        #[cfg(all(target_arch = "aarch64", target_os = "none"))]
+        if matches!(kind, ThreadStateKind::Debug) {
+            const DEBUG_SIZE: usize = 528;
+            if buf.len() < DEBUG_SIZE {
+                return Err(ZxError::BUFFER_TOO_SMALL);
+            }
+            let mut out = [0u8; DEBUG_SIZE];
+            for (i, (wcr, wvr)) in inner.debug_wps.iter().enumerate() {
+                let base = 256 + i * 16;
+                out[base..base + 4].copy_from_slice(&(*wcr as u32).to_ne_bytes());
+                out[base + 8..base + 16].copy_from_slice(&wvr.to_ne_bytes());
+            }
+            if let Some(exception) = inner.exception.as_ref() {
+                let report = exception.report();
+                out[512..520].copy_from_slice(&report.arch_far().to_ne_bytes()); // far
+                out[520..524].copy_from_slice(&report.arch_esr().to_ne_bytes());
+                // esr
+            }
+            // hw_bps_count / hw_wps_count: 0 (none exposed by this port).
+            buf[..DEBUG_SIZE].copy_from_slice(&out);
+            return Ok(DEBUG_SIZE);
+        }
         let context = inner.context.as_ref().ok_or(ZxError::BAD_STATE)?;
         context.read_state(kind, buf)
     }
@@ -809,6 +852,23 @@ impl Thread {
                 return Err(ZxError::NOT_SUPPORTED);
             }
             return Err(ZxError::BAD_STATE);
+        }
+        // aarch64 debug state: store the watchpoint registers, which are
+        // programmed into DBGWCR/DBGWVR around user-mode execution. The
+        // fault FAR/ESR are read-only.
+        #[cfg(all(target_arch = "aarch64", target_os = "none"))]
+        if matches!(kind, ThreadStateKind::Debug) {
+            const DEBUG_SIZE: usize = 528;
+            if buf.len() < DEBUG_SIZE {
+                return Err(ZxError::BUFFER_TOO_SMALL);
+            }
+            for (i, slot) in inner.debug_wps.iter_mut().enumerate() {
+                let base = 256 + i * 16;
+                let wcr = u32::from_ne_bytes(buf[base..base + 4].try_into().unwrap());
+                let wvr = u64::from_ne_bytes(buf[base + 8..base + 16].try_into().unwrap());
+                *slot = (wcr as u64, wvr);
+            }
+            return Ok(());
         }
         let context = inner.context.as_mut().ok_or(ZxError::BAD_STATE)?;
         let result = context.write_state(kind, buf);
@@ -842,7 +902,28 @@ impl Thread {
         result
     }
 
+    /// Record the syndrome/fault address of the trap being handled.
+    #[cfg(all(target_arch = "aarch64", target_os = "none"))]
+    pub fn record_trap_arch(&self, esr: u64, far: u64) {
+        let mut inner = self.inner.lock();
+        inner.trap_esr = esr;
+        inner.trap_far = far;
+    }
+
+    /// The syndrome/fault address of the trap being handled.
+    #[cfg(all(target_arch = "aarch64", target_os = "none"))]
+    pub fn trap_arch(&self) -> (u64, u64) {
+        let inner = self.inner.lock();
+        (inner.trap_esr, inner.trap_far)
+    }
+
     /// Get the thread's information.
+    /// aarch64: the user-programmed hardware watchpoints (DBGWCR, DBGWVR).
+    #[cfg(all(target_arch = "aarch64", target_os = "none"))]
+    pub fn debug_watchpoints(&self) -> [(u64, u64); 16] {
+        self.inner.lock().debug_wps
+    }
+
     pub fn get_thread_info(&self) -> ThreadInfo {
         let inner = self.inner.lock();
         ThreadInfo {
@@ -1684,6 +1765,26 @@ impl CurrentThread {
         self.handle_exception_dispatch(type_, exception).await;
     }
 
+    /// Raise an architectural exception carrying explicit aarch64
+    /// ESR/FAR data for `ZX_INFO_THREAD_EXCEPTION_REPORT`.
+    #[allow(unused_variables)]
+    pub async fn handle_exception_with_arch(
+        &self,
+        type_: ExceptionType,
+        synth_code: u32,
+        esr: u64,
+        far: u64,
+    ) {
+        let exception = {
+            let mut inner = self.inner.lock();
+            let cx = inner.context.as_ref().map(|cx| cx.as_ref());
+            let exception = Exception::new_with_arch(&self.0, type_, cx, synth_code, esr, far);
+            inner.exception = Some(exception.clone());
+            exception
+        };
+        self.handle_exception_dispatch(type_, exception).await;
+    }
+
     /// Raise an architectural exception with a synthetic code.
     /// Used for page faults where the VMM error code should be
     /// reported in the exception report's synth_code field.
@@ -2025,6 +2126,12 @@ mod tests {
         let proc = Process::create(&root_job, "proc").expect("failed to create process");
         let thread = Thread::create(&proc, "thread").expect("failed to create thread");
 
+        // aarch64 uses Fuchsia's zx_arm64_thread_state_general_regs_t
+        // ABI layout (r[30], lr, sp, pc, cpsr, tpidr = 280 bytes), not
+        // the trapframe's 256-byte context-switch frame.
+        #[cfg(target_arch = "aarch64")]
+        const SIZE: usize = 280;
+        #[cfg(not(target_arch = "aarch64"))]
         const SIZE: usize = core::mem::size_of::<hal_impl::context::GeneralRegs>();
         let mut buf = [0; 10];
         assert_eq!(

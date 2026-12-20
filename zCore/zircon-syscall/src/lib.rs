@@ -922,8 +922,6 @@ impl Syscall<'_> {
     }
 
     pub async fn syscall(&mut self, num: usize, args: [usize; 8]) -> isize {
-        let thread_name = self.thread.name();
-        let proc_name = self.thread.proc().name();
         let num32 = u32::try_from(num).unwrap_or(u32::MAX);
         let sys_type = match Sys::try_from(num32) {
             Ok(Sys::COUNT) | Err(_) => {
@@ -940,10 +938,21 @@ impl Syscall<'_> {
             Ok(t) => t,
         };
 
-        debug!(
-            "{}|{} {:?} => args={:x?}",
-            proc_name, thread_name, sys_type, args
-        );
+        // The syscall trace's names come from the thread and process
+        // KObjectBase locks (each clone allocates a String). Fetching
+        // them unconditionally made EVERY syscall take two extra
+        // spinlocks and allocate twice even when debug logging is
+        // compiled in but disabled at runtime — a measurable share of
+        // the syscall cost, and a lock-order surface for no benefit.
+        if log::log_enabled!(log::Level::Debug) {
+            debug!(
+                "{}|{} {:?} => args={:x?}",
+                self.thread.proc().name(),
+                self.thread.name(),
+                sys_type,
+                args
+            );
+        }
 
         let [a0, a1, a2, a3, a4, a5, a6, a7] = args;
 
@@ -1718,7 +1727,15 @@ impl Syscall<'_> {
                 _,
             )
             | (Ok(_), Sys::DEBUG_WRITE | Sys::DEBUG_READ) => {
-                trace!("{}|{} {:?} <= {:?}", proc_name, thread_name, sys_type, ret);
+                if log::log_enabled!(log::Level::Trace) {
+                    trace!(
+                        "{}|{} {:?} <= {:?}",
+                        self.thread.proc().name(),
+                        self.thread.name(),
+                        sys_type,
+                        ret
+                    );
+                }
             }
             (Err(ZxError::BAD_STATE), Sys::FUTEX_WAIT) => {
                 // Contended futex wait (value changed between the
@@ -1726,19 +1743,58 @@ impl Syscall<'_> {
                 // pthread-mutex retry path — under contention it
                 // fires thousands of times (#862 log-flood livelock).
                 // (FUTEX_WAIT timeouts are covered by the routine arm.)
-                trace!("{}|{} {:?} <= {:?}", proc_name, thread_name, sys_type, ret);
+                if log::log_enabled!(log::Level::Trace) {
+                    trace!(
+                        "{}|{} {:?} <= {:?}",
+                        self.thread.proc().name(),
+                        self.thread.name(),
+                        sys_type,
+                        ret
+                    );
+                }
             }
             (Err(e), Sys::VMAR_MAP) => {
                 error!(
                     "{}|{} VMAR_MAP({:#x},{:#x},{:#x},{:#x},{:#x},{:#x}) <= {:?}",
-                    proc_name, thread_name, a0, a1, a2, a3, a4, a5, e
+                    self.thread.proc().name(),
+                    self.thread.name(),
+                    a0,
+                    a1,
+                    a2,
+                    a3,
+                    a4,
+                    a5,
+                    e
                 );
             }
             (Err(_), _) => {
-                error!("{}|{} {:?} <= {:?}", proc_name, thread_name, sys_type, ret);
+                // A syscall returning an error is normal, expected
+                // behaviour: core-tests deliberately provoke thousands of
+                // failures (ChannelTest.ReadFaultDoesNotLeakHandles issues
+                // ~263k failing CHANNEL_READs). Logging each one at error
+                // level floods the serial console — the UART became the
+                // bottleneck and the suite could not finish inside the CI
+                // budget, and it buried the real diagnostics.
+                if log::log_enabled!(log::Level::Debug) {
+                    debug!(
+                        "{}|{} {:?} <= {:?}",
+                        self.thread.proc().name(),
+                        self.thread.name(),
+                        sys_type,
+                        ret
+                    );
+                }
             }
             _ => {
-                trace!("{}|{} {:?} <= {:?}", proc_name, thread_name, sys_type, ret);
+                if log::log_enabled!(log::Level::Trace) {
+                    trace!(
+                        "{}|{} {:?} <= {:?}",
+                        self.thread.proc().name(),
+                        self.thread.name(),
+                        sys_type,
+                        ret
+                    );
+                }
             }
         }
         match ret {
