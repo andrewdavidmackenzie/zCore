@@ -2833,29 +2833,15 @@ impl VmMapping {
                     .unwrap();
             }
         }
-        // For large lazy mappings (empty per-page flags vec), persist the
-        // protection change so that `page_flags` and `check_access` observe it.
+        // Large lazy mappings defer per-page flags (empty vec) to avoid
+        // OOM on 1 GiB arenas. The first protect that touches such a
+        // mapping materializes the flags vec from `default_flags` — 64
+        // pages is 256 bytes, 11 GiB is 11 MiB, acceptable once. This is
+        // simpler and less bug-prone than maintaining
+        // `protection_overrides` for partial protects.
         if inner.flags.is_empty() {
-            let page_count = inner.size / PAGE_SIZE;
-            let mut new_flags = inner.default_flags;
-            new_flags.remove(MMUFlags::RXW);
-            new_flags.insert(flags & MMUFlags::RXW);
-            if start_index == 0 && end_index >= page_count {
-                // Entire mapping protected uniformly — update default_flags
-                // and clear any overrides.
-                inner.default_flags = new_flags;
-                inner.protection_overrides.clear();
-            } else {
-                // Partial protection — record the override range.
-                inner.protection_overrides.insert(start_index, new_flags);
-                // Insert a sentinel at end_index to restore default_flags
-                // (only if there isn't already an override there).
-                let default = inner.default_flags;
-                inner
-                    .protection_overrides
-                    .entry(end_index)
-                    .or_insert(default);
-            }
+            inner.flags = alloc::vec![inner.default_flags; inner.size / PAGE_SIZE];
+            inner.protection_overrides.clear();
         }
     }
 
