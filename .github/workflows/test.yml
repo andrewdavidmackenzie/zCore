@@ -25,7 +25,20 @@ jobs:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, macos-latest]
+    # #1068: containerize the Linux leg (see #1064). Self-hosted
+    # runners with SELinux need label=disable (verified on the runner;
+    # no-op on hosted). null on the macOS leg, which runs on the host.
+    container: ${{ matrix.os == 'ubuntu-latest' && fromJSON('{"image":"ubuntu:24.04","options":"--security-opt label=disable"}') || null }}
     steps:
+      # The ubuntu:24.04 image is minimal; the toolchain actions and
+      # build scripts need these. Containerized (Linux) leg only.
+      - name: Install container tooling
+        if: matrix.os == 'ubuntu-latest'
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends \
+            ca-certificates git curl wget build-essential \
+            python3 pkg-config libssl-dev file
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
@@ -62,7 +75,20 @@ jobs:
         # can't use the x86_64 musl binaries. Keep on ubuntu-latest
         # until a native aarch64 musl toolchain is available.
         os: [ubuntu-latest, macos-latest]
+    # #1068: containerize the Linux leg (see #1064). Self-hosted
+    # runners with SELinux need label=disable (verified on the runner;
+    # no-op on hosted). null on the macOS leg, which runs on the host.
+    container: ${{ matrix.os == 'ubuntu-latest' && fromJSON('{"image":"ubuntu:24.04","options":"--security-opt label=disable"}') || null }}
     steps:
+      # The ubuntu:24.04 image is minimal; the toolchain actions and
+      # build scripts need these. Containerized (Linux) leg only.
+      - name: Install container tooling
+        if: matrix.os == 'ubuntu-latest'
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends \
+            ca-certificates git curl wget build-essential \
+            python3 pkg-config libssl-dev file
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
@@ -163,7 +189,21 @@ jobs:
     # Fork PRs use a hosted-only label (ubuntu-24.04); other runs can
     # use any runner with the ubuntu-latest label (hosted or self-hosted).
     runs-on: ${{ (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository) && 'ubuntu-24.04' || 'ubuntu-latest' }}
+    # #1068: containerize the Linux leg (see #1064). Self-hosted
+    # runners with SELinux need label=disable (verified on the runner;
+    # no-op on hosted).
+    container:
+      image: ubuntu:24.04
+      options: --security-opt label=disable
     steps:
+      # The ubuntu:24.04 image is minimal; the toolchain actions and
+      # build scripts need these.
+      - name: Install container tooling
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends \
+            ca-certificates git curl wget build-essential \
+            python3 pkg-config libssl-dev file
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
@@ -379,7 +419,20 @@ jobs:
           # - arch: riscv64
           #   runner: ubuntu-latest
           #   qemu-pkg: qemu-system-misc
+    # #1068: containerize the ubuntu-latest (x86_64) leg (see #1064);
+    # the ubuntu-24.04-arm leg stays on the hosted ARM runner. SELinux
+    # self-hosted runners need label=disable (verified; no-op hosted).
+    container: ${{ matrix.runner == 'ubuntu-latest' && fromJSON('{"image":"ubuntu:24.04","options":"--security-opt label=disable"}') || null }}
     steps:
+      # The ubuntu:24.04 image is minimal; the toolchain actions and
+      # build scripts need these. Containerized (x86_64) leg only.
+      - name: Install container tooling
+        if: matrix.runner == 'ubuntu-latest'
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends \
+            ca-certificates git curl wget build-essential \
+            python3 pkg-config libssl-dev file
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
@@ -843,7 +896,21 @@ jobs:
     # Fork PRs use a hosted-only label (ubuntu-24.04); other runs can
     # use any runner with the ubuntu-latest label (hosted or self-hosted).
     runs-on: ${{ (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository) && 'ubuntu-24.04' || 'ubuntu-latest' }}
+    # #1068: containerize the Linux leg (see #1064). Self-hosted
+    # runners with SELinux need label=disable (verified on the runner;
+    # no-op on hosted).
+    container:
+      image: ubuntu:24.04
+      options: --security-opt label=disable
     steps:
+      # The ubuntu:24.04 image is minimal; the toolchain actions and
+      # build scripts need these.
+      - name: Install container tooling
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends \
+            ca-certificates git curl wget build-essential \
+            python3 pkg-config libssl-dev file
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
