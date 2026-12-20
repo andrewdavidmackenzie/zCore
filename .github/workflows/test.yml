@@ -12,11 +12,7 @@ permissions:
 jobs:
   unit-test:
     name: Unit Test
-    # Fork PRs use hosted-only labels (macos-26 / ubuntu-24.04); other
-    # runs can use any runner with the macos-latest / ubuntu-latest
-    # labels (hosted or self-hosted). Non-shared labels (e.g.
-    # ubuntu-24.04-arm) pass through unchanged.
-    runs-on: ${{ (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository) && (matrix.os == 'macos-latest' && 'macos-26' || matrix.os == 'ubuntu-latest' && 'ubuntu-24.04' || matrix.os) || matrix.os }}
+    runs-on: ${{ matrix.os }}
     # Runs the same `make host-tests` as pre-push: xtask, zircon-abi,
     # executor, the vfs crates, drivers, zircon-object, hal-impl and
     # zircon-tests.
@@ -49,11 +45,7 @@ jobs:
 
   boot-smoke-test:
     name: Boot Smoke Test (aarch64)
-    # Fork PRs use hosted-only labels (macos-26 / ubuntu-24.04); other
-    # runs can use any runner with the macos-latest / ubuntu-latest
-    # labels (hosted or self-hosted). Non-shared labels (e.g.
-    # ubuntu-24.04-arm) pass through unchanged.
-    runs-on: ${{ (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository) && (matrix.os == 'macos-latest' && 'macos-26' || matrix.os == 'ubuntu-latest' && 'ubuntu-24.04' || matrix.os) || matrix.os }}
+    runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
       matrix:
@@ -102,19 +94,21 @@ jobs:
       - name: Install musl-cross tap dependency (macOS)
         # The FiloSottile/musl-cross tap's formula requires gnu-sed
         # (/opt/homebrew/opt/gnu-sed); GitHub's macOS runner image
-        # stopped shipping it, breaking fresh (cache-miss) installs
-        # with "RuntimeError: /opt/homebrew/opt/gnu-sed not present
-        # or broken". Install it before the tap's formula needs it.
-        if: runner.os == 'macOS' && steps.cache-musl.outputs.cache-hit != 'true'
+        # stopped shipping it, breaking the install with
+        # "RuntimeError: /opt/homebrew/opt/gnu-sed not present or broken".
+        #
+        # Installed even on a cache HIT: the "Install kernel headers
+        # (macOS, cached)" step below can still call `make config`, whose
+        # completion branch reinstalls musl-cross — and that reinstall
+        # needs gnu-sed too. Gating this on cache-miss made every run with
+        # an incomplete cached toolchain fail in setup (never green).
+        if: runner.os == 'macOS'
         run: brew install gnu-sed
 
       - name: Install cross-compilation toolchain (macOS)
         if: runner.os == 'macOS' && steps.cache-musl.outputs.cache-hit != 'true'
         run: |
           export HOMEBREW_NO_AUTO_UPDATE=1
-          # mirrors.kernel.org resets connections at random; make
-          # brew's fetch retry instead of failing the whole lane.
-          export HOMEBREW_CURL_RETRIES=8
           # The musl-cross formula builds GCC from a source tarball
           # fetched from ftpmirror.gnu.org — a flaky download on
           # GitHub's runners (curl verification failures). Retry the
@@ -132,7 +126,7 @@ jobs:
           for MUSL_ARCH in aarch64 riscv64; do
             SYSROOT="$MUSL_PREFIX/$MUSL_ARCH-linux-musl"
             if [ ! -f "$SYSROOT/include/linux/compiler.h" ]; then
-              make config || (sleep 20 && make config) || (sleep 60 && make config)
+              make config
               break
             fi
           done
@@ -143,7 +137,7 @@ jobs:
 
       - name: Install cross-compilation toolchain (Linux)
         if: runner.os == 'Linux'
-        run: .github/scripts/ci-apt.sh qemu-system-arm qemu-system-misc qemu-utils wget
+        run: sudo apt-get update && sudo apt-get install -y qemu-system-arm qemu-system-misc qemu-utils wget
 
       - name: Install QEMU (macOS)
         if: runner.os == 'macOS'
@@ -160,9 +154,7 @@ jobs:
     # Linux only: macOS musl-cross doesn't cache x86_64 yet, and building
     # it from source takes 30+ minutes. Will add macOS once the musl-cross
     # cache is updated to include x86_64.
-    # Fork PRs use a hosted-only label (ubuntu-24.04); other runs can
-    # use any runner with the ubuntu-latest label (hosted or self-hosted).
-    runs-on: ${{ (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository) && 'ubuntu-24.04' || 'ubuntu-latest' }}
+    runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
         with:
@@ -183,7 +175,7 @@ jobs:
           key: boot-x86_64
 
       - name: Install QEMU and tools
-        run: .github/scripts/ci-apt.sh qemu-system-x86 ovmf qemu-utils wget
+        run: sudo apt-get update && sudo apt-get install -y qemu-system-x86 ovmf qemu-utils wget
 
       - name: Build kernel and rootfs
         run: make build CONFIG=busybox.qemu-x86_64 ARCH=x86_64
@@ -193,32 +185,8 @@ jobs:
 
   boot-smoke-test-riscv64:
     name: Boot Smoke Test (riscv64)
-    # Fork PRs use a hosted-only label (ubuntu-24.04); other runs can
-    # use any runner with the ubuntu-latest label (hosted or self-hosted).
-    runs-on: ${{ (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository) && 'ubuntu-24.04' || 'ubuntu-latest' }}
-    # Hermetic environment: the ubuntu:24.04 image is identical on
-    # hosted and self-hosted runners (the host only provides a
-    # container runtime), so PR results never depend on a machine's
-    # local setup.
-    container: ubuntu:24.04
-    defaults:
-      run:
-        shell: bash
+    runs-on: ubuntu-latest
     steps:
-      # The ubuntu:24.04 image is minimal: git for checkout/submodules,
-      # curl/wget for the toolchain downloads, build-essential for
-      # build scripts, python3/pkg-config/libssl-dev for the build.
-      - name: Install container tooling
-        run: |
-          apt-get update
-          apt-get install -y --no-install-recommends \
-            ca-certificates git curl wget build-essential \
-            python3 pkg-config libssl-dev file mtools
-          # The workdir is bind-mounted with the host runner user's
-          # ownership, which the container's root does not match:
-          # git (checkout, submodules, and the git_version! proc-macro
-          # that builds run) refuses it as "dubious ownership".
-          git config --global --add safe.directory '*'
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
@@ -239,13 +207,10 @@ jobs:
 
       - name: Install QEMU and tools
         run: |
-          # Ubuntu <= 24.04 ships qemu-system-riscv64 in
-          # qemu-system-misc; 26.04 moved it to a separate
-          # qemu-system-riscv package. Probe the binary and install
-          # whichever package the running release actually has.
-          .github/scripts/ci-apt.sh qemu-system-misc qemu-utils wget
-          command -v qemu-system-riscv64 >/dev/null || \
-            .github/scripts/ci-apt.sh qemu-system-riscv
+          sudo apt-get update
+          sudo apt-get install -y qemu-system-misc qemu-utils wget
+          # Verify QEMU riscv64 is available (may be in qemu-system-misc or qemu-system-riscv)
+          which qemu-system-riscv64 || sudo apt-get install -y qemu-system-riscv || true
           qemu-system-riscv64 --version
 
       - name: Build kernel and rootfs
@@ -256,11 +221,7 @@ jobs:
 
   zircon-boot-test:
     name: Zircon Boot Test (aarch64)
-    # Fork PRs use hosted-only labels (macos-26 / ubuntu-24.04); other
-    # runs can use any runner with the macos-latest / ubuntu-latest
-    # labels (hosted or self-hosted). Non-shared labels (e.g.
-    # ubuntu-24.04-arm) pass through unchanged.
-    runs-on: ${{ (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository) && (matrix.os == 'macos-latest' && 'macos-26' || matrix.os == 'ubuntu-latest' && 'ubuntu-24.04' || matrix.os) || matrix.os }}
+    runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
       matrix:
@@ -282,7 +243,7 @@ jobs:
 
       - name: Install QEMU (Linux)
         if: runner.os == 'Linux'
-        run: .github/scripts/ci-apt.sh qemu-system-arm
+        run: sudo apt-get update && sudo apt-get install -y qemu-system-arm
 
       - name: Install QEMU (macOS)
         if: runner.os == 'macOS'
@@ -298,32 +259,8 @@ jobs:
     name: Zircon Boot Test (x86_64)
     # macOS removed: x86_64 guest on ARM macOS = slow TCG emulation.
     # The x86_64 macOS build is validated by build.yml::bare-metal.
-    # Fork PRs use a hosted-only label (ubuntu-24.04); other runs can
-    # use any runner with the ubuntu-latest label (hosted or self-hosted).
-    runs-on: ${{ (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository) && 'ubuntu-24.04' || 'ubuntu-latest' }}
-    # Hermetic environment: the ubuntu:24.04 image is identical on
-    # hosted and self-hosted runners (the host only provides a
-    # container runtime), so PR results never depend on a machine's
-    # local setup.
-    container: ubuntu:24.04
-    defaults:
-      run:
-        shell: bash
+    runs-on: ubuntu-latest
     steps:
-      # The ubuntu:24.04 image is minimal: git for checkout/submodules,
-      # curl/wget for the toolchain downloads, build-essential for
-      # build scripts, python3/pkg-config/libssl-dev for the build.
-      - name: Install container tooling
-        run: |
-          apt-get update
-          apt-get install -y --no-install-recommends \
-            ca-certificates git curl wget build-essential \
-            python3 pkg-config libssl-dev file mtools
-          # The workdir is bind-mounted with the host runner user's
-          # ownership, which the container's root does not match:
-          # git (checkout, submodules, and the git_version! proc-macro
-          # that builds run) refuses it as "dubious ownership".
-          git config --global --add safe.directory '*'
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
@@ -339,14 +276,14 @@ jobs:
           key: zircon-x86_64
 
       - name: Install QEMU and OVMF
-        run: .github/scripts/ci-apt.sh qemu-system-x86 ovmf
+        run: sudo apt-get update && sudo apt-get install -y qemu-system-x86 ovmf
 
       - name: Zircon boot smoke test (x86_64)
         run: make zircon-boot-test ARCH=x86_64
 
   rust-tests-qemu:
     name: Rust Zircon Tests (${{ matrix.arch }})
-    runs-on: ${{ (matrix.runner == 'ubuntu-latest' && (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository)) && 'ubuntu-24.04' || matrix.runner }}
+    runs-on: ${{ matrix.runner }}
     timeout-minutes: 30
     strategy:
       fail-fast: false
@@ -378,7 +315,7 @@ jobs:
           key: rust-tests-${{ matrix.arch }}-${{ matrix.runner }}
 
       - name: Install QEMU
-        run: .github/scripts/ci-apt.sh ${{ matrix.qemu-pkg }}
+        run: sudo apt-get update && sudo apt-get install -y ${{ matrix.qemu-pkg }}
 
       - name: Build and run Rust zircon-tests (kernel mode)
         run: make rust-tests RUST_TESTS_ARCH=${{ matrix.arch }}
@@ -389,9 +326,7 @@ jobs:
 
   petal-tests-qemu:
     name: Petal User-Mode Tests (${{ matrix.arch }})
-    # Fork PRs use a hosted-only label (ubuntu-24.04); other runs can
-    # use any runner with the ubuntu-latest label (hosted or self-hosted).
-    runs-on: ${{ (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository) && 'ubuntu-24.04' || 'ubuntu-latest' }}
+    runs-on: ubuntu-latest
     timeout-minutes: 45
     strategy:
       fail-fast: false
@@ -401,29 +336,7 @@ jobs:
             qemu-pkg: qemu-system-arm
           - arch: x86_64
             qemu-pkg: qemu-system-x86 ovmf
-    # Hermetic environment: the ubuntu:24.04 image is identical on
-    # hosted and self-hosted runners (the host only provides a
-    # container runtime), so PR results never depend on a machine's
-    # local setup.
-    container: ubuntu:24.04
-    defaults:
-      run:
-        shell: bash
     steps:
-      # The ubuntu:24.04 image is minimal: git for checkout/submodules,
-      # curl/wget for the toolchain downloads, build-essential for
-      # build scripts, python3/pkg-config/libssl-dev for the build.
-      - name: Install container tooling
-        run: |
-          apt-get update
-          apt-get install -y --no-install-recommends \
-            ca-certificates git curl wget build-essential \
-            python3 pkg-config libssl-dev file mtools
-          # The workdir is bind-mounted with the host runner user's
-          # ownership, which the container's root does not match:
-          # git (checkout, submodules, and the git_version! proc-macro
-          # that builds run) refuses it as "dubious ownership".
-          git config --global --add safe.directory '*'
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
@@ -438,17 +351,14 @@ jobs:
           key: petal-tests-${{ matrix.arch }}
 
       - name: Install QEMU
-        run: .github/scripts/ci-apt.sh ${{ matrix.qemu-pkg }}
+        run: sudo apt-get update && sudo apt-get install -y ${{ matrix.qemu-pkg }}
 
       - name: Run petal user-mode test suite (single boot)
         run: tools/scripts/petal-tests.sh ${{ matrix.arch }}
 
   zircon-core-tests-x86:
     name: Zircon Core Tests (x86_64)
-    needs: [unit-test, rust-tests-qemu]
-    # Fork PRs use a hosted-only label (ubuntu-24.04); other runs can
-    # use any runner with the ubuntu-latest label (hosted or self-hosted).
-    runs-on: ${{ (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository) && 'ubuntu-24.04' || 'ubuntu-latest' }}
+    runs-on: ubuntu-latest
     # #523: the suite's TCG runtime is bimodal. Measured over 127
     # successful jobs: p50 38 min, p90 62 min, and a slow tail up to
     # 107m41s on the "Run core-tests" step (whole job 111m04s) when
@@ -464,29 +374,7 @@ jobs:
     # every observed passing run (slowest 107m41s); 100 min would fail
     # the two ~107-minute outliers, 90 min would fail 9 of 126.
     timeout-minutes: 135
-    # Hermetic environment: the ubuntu:24.04 image is identical on
-    # hosted and self-hosted runners (the host only provides a
-    # container runtime), so PR results never depend on a machine's
-    # local setup.
-    container: ubuntu:24.04
-    defaults:
-      run:
-        shell: bash
     steps:
-      # The ubuntu:24.04 image is minimal: git for checkout/submodules,
-      # curl/wget for the toolchain downloads, build-essential for
-      # build scripts, python3/pkg-config/libssl-dev for the build.
-      - name: Install container tooling
-        run: |
-          apt-get update
-          apt-get install -y --no-install-recommends \
-            ca-certificates git curl wget build-essential \
-            python3 pkg-config libssl-dev file mtools
-          # The workdir is bind-mounted with the host runner user's
-          # ownership, which the container's root does not match:
-          # git (checkout, submodules, and the git_version! proc-macro
-          # that builds run) refuses it as "dubious ownership".
-          git config --global --add safe.directory '*'
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
@@ -502,7 +390,7 @@ jobs:
           key: core-tests-x86_64
 
       - name: Install QEMU and OVMF
-        run: .github/scripts/ci-apt.sh qemu-system-x86 ovmf
+        run: sudo apt-get update && sudo apt-get install -y qemu-system-x86 ovmf
 
       - name: Build core-tests
         run: make core-tests-build
@@ -527,20 +415,17 @@ jobs:
 
   zircon-core-tests-aarch64:
     name: Zircon Core Tests (aarch64)
-    needs: [unit-test, rust-tests-qemu]
     runs-on: ubuntu-24.04-arm
     # Same prebuilt C++ suite as x86_64, booted on zCore's
     # core-tests.qemu-aarch64 product with the aarch64 prebuilt
     # (prebuilt/zircon-test/aarch64). TCG on a native arm runner; allow
     # the same long tail as the x86 job.
     #
-    # Tracking lane, not a gate yet: the aarch64 kernel can run a large
-    # part of the suite (the PortTest, VMO, VMAR and threading suites),
-    # but kernel gaps such as exception-channel delivery to a death
-    # test's port still kill the root process (#523). Run the full suite
-    # and upload the log so those gaps are visible, without blocking
-    # merges on work tracked in #523. The run step is continue-on-error so
-    # the check is green; remove it once the whole suite passes.
+    # This lane is a real gate: a failing or incomplete run fails CI.
+    # `continue-on-error` is prohibited (AGENTS.md, "CI must not soft-fail
+    # tests"): it would report a green check while the suite dies early,
+    # which is exactly what happened before (the suite stopped at test 5
+    # and the job still showed success).
     timeout-minutes: 180
     steps:
       - uses: actions/checkout@v4
@@ -558,15 +443,12 @@ jobs:
           key: core-tests-aarch64
 
       - name: Install QEMU
-        run: .github/scripts/ci-apt.sh qemu-system-arm
+        run: sudo apt-get update && sudo apt-get install -y qemu-system-arm
 
       - name: Build core-tests (aarch64)
         run: make core-tests-build CORE_TESTS_ARCH=aarch64
 
       - name: Run core-tests (aarch64)
-        # Tracking lane: see the job comment. The suite runs in full, but
-        # known aarch64 kernel gaps (#523) must not fail the check yet.
-        continue-on-error: true
         run: make core-tests CORE_TESTS_ARCH=aarch64 CORE_TESTS_TIMEOUT=9000
 
       - name: Upload core-tests log
@@ -596,7 +478,7 @@ jobs:
         with:
           key: fuchsia-aarch64
       - name: Install QEMU (Linux)
-        run: .github/scripts/ci-apt.sh qemu-system-arm
+        run: sudo apt-get update && sudo apt-get install -y qemu-system-arm
       - name: Verify Fuchsia aarch64 prebuilt
         run: test -f prebuilt/fuchsia/aarch64/fuchsia.zbi && test -f prebuilt/fuchsia/aarch64/userboot.elf && test -f prebuilt/fuchsia/aarch64/vdso.elf
       - name: Build Fuchsia aarch64 lane
@@ -607,33 +489,9 @@ jobs:
 
   fuchsia-test-x86_64:
     name: Fuchsia Test (x86_64)
-    # Fork PRs use a hosted-only label (ubuntu-24.04); other runs can
-    # use any runner with the ubuntu-latest label (hosted or self-hosted).
-    runs-on: ${{ (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository) && 'ubuntu-24.04' || 'ubuntu-latest' }}
+    runs-on: ubuntu-latest
     timeout-minutes: 30
-    # Hermetic environment: the ubuntu:24.04 image is identical on
-    # hosted and self-hosted runners (the host only provides a
-    # container runtime), so PR results never depend on a machine's
-    # local setup.
-    container: ubuntu:24.04
-    defaults:
-      run:
-        shell: bash
     steps:
-      # The ubuntu:24.04 image is minimal: git for checkout/submodules,
-      # curl/wget for the toolchain downloads, build-essential for
-      # build scripts, python3/pkg-config/libssl-dev for the build.
-      - name: Install container tooling
-        run: |
-          apt-get update
-          apt-get install -y --no-install-recommends \
-            ca-certificates git curl wget build-essential \
-            python3 pkg-config libssl-dev file mtools
-          # The workdir is bind-mounted with the host runner user's
-          # ownership, which the container's root does not match:
-          # git (checkout, submodules, and the git_version! proc-macro
-          # that builds run) refuses it as "dubious ownership".
-          git config --global --add safe.directory '*'
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
@@ -645,7 +503,7 @@ jobs:
         with:
           key: fuchsia-x86_64
       - name: Install QEMU and OVMF
-        run: .github/scripts/ci-apt.sh qemu-system-x86 ovmf
+        run: sudo apt-get update && sudo apt-get install -y qemu-system-x86 ovmf
       - name: Verify Fuchsia x86_64 prebuilt
         run: test -f prebuilt/fuchsia/x86_64/fuchsia.zbi && test -f prebuilt/fuchsia/x86_64/userboot.elf && test -f prebuilt/fuchsia/x86_64/vdso.elf
       - name: Build Fuchsia x86_64 lane
@@ -656,11 +514,7 @@ jobs:
 
   libc-test:
     name: Libc Test (aarch64, macOS)
-    # Fork PRs use hosted-only labels (macos-26 / ubuntu-24.04); other
-    # runs can use any runner with the macos-latest / ubuntu-latest
-    # labels (hosted or self-hosted). Non-shared labels (e.g.
-    # ubuntu-24.04-arm) pass through unchanged.
-    runs-on: ${{ (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository) && 'macos-26' || 'macos-latest' }}
+    runs-on: macos-latest
     steps:
       - uses: actions/checkout@v4
         with:
@@ -694,13 +548,16 @@ jobs:
         # fallback.
         run: .github/scripts/patch-homebrew-sandbox.sh
 
+      - name: Install musl-cross tap dependency (macOS)
+        # gnu-sed is required by the tap's formula and is missing from the
+        # runner image; needed on the cached path too (see the other job).
+        if: runner.os == 'macOS'
+        run: brew install gnu-sed
+
       - name: Install cross-compilation toolchain (macOS)
         if: steps.cache-musl.outputs.cache-hit != 'true'
         run: |
           export HOMEBREW_NO_AUTO_UPDATE=1
-          # mirrors.kernel.org resets connections at random; make
-          # brew's fetch retry instead of failing the whole lane.
-          export HOMEBREW_CURL_RETRIES=8
           make config || (sleep 20 && make config) || (sleep 60 && make config)
 
       - name: Restore musl-cross symlinks (macOS)
@@ -714,7 +571,7 @@ jobs:
           for MUSL_ARCH in aarch64; do
             SYSROOT="$MUSL_PREFIX/$MUSL_ARCH-linux-musl"
             if [ ! -f "$SYSROOT/include/linux/compiler.h" ]; then
-              make config || (sleep 20 && make config) || (sleep 60 && make config)
+              make config
               break
             fi
           done
@@ -735,32 +592,8 @@ jobs:
   libc-test-ubuntu:
     name: Libc Test (aarch64, ubuntu)
     # Needs x86_64 musl cross-toolchain for busybox — can't use ARM runner yet.
-    # Fork PRs use a hosted-only label (ubuntu-24.04); other runs can
-    # use any runner with the ubuntu-latest label (hosted or self-hosted).
-    runs-on: ${{ (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository) && 'ubuntu-24.04' || 'ubuntu-latest' }}
-    # Hermetic environment: the ubuntu:24.04 image is identical on
-    # hosted and self-hosted runners (the host only provides a
-    # container runtime), so PR results never depend on a machine's
-    # local setup.
-    container: ubuntu:24.04
-    defaults:
-      run:
-        shell: bash
+    runs-on: ubuntu-latest
     steps:
-      # The ubuntu:24.04 image is minimal: git for checkout/submodules,
-      # curl/wget for the toolchain downloads, build-essential for
-      # build scripts, python3/pkg-config/libssl-dev for the build.
-      - name: Install container tooling
-        run: |
-          apt-get update
-          apt-get install -y --no-install-recommends \
-            ca-certificates git curl wget build-essential \
-            python3 pkg-config libssl-dev file mtools
-          # The workdir is bind-mounted with the host runner user's
-          # ownership, which the container's root does not match:
-          # git (checkout, submodules, and the git_version! proc-macro
-          # that builds run) refuses it as "dubious ownership".
-          git config --global --add safe.directory '*'
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
@@ -781,7 +614,7 @@ jobs:
           key: libc-aarch64-ubuntu
 
       - name: Install QEMU and tools
-        run: .github/scripts/ci-apt.sh qemu-system-arm qemu-utils wget
+        run: sudo apt-get update && sudo apt-get install -y qemu-system-arm qemu-utils wget
 
       - name: Build kernel and rootfs
         run: make build CONFIG=busybox.qemu-aarch64 ARCH=aarch64
@@ -792,9 +625,7 @@ jobs:
   libc-test-x86_64:
     name: Libc Test (x86_64)
     # Linux only: macOS musl-cross cache doesn't include x86_64 yet.
-    # Fork PRs use a hosted-only label (ubuntu-24.04); other runs can
-    # use any runner with the ubuntu-latest label (hosted or self-hosted).
-    runs-on: ${{ (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository) && 'ubuntu-24.04' || 'ubuntu-latest' }}
+    runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
         with:
@@ -816,7 +647,7 @@ jobs:
           key: libc-x86_64
 
       - name: Install QEMU and tools
-        run: .github/scripts/ci-apt.sh qemu-system-x86 ovmf qemu-utils wget
+        run: sudo apt-get update && sudo apt-get install -y qemu-system-x86 ovmf qemu-utils wget
 
       - name: Build kernel and rootfs
         run: make build CONFIG=busybox.qemu-x86_64 ARCH=x86_64

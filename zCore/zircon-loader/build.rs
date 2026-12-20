@@ -69,7 +69,6 @@ fn main() {
     } else {
         let target = std::env::var("TARGET").unwrap_or_default();
 
-        // Use prebuilt Fuchsia vDSO for x86_64 if available.
         // Prefer the matching prebuilt Fuchsia vDSO for the target
         // architecture. These carry Fuchsia's fixed VDSO_SYSCALL_*
         // layout and dynsym, which the prebuilt core-tests binaries use
@@ -92,7 +91,6 @@ fn main() {
             let vdso_path = path.canonicalize().unwrap();
             let dst = embed_hashed(&out, &vdso_path);
             println!("cargo:rustc-env=VDSO_BIN={}", dst.display());
-            // aarch64 prebuilt selected
         } else if target.contains("x86_64") {
             panic!(
                 "Prebuilt Fuchsia vDSO not found at {}. \
