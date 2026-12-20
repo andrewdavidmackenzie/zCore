@@ -63,17 +63,15 @@ pub const GICR_QEMU_OFFSET: usize = 0x000A_0000;
 /// Read the pending IRQ from whichever GIC this boot uses.
 pub fn get_irq_num() -> usize {
     #[cfg(feature = "gic-v3")]
-    {
-        if is_gic_v3() {
-            return ::drivers::irq::gic_v3::get_irq_num(0, 0);
-        }
+    if is_gic_v3() {
+        return ::drivers::irq::gic_v3::get_irq_num(0, 0);
     }
     #[cfg(feature = "gic-400")]
     {
         let gic_base = super::gic_base();
         let gicc = phys_to_virt(PhysAddr::new(gic_base + GIC_GICC_OFFSET));
         let gicd = phys_to_virt(PhysAddr::new(gic_base + GIC_GICD_OFFSET));
-        return ::drivers::irq::gic_400::get_irq_num(gicc, gicd);
+        ::drivers::irq::gic_400::get_irq_num(gicc, gicd)
     }
     #[cfg(not(feature = "gic-400"))]
     {
@@ -121,7 +119,9 @@ pub fn init_early() {
     gic.register_handler(TIMER_IRQ_NUM as usize, Box::new(|| {}))
         .ok();
 
-    device_registry::add_device(::drivers::Device::Irq(Arc::new(gic)));
+    // gic_v3::init returns Box<IntController> (deferred-init
+    // compatibility); unwrap it for the Arc.
+    device_registry::add_device(::drivers::Device::Irq(Arc::new(*gic)));
     super::fb_console::write_str("init_early: done\n");
 }
 
