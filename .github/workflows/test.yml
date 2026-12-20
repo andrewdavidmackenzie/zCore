@@ -39,6 +39,11 @@ jobs:
           apt-get install -y --no-install-recommends \
             ca-certificates git curl wget build-essential \
             python3 pkg-config libssl-dev file
+          # The workdir is bind-mounted with the host runner user's
+          # ownership, which the container's root does not match:
+          # git (checkout, and the git_version! proc-macro that builds
+          # run) refuses it as "dubious ownership".
+          git config --global --add safe.directory '*'
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
@@ -89,6 +94,11 @@ jobs:
           apt-get install -y --no-install-recommends \
             ca-certificates git curl wget build-essential \
             python3 pkg-config libssl-dev file
+          # The workdir is bind-mounted with the host runner user's
+          # ownership, which the container's root does not match:
+          # git (checkout, and the git_version! proc-macro that builds
+          # run) refuses it as "dubious ownership".
+          git config --global --add safe.directory '*'
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
@@ -196,14 +206,17 @@ jobs:
       image: ubuntu:24.04
       options: --security-opt label=disable
     steps:
-      # The ubuntu:24.04 image is minimal; the toolchain actions and
-      # build scripts need these.
       - name: Install container tooling
         run: |
           apt-get update
           apt-get install -y --no-install-recommends \
             ca-certificates git curl wget build-essential \
             python3 pkg-config libssl-dev file
+          # The workdir is bind-mounted with the host runner user's
+          # ownership, which the container's root does not match:
+          # git (checkout, and the git_version! proc-macro that builds
+          # run) refuses it as "dubious ownership".
+          git config --global --add safe.directory '*'
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
@@ -444,14 +457,17 @@ jobs:
       image: ubuntu:24.04
       options: --security-opt label=disable
     steps:
-      # The ubuntu:24.04 image is minimal; the toolchain actions and
-      # build scripts need these.
       - name: Install container tooling
         run: |
           apt-get update
           apt-get install -y --no-install-recommends \
             ca-certificates git curl wget build-essential \
             python3 pkg-config libssl-dev file
+          # The workdir is bind-mounted with the host runner user's
+          # ownership, which the container's root does not match:
+          # git (checkout, and the git_version! proc-macro that builds
+          # run) refuses it as "dubious ownership".
+          git config --global --add safe.directory '*'
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
@@ -666,7 +682,8 @@ jobs:
             python3 pkg-config libssl-dev file
           # The workdir is bind-mounted with the host runner user's
           # ownership, which the container's root does not match:
-          # git refuses it as "dubious ownership".
+          # git (checkout, and the git_version! proc-macro that builds
+          # run) refuses it as "dubious ownership".
           git config --global --add safe.directory '*'
       - uses: actions/checkout@v4
         with:
@@ -729,7 +746,8 @@ jobs:
             python3 pkg-config libssl-dev file
           # The workdir is bind-mounted with the host runner user's
           # ownership, which the container's root does not match:
-          # git refuses it as "dubious ownership".
+          # git (checkout, and the git_version! proc-macro that builds
+          # run) refuses it as "dubious ownership".
           git config --global --add safe.directory '*'
       - uses: actions/checkout@v4
         with:
@@ -964,14 +982,17 @@ jobs:
       image: ubuntu:24.04
       options: --security-opt label=disable
     steps:
-      # The ubuntu:24.04 image is minimal; the toolchain actions and
-      # build scripts need these.
       - name: Install container tooling
         run: |
           apt-get update
           apt-get install -y --no-install-recommends \
             ca-certificates git curl wget build-essential \
             python3 pkg-config libssl-dev file
+          # The workdir is bind-mounted with the host runner user's
+          # ownership, which the container's root does not match:
+          # git (checkout, and the git_version! proc-macro that builds
+          # run) refuses it as "dubious ownership".
+          git config --global --add safe.directory '*'
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
