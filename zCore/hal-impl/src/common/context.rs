@@ -298,6 +298,25 @@ impl UserContext {
                     // then swapgs back. The trapframe's run() will do its
                     // own swapgs to enter user mode.
                     core::arch::asm!(
+                        // The swapgs dance below momentarily loads the
+                        // USER GS base into the current GS while still
+                        // in kernel mode. An interrupt in that window is
+                        // dispatched by trap.S's `__from_kernel` path,
+                        // which does NOT swapgs, so the handler runs
+                        // with the user GS base and every per-CPU `gs:`
+                        // access (lock-depth slots at gs:0x14, TSS
+                        // scratch at gs:4/12) faults with an
+                        // unresolvable kernel page fault that
+                        // re-faults inside the ktrap dumper (the
+                        // gs:0x14 ktrap storm observed under KVM:
+                        // interrupts fire at hardware speed there and
+                        // hit the 3-instruction window far more often
+                        // than under TCG). Bracket the dance with
+                        // interrupt-disable, mirroring the cli that
+                        // protects the matching swapgs window in
+                        // trapframe's `syscall_return`.
+                        "pushfq",
+                        "cli",
                         "xor eax, eax",
                         "mov ds, ax",
                         "mov es, ax",
@@ -307,8 +326,8 @@ impl UserContext {
                         "mov gs, ax",
                         // Restore: swapgs puts kernel GS base back in GS_BASE
                         "swapgs",
+                        "popfq",
                         out("eax") _,
-                        options(nostack),
                     );
                 }
                 // Load user debug registers (DR0-DR3, DR6, DR7) into
