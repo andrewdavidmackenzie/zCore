@@ -10,3 +10,12 @@ description = "Helper tool to create x86_64 bootable disk images"
 # now in compiler_builtins (rust nightly 2026-09-15+).
 bootloader = { version = "0.11", default-features = false, features = ["uefi"] }
 anyhow = "1"
+
+[patch.crates-io]
+# zCore #1062: boot headless when the GOP is Blt-only (OVMF's
+# virtio-gpu GOP exposes no linear framebuffer). The upstream
+# bootloader panics ("Cannot access the framebuffer in a Blt-only
+# mode"); the vendored fork skips the framebuffer instead. The local
+# `uefi/` directory inside the vendored crate activates its local-app
+# build path (see the crate's build.rs).
+bootloader = { path = "../../vendor/bootloader/bootloader-0.11.17" }
