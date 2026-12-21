@@ -27,10 +27,16 @@ pub use hal::{TrapReason, UserContextField};
 
 cfg_if! {
     if #[cfg(not(feature = "libos"))] {
-        pub const TIMER_INTERRUPT_VEC: usize = crate::timer_interrupt_vector();
+        /// Timer interrupt vector; runtime-selected because a hypervisor
+        /// (HVF) forces the virtual timer (different PPI: 27 vs 30).
+        pub fn timer_interrupt_vec() -> usize {
+            crate::timer_interrupt_vector()
+        }
     } else {
         /// Dummy value -- libos mode has no hardware timer interrupts.
-        pub const TIMER_INTERRUPT_VEC: usize = usize::MAX;
+        pub fn timer_interrupt_vec() -> usize {
+            usize::MAX
+        }
     }
 }
 

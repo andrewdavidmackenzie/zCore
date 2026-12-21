@@ -1,0 +1,37 @@
+# QEMU aarch64 virt machine
+#
+# Standard QEMU virtual machine with PL011 UART, GIC-400, VirtIO block.
+# Used for development and CI testing.
+
+arch = "aarch64"
+# Number of vCPUs this board presents at runtime; the source of truth for
+# -smp (the Makefile, CI and harnesses derive it from here and must not
+# override it). The kernel's compiled per-CPU capacity, ZCORE_MAX_CPUS, is
+# derived from this value at build time to save kernel space and must be
+# >= the runtime -smp. 8 vCPUs currently panics early on aarch64 (see the
+# #523 "SMP=8" phase), so the board uses 4 until that is fixed.
+cores = 1
+linker-script = "zCore/hal-impl/src/bare/arch/aarch64/platform/linker.ld"
+drivers = ["pl011-uart", "gic-v3"]
+# The prebuilt Fuchsia core-tests-standalone binary is dynamically
+# linked (PT_INTERP + ld.so.1); the loader needs dynamic-linking.
+features = ["dynamic-linking"]
+boot-method = "raw"
+default-product = "busybox"
+
+[qemu]
+machine = "virt,highmem-ecam=off"
+cpu = "cortex-a72"
+memory = "2G"
+
+# Rustc target specification.
+# These fields are written to a JSON file at build time and passed
+# to rustc via --target.
+[rustc-target]
+llvm-target = "aarch64-unknown-linux-gnu"
+data-layout = "e-m:e-p270:32:32-p271:32:32-p272:64:64-i8:8:32-i16:16:32-i64:64-i128:128-n32:64-S128-Fn32"
+features = "+strict-align,+neon,+fp-armv8"
+max-atomic-width = 128
+relocation-model = "static"
+target-pointer-width = 64
+disable-redzone = true

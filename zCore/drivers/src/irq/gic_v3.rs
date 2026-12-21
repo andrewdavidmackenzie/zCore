@@ -90,11 +90,17 @@ impl IntController {
     pub fn init_gicd(&mut self) {
         // Disable distributor
         self.gicd.write32(GICD_CTLR, 0);
+        lock::early_error("\n[gicv3] gicd: disabled\n");
 
         // Read number of interrupt lines
         let typer = self.gicd.read32(GICD_TYPER);
         self.nirqs = ((typer & 0x1f) + 1) * 32;
+        lock::early_error_fmt(format_args!(
+            "\n[gicv3] gicd: typer={:#x} nirqs={}\n",
+            typer, self.nirqs
+        ));
 
+        lock::early_error("\n[gicv3] gicd: configuring lines\n");
         // Set all SPIs to Group 1 (non-secure)
         for irq in (32..self.nirqs as usize).step_by(32) {
             self.gicd
@@ -130,6 +136,7 @@ impl IntController {
             self.gicd.write64(GICD_IROUTER + irq * 8, affinity);
         }
 
+        lock::early_error("\n[gicv3] gicd: enabling\n");
         // Enable distributor with ARE, Group 1A, Group 1NS
         self.gicd.write32(
             GICD_CTLR,
@@ -150,11 +157,12 @@ impl IntController {
             }
         }
 
+        // Disable every SGI/PPI first: reset/previous state must not
+        // deliver an interrupt before the caller has installed handlers
+        // and the CPU interface is activated.
+        self.gicr.write32(GICR_ICENABLER0, 0xFFFF_FFFF);
         // Set SGIs/PPIs (0-31) to Group 1
         self.gicr.write32(GICR_IGROUPR0, 0xFFFF_FFFF);
-
-        // Enable all SGIs/PPIs
-        self.gicr.write32(GICR_ISENABLER0, 0xFFFF_FFFF);
 
         // Set SGI/PPI priorities to default
         for i in (0..32).step_by(4) {
@@ -172,12 +180,23 @@ impl IntController {
         }
     }
 
+    /// Enable the CPU interface (PMR + Group 1). Separate from `init` so
+    /// callers can register IRQ handlers before any interrupt can fire.
+    pub fn activate(&self) {
+        self.init_cpu_interface();
+    }
+
     /// Initialize all phases in sequence.
     fn init(&mut self) {
+        log::error!("gicv3: sre");
         self.init_sre();
+        log::error!("gicv3: gicd");
         self.init_gicd();
+        log::error!("gicv3: gicr");
         self.init_gicr();
+        log::error!("gicv3: cpuif");
         self.init_cpu_interface();
+        log::error!("gicv3: phases done");
     }
 
     pub fn irq_enable(&self, irq: u32) {
@@ -385,12 +404,34 @@ impl IrqScheme for IntController {
 /// and `[gicr_base, gicr_base + GICR_SIZE)` as device memory — the
 /// board's `vm.rs` does this with these exact size constants before
 /// driver init runs.
-pub unsafe fn init(gicd_base: usize, gicr_base: usize) -> IntController {
+pub unsafe fn init(gicd_base: usize, gicr_base: usize) -> alloc::boxed::Box<IntController> {
     let gicd = RegBlock::new(gicd_base, GICD_SIZE);
     let gicr = RegBlock::new(gicr_base, GICR_SIZE);
     let mut controller = IntController::new(gicd, gicr);
     controller.init();
-    controller
+    alloc::boxed::Box::new(controller)
+}
+
+/// Initialize the distributor/redistributor but leave the CPU interface
+/// masked (Group 1 disabled). Call `activate()` after handlers are set up.
+pub unsafe fn init_deferred(
+    gicd_base: usize,
+    gicr_base: usize,
+) -> alloc::boxed::Box<IntController> {
+    let gicd = RegBlock::new(gicd_base, GICD_SIZE);
+    let gicr = RegBlock::new(gicr_base, GICR_SIZE);
+    lock::early_error("\n[gicv3] before new\n");
+    let mut controller = IntController::new(gicd, gicr);
+    lock::early_error("\n[gicv3] after new\n");
+    lock::early_error("\n[gicv3] before sre\n");
+    controller.init_sre();
+    lock::early_error("\n[gicv3] after sre\n");
+    log::error!("gicv3: deferred gicd");
+    controller.init_gicd();
+    log::error!("gicv3: deferred gicr");
+    controller.init_gicr();
+    log::error!("gicv3: deferred done");
+    alloc::boxed::Box::new(controller)
 }
 
 /// Read the pending IRQ number from ICC_IAR1_EL1.

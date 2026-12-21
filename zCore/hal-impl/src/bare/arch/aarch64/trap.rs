@@ -1,9 +1,4 @@
-use crate::PhysAddr;
 use crate::{Info, Kind, MMUFlags, Source};
-#[cfg(feature = "gic-400")]
-use ::drivers::irq::gic_400::get_irq_num;
-#[cfg(feature = "gic-v3")]
-use ::drivers::irq::gic_v3::get_irq_num;
 use cortex_a::registers::FAR_EL1;
 use hal::TrapReason;
 use tock_registers::interfaces::Readable;
@@ -64,15 +59,7 @@ pub fn trap_reason_from(esr: usize) -> TrapReason {
             Syndrome::PCAlignmentFault | Syndrome::SpAlignmentFault => TrapReason::UnalignedAccess,
             _ => TrapReason::GeneralFault(esr as usize),
         },
-        Kind::Irq => TrapReason::Interrupt({
-            use crate::hal_fn::mem::phys_to_virt;
-            let gic_base = super::gic_base();
-            let (gicc, gicd) = (
-                phys_to_virt(PhysAddr::new(gic_base + super::drivers::GIC_GICC_OFFSET)),
-                phys_to_virt(PhysAddr::new(gic_base + super::drivers::GIC_GICD_OFFSET)),
-            );
-            get_irq_num(gicc, gicd)
-        }),
+        Kind::Irq => TrapReason::Interrupt(super::drivers::get_irq_num()),
         _ => TrapReason::GeneralFault(esr as usize),
     }
 }
@@ -89,12 +76,7 @@ pub extern "C" fn trap_handler(tf: &mut TrapFrame) {
             sync_handler(tf);
         }
         Kind::Irq | Kind::Fiq => {
-            use crate::hal_fn::mem::phys_to_virt;
-            let gic_base = super::gic_base();
-            let irq_num = get_irq_num(
-                phys_to_virt(PhysAddr::new(gic_base + super::drivers::GIC_GICC_OFFSET)),
-                phys_to_virt(PhysAddr::new(gic_base + super::drivers::GIC_GICD_OFFSET)),
-            );
+            let irq_num = super::drivers::get_irq_num();
             crate::interrupt::handle_irq(irq_num);
             // Timer IRQ: expire deadline wakeups and preempt the executor,
             // matching what riscv64 and x86_64 do in their trap handlers.

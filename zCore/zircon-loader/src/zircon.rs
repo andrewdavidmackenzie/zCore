@@ -1216,7 +1216,7 @@ async fn handler_user_trap(
             // this task until after scanning new notifications, ensuring
             // newly-spawned child threads get a chance to run first.
             // Other interrupts use regular yield_now (self-wake).
-            if vector == hal_impl::context::TIMER_INTERRUPT_VEC {
+            if vector == hal_impl::context::timer_interrupt_vec() {
                 hal_impl::thread::preempt_yield().await;
             } else {
                 hal_impl::thread::yield_now().await;

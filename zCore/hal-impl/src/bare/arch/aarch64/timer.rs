@@ -33,12 +33,42 @@ fn duration_to_cntpct(d: Duration) -> u64 {
 /// Writes the absolute comparator value (CVAL) so the timer fires
 /// when the counter reaches the deadline. If the deadline is in the
 /// past, the timer fires immediately.
+/// Whether to use the virtual timer. Selected by the `timer=virtual`
+/// kernel command line (needed under a hypervisor, where EL1 physical timer
+/// writes trap); hardware boards always use it. Default is the physical
+/// timer, which is required on bare-metal EL1 with no EL2 (CNTV_* is
+/// undefined there).
+pub fn using_virtual_timer() -> bool {
+    #[cfg(any(feature = "board-raspi400", feature = "board-jollac2"))]
+    {
+        true
+    }
+    #[cfg(not(any(feature = "board-raspi400", feature = "board-jollac2")))]
+    {
+        VIRTUAL_TIMER.load(core::sync::atomic::Ordering::Relaxed)
+    }
+}
+
+/// Enable the virtual timer for this boot (from `timer=virtual`).
+pub fn set_virtual_timer() {
+    #[cfg(not(any(feature = "board-raspi400", feature = "board-jollac2")))]
+    {
+        // See using_virtual_timer: the flag lives in that function's scope,
+        // so store through a module-level atomic instead.
+        VIRTUAL_TIMER.store(true, core::sync::atomic::Ordering::Relaxed);
+    }
+}
+
+#[cfg(not(any(feature = "board-raspi400", feature = "board-jollac2")))]
+static VIRTUAL_TIMER: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
+
 pub fn set_oneshot_timer(deadline: Duration) {
     let cval = duration_to_cntpct(deadline);
-    #[cfg(any(feature = "board-raspi400", feature = "board-jollac2"))]
-    CNTV_CVAL_EL0.set(cval);
-    #[cfg(not(any(feature = "board-raspi400", feature = "board-jollac2")))]
-    CNTP_CVAL_EL0.set(cval);
+    if using_virtual_timer() {
+        CNTV_CVAL_EL0.set(cval);
+    } else {
+        CNTP_CVAL_EL0.set(cval);
+    }
 }
 
 pub fn init() {
@@ -56,28 +86,14 @@ pub fn init() {
         core::arch::asm!("msr cntkctl_el1, {}", in(reg) cntkctl);
     }
 
-    #[cfg(feature = "board-jollac2")]
-    {
+    if using_virtual_timer() {
         CNTV_CTL_EL0.write(CNTV_CTL_EL0::ENABLE::SET);
         set_oneshot_timer(backstop);
         info!(
             "timer: virtual timer enabled (one-shot), CNTFRQ={}",
             CNTFRQ_EL0.get()
         );
-    }
-
-    #[cfg(feature = "board-raspi400")]
-    {
-        CNTV_CTL_EL0.write(CNTV_CTL_EL0::ENABLE::SET);
-        set_oneshot_timer(backstop);
-        info!(
-            "timer: virtual timer enabled (one-shot), CNTFRQ={}",
-            CNTFRQ_EL0.get()
-        );
-    }
-
-    #[cfg(not(any(feature = "board-raspi400", feature = "board-jollac2")))]
-    {
+    } else {
         CNTP_CTL_EL0.write(CNTP_CTL_EL0::ENABLE::SET);
         set_oneshot_timer(backstop);
     }
