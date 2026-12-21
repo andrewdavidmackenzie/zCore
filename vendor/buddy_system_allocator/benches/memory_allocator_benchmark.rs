@@ -10,9 +10,47 @@ use std::time::Duration;
 
 use alloc::alloc::GlobalAlloc;
 use alloc::alloc::Layout;
-use buddy_system_allocator::LockedHeap;
+use buddy_system_allocator::Heap;
 use criterion::{Criterion, black_box, criterion_group, criterion_main};
 use rand::{Rng, SeedableRng};
+use std::ptr::NonNull;
+use std::sync::Mutex;
+
+/// The crate no longer ships a locked `GlobalAlloc` wrapper, so the
+/// benchmark defines its own around the unsynchronized `Heap`.
+pub struct LockedHeap<const ORDER: usize>(Mutex<Heap<ORDER>>);
+
+impl<const ORDER: usize> LockedHeap<ORDER> {
+    pub const fn new() -> Self {
+        LockedHeap(Mutex::new(Heap::<ORDER>::new()))
+    }
+}
+
+impl<const ORDER: usize> core::ops::Deref for LockedHeap<ORDER> {
+    type Target = Mutex<Heap<ORDER>>;
+
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
+}
+
+unsafe impl<const ORDER: usize> GlobalAlloc for LockedHeap<ORDER> {
+    unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
+        match self.0.lock().unwrap().alloc(layout) {
+            Ok(allocation) => allocation.as_ptr(),
+            Err(()) => core::ptr::null_mut(),
+        }
+    }
+
+    unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
+        unsafe {
+            self.0
+                .lock()
+                .unwrap()
+                .dealloc(NonNull::new_unchecked(ptr), layout)
+        }
+    }
+}
 
 const SMALL_SIZE: usize = 8;
 const LARGE_SIZE: usize = 1024 * 1024; // 1M
@@ -162,10 +200,11 @@ static HEAP_ALLOCATOR: LockedHeap<ORDER> = LockedHeap::<ORDER>::new();
 /// rather than in `fn main()`. We need `ctor` to do this.
 #[ctor]
 fn init_heap() {
-    let heap_start = unsafe { HEAP.as_ptr() as usize };
+    let heap_start = (&raw const HEAP).addr();
     unsafe {
         HEAP_ALLOCATOR
             .lock()
+            .unwrap()
             .init(heap_start, HEAP_BLOCK * MACHINE_ALIGN);
     }
 }

@@ -7,31 +7,56 @@ An (almost) drop-in replacement for [phil-opp/linked-list-allocator](https://git
 
 ## Usage
 
-To use buddy_system_allocator for global allocator:
+The crate provides the unsynchronized [`Heap`]. To use it as a global
+allocator, wrap it in a lock of your own choosing and implement
+[`GlobalAlloc`] yourself:
 
 ```rust
-use buddy_system_allocator::LockedHeap;
+use buddy_system_allocator::Heap;
+use core::alloc::{GlobalAlloc, Layout};
+use core::ptr::NonNull;
+use std::sync::Mutex;
+
+struct LockedHeap<const ORDER: usize>(Mutex<Heap<ORDER>>);
+
+impl<const ORDER: usize> LockedHeap<ORDER> {
+    const fn new() -> Self {
+        LockedHeap(Mutex::new(Heap::<ORDER>::new()))
+    }
+}
+
+unsafe impl<const ORDER: usize> GlobalAlloc for LockedHeap<ORDER> {
+    unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
+        match self.0.lock().unwrap().alloc(layout) {
+            Ok(allocation) => allocation.as_ptr(),
+            Err(()) => core::ptr::null_mut(),
+        }
+    }
+
+    unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
+        unsafe { self.0.lock().unwrap().dealloc(NonNull::new_unchecked(ptr), layout) }
+    }
+}
 
 #[global_allocator]
-static HEAP_ALLOCATOR: LockedHeap<32> = LockedHeap::empty();
+static HEAP_ALLOCATOR: LockedHeap<32> = LockedHeap::new();
 ```
 
 To initialize the allocator:
 
 ```rust
 unsafe {
-    HEAP_ALLOCATOR.lock().init(heap_start, heap_size);
+    HEAP_ALLOCATOR.lock().unwrap().init(heap_start, heap_size);
     // or
-    HEAP_ALLOCATOR.lock().add_to_heap(heap_start, heap_end);
+    HEAP_ALLOCATOR.lock().unwrap().add_to_heap(heap_start, heap_end);
 }
 ```
 
-You can also use `FrameAllocator` and `LockedHeapWithRescue`, see their documentation for usage.
+You can also use `FrameAllocator`, see its documentation for usage.
 
 ## Features
 
-- **`alloc`** (default): Provide `FrameAllocator` and `LockedFrameAllocator`, which depend on a
-  global allocator.
+- **`alloc`** (default): Provide `FrameAllocator`, which depends on a global allocator.
 
 [`GlobalAlloc`]: https://doc.rust-lang.org/nightly/core/alloc/trait.GlobalAlloc.html
 
