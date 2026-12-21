@@ -39,7 +39,6 @@ pub type TicketMutexGuard<'a, T> = InterruptSpinLockGuard<'a, T>;
 pub struct InterruptSpinLockGuard<'a, T: ?Sized + 'a> {
     next_serving: &'a AtomicUsize,
     holder_cpu: &'a AtomicUsize,
-    ticket: usize,
     data: &'a mut T,
     /// Whether interrupts were enabled before this lock was acquired.
     irq_was_enabled: crate::interrupt::IrqState,
@@ -118,7 +117,6 @@ impl<T: ?Sized> TicketMutex<T> {
         InterruptSpinLockGuard {
             next_serving: &self.next_serving,
             holder_cpu: &self.holder_cpu,
-            ticket,
             // SAFETY: this ticket was served by the acquire loop —
             // exclusive holder until the guard releases it.
             data: unsafe { &mut *self.data.get() },
@@ -138,13 +136,12 @@ impl<T: ?Sized> TicketMutex<T> {
                     None
                 }
             });
-        if let Ok(ticket) = ticket {
+        if ticket.is_ok() {
             self.holder_cpu
                 .store(crate::mutex::current_cpu(), Ordering::Relaxed);
             Some(InterruptSpinLockGuard {
                 next_serving: &self.next_serving,
                 holder_cpu: &self.holder_cpu,
-                ticket,
                 // SAFETY: the ticket fetch_add found the lock
                 // uncontended — exclusive holder.
                 data: unsafe { &mut *self.data.get() },
