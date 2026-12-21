@@ -4,6 +4,11 @@ use core::alloc::Layout;
 use core::cmp::{max, min};
 use core::ops::Range;
 
+#[cfg(feature = "use_spin")]
+use core::ops::Deref;
+#[cfg(feature = "use_spin")]
+use spin::Mutex;
+
 /// A frame allocator that uses buddy system, requiring a global allocator.
 ///
 /// The max order of the allocator is determined by the const generic parameter `ORDER` (`MAX_ORDER = ORDER - 1`).
@@ -210,5 +215,43 @@ impl<const ORDER: usize> FrameAllocator<ORDER> {
 impl<const ORDER: usize> Default for FrameAllocator<ORDER> {
     fn default() -> Self {
         Self::new()
+    }
+}
+
+/// A locked version of `FrameAllocator`
+///
+/// # Usage
+///
+/// Create a locked frame allocator and add frames to it:
+/// ```
+/// use buddy_system_allocator::*;
+/// // Notice that the max order is `ORDER - 1`.
+/// let mut frame = LockedFrameAllocator::<33>::new();
+/// assert!(frame.lock().alloc(1).is_none());
+///
+/// frame.lock().add_frame(0, 3);
+/// let num = frame.lock().alloc(1);
+/// assert_eq!(num, Some(2));
+/// let num = frame.lock().alloc(2);
+/// assert_eq!(num, Some(0));
+/// ```
+#[cfg(feature = "use_spin")]
+#[derive(Default)]
+pub struct LockedFrameAllocator<const ORDER: usize = 33>(Mutex<FrameAllocator<ORDER>>);
+
+#[cfg(feature = "use_spin")]
+impl<const ORDER: usize> LockedFrameAllocator<ORDER> {
+    /// Creates an empty frame allocator.
+    pub const fn new() -> Self {
+        Self(Mutex::new(FrameAllocator::new()))
+    }
+}
+
+#[cfg(feature = "use_spin")]
+impl<const ORDER: usize> Deref for LockedFrameAllocator<ORDER> {
+    type Target = Mutex<FrameAllocator<ORDER>>;
+
+    fn deref(&self) -> &Mutex<FrameAllocator<ORDER>> {
+        &self.0
     }
 }

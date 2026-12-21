@@ -23,6 +23,10 @@ PROMPT_PATTERN='/ # '
 source "$(dirname "$0")/get-target-cores.sh"
 CORES=$(get_target_cores "$BOARD")
 
+# Auto-detect KVM/HVF acceleration (falls back to TCG).
+QEMU_ACCEL_CPU=""
+source "$(dirname "$0")/qemu-accel.sh" "$ARCH"
+
 # Resolve the rootfs image for the selection's product manifest.
 ROOTFS_IMG=$(cargo xtask rootfs-image -m "$CONFIG" --print-path)
 
@@ -30,10 +34,18 @@ case "$ARCH" in
   aarch64)
     KERNEL="$KERNEL_DIR/kernel.bin"
     IMAGE="$ROOTFS_IMG"
+    # When accelerating (KVM/HVF) the CPU must be "host"; TCG uses the
+    # emulated cortex-a72 for reproducibility.
+    if [ -n "${QEMU_ACCEL_CPU:-}" ]; then
+      CPU_ARG=(-cpu "$QEMU_ACCEL_CPU")
+    else
+      CPU_ARG=(-cpu cortex-a72)
+    fi
     QEMU_CMD=(
       qemu-system-aarch64
+      $QEMU_ACCEL
       -m 2G -display none -no-reboot -nographic
-      -machine virt -cpu cortex-a72 -smp "$CORES"
+      -machine virt "${CPU_ARG[@]}" -smp "$CORES"
       -kernel "$KERNEL"
       -serial mon:stdio
       -initrd "$IMAGE"
