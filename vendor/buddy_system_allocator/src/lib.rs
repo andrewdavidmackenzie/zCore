@@ -4,14 +4,23 @@
 #[macro_use]
 extern crate std;
 
+#[cfg(feature = "use_spin")]
+extern crate spin;
+
 #[cfg(feature = "alloc")]
 extern crate alloc;
 
+#[cfg(feature = "use_spin")]
+use core::alloc::GlobalAlloc;
 use core::alloc::Layout;
 use core::cmp::{max, min};
 use core::fmt;
 use core::mem::size_of;
+#[cfg(feature = "use_spin")]
+use core::ops::Deref;
 use core::ptr::NonNull;
+#[cfg(feature = "use_spin")]
+use spin::Mutex;
 
 #[cfg(feature = "alloc")]
 mod frame;
@@ -244,6 +253,131 @@ impl<const ORDER: usize> fmt::Debug for Heap<ORDER> {
             .field("allocated", &self.allocated)
             .field("total", &self.total)
             .finish()
+    }
+}
+
+/// A locked version of `Heap`
+///
+/// # Usage
+///
+/// Create a locked heap and add a memory region to it:
+/// ```
+/// use buddy_system_allocator::*;
+/// # use core::mem::size_of;
+/// // The max order of the buddy system is `ORDER - 1`.
+/// // For example, to create a heap with a maximum block size of 2^32 bytes,
+/// // you should define the heap with `ORDER = 33`.
+/// let mut heap = LockedHeap::<33>::new();
+/// # let space: [usize; 100] = [0; 100];
+/// # let begin: usize = space.as_ptr() as usize;
+/// # let end: usize = begin + 100 * size_of::<usize>();
+/// # let size: usize = 100 * size_of::<usize>();
+/// unsafe {
+///     heap.lock().init(begin, size);
+///     // or
+///     heap.lock().add_to_heap(begin, end);
+/// }
+/// ```
+#[cfg(feature = "use_spin")]
+#[derive(Default)]
+pub struct LockedHeap<const ORDER: usize>(Mutex<Heap<ORDER>>);
+
+#[cfg(feature = "use_spin")]
+impl<const ORDER: usize> LockedHeap<ORDER> {
+    /// Creates an empty heap
+    pub const fn new() -> Self {
+        LockedHeap(Mutex::new(Heap::<ORDER>::new()))
+    }
+
+    /// Creates an empty heap
+    pub const fn empty() -> Self {
+        LockedHeap(Mutex::new(Heap::<ORDER>::new()))
+    }
+}
+
+#[cfg(feature = "use_spin")]
+impl<const ORDER: usize> Deref for LockedHeap<ORDER> {
+    type Target = Mutex<Heap<ORDER>>;
+
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
+}
+
+#[cfg(feature = "use_spin")]
+unsafe impl<const ORDER: usize> GlobalAlloc for LockedHeap<ORDER> {
+    unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
+        self.0
+            .lock()
+            .alloc(layout)
+            .ok()
+            .map_or(core::ptr::null_mut(), |allocation| allocation.as_ptr())
+    }
+
+    unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
+        unsafe { self.0.lock().dealloc(NonNull::new_unchecked(ptr), layout) }
+    }
+}
+
+/// A locked version of `Heap` with rescue before oom
+///
+/// # Usage
+///
+/// Create a locked heap:
+/// ```
+/// use buddy_system_allocator::*;
+/// let heap = LockedHeapWithRescue::new(|heap: &mut Heap<33>, layout: &core::alloc::Layout| {});
+/// ```
+///
+/// Before oom, the allocator will try to call rescue function and try for one more time.
+#[cfg(feature = "use_spin")]
+pub struct LockedHeapWithRescue<const ORDER: usize> {
+    inner: Mutex<Heap<ORDER>>,
+    rescue: fn(&mut Heap<ORDER>, &Layout),
+}
+
+#[cfg(feature = "use_spin")]
+impl<const ORDER: usize> LockedHeapWithRescue<ORDER> {
+    /// Creates an empty heap
+    pub const fn new(rescue: fn(&mut Heap<ORDER>, &Layout)) -> Self {
+        LockedHeapWithRescue {
+            inner: Mutex::new(Heap::<ORDER>::new()),
+            rescue,
+        }
+    }
+}
+
+#[cfg(feature = "use_spin")]
+impl<const ORDER: usize> Deref for LockedHeapWithRescue<ORDER> {
+    type Target = Mutex<Heap<ORDER>>;
+
+    fn deref(&self) -> &Self::Target {
+        &self.inner
+    }
+}
+
+#[cfg(feature = "use_spin")]
+unsafe impl<const ORDER: usize> GlobalAlloc for LockedHeapWithRescue<ORDER> {
+    unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
+        let mut inner = self.inner.lock();
+        match inner.alloc(layout) {
+            Ok(allocation) => allocation.as_ptr(),
+            Err(_) => {
+                (self.rescue)(&mut inner, &layout);
+                inner
+                    .alloc(layout)
+                    .ok()
+                    .map_or(core::ptr::null_mut(), |allocation| allocation.as_ptr())
+            }
+        }
+    }
+
+    unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
+        unsafe {
+            self.inner
+                .lock()
+                .dealloc(NonNull::new_unchecked(ptr), layout)
+        }
     }
 }
 
