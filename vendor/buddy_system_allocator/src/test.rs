@@ -1,8 +1,6 @@
 use crate::FrameAllocator;
 use crate::Heap;
-use crate::LockedHeapWithRescue;
 use crate::linked_list;
-use core::alloc::GlobalAlloc;
 use core::alloc::Layout;
 use core::mem::size_of;
 
@@ -88,19 +86,6 @@ fn test_heap_oom() {
             .is_err()
     );
     assert!(heap.alloc(Layout::from_size_align(1, 1).unwrap()).is_ok());
-}
-
-#[test]
-fn test_heap_oom_rescue() {
-    const SPACE_SIZE: usize = 100;
-    static mut SPACE: [usize; 100] = [0; SPACE_SIZE];
-    let heap = LockedHeapWithRescue::new(|heap: &mut Heap<32>, _layout: &Layout| unsafe {
-        heap.init(&raw mut SPACE as usize, SPACE_SIZE);
-    });
-
-    unsafe {
-        assert!(heap.alloc(Layout::from_size_align(1, 1).unwrap()) as usize != 0);
-    }
 }
 
 #[test]

@@ -263,7 +263,8 @@ async fn handle_user_trap(thread: &CurrentThread, mut ctx: Box<UserContext>) -> 
     match reason {
         TrapReason::Interrupt(vector) => {
             hal_impl::interrupt::handle_irq(vector);
-            if !hal_impl::platform::is_hosted() && vector == hal_impl::context::TIMER_INTERRUPT_VEC
+            if !hal_impl::platform::is_hosted()
+                && vector == hal_impl::context::timer_interrupt_vec()
             {
                 hal_impl::thread::yield_now().await;
             }

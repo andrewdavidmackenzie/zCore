@@ -57,3 +57,29 @@ if ! grep -qF "sha256 \"$EXPECTED_SHA\"" "$FORMULA"; then
     exit 1
 fi
 echo "patch-musl-cross: config.sub mirror verified ($EXPECTED_SHA)"
+
+# Also rewrite the big tarball URLs away from ftgmirror.gnu.org.
+# Why: ftgmirror.gnu.org redirects to a per-request CDN edge
+# (frequently mirrors.kernel.org), which from GitHub's macOS runners
+# has had repeated SSL verification failures and connection resets —
+# 5 lane failures in one day (Bare-metal macOS + kernel-headers
+# fallback). ftp.gnu.org is the same content from the GNU project's
+# own server, no redirect hop.
+FTPMIRROR_OLD='https://ftpmirror.gnu.org/gnu/'
+FTPMIRROR_NEW='https://ftp.gnu.org/gnu/'
+FORMULA="$FORMULA" FTPMIRROR_OLD="$FTPMIRROR_OLD" FTPMIRROR_NEW="$FTPMIRROR_NEW" \
+python3 - <<'PY'
+import os
+import pathlib
+
+path = pathlib.Path(os.environ["FORMULA"])
+old = os.environ["FTPMIRROR_OLD"]
+new = os.environ["FTPMIRROR_NEW"]
+text = path.read_text()
+count = text.count(old)
+if count > 0:
+    path.write_text(text.replace(old, new))
+    print(f"patch-musl-cross: rewrote {count} ftgmirror.gnu.org URL(s) to ftp.gnu.org")
+else:
+    print("patch-musl-cross: ftgmirror URLs already patched (or absent)")
+PY

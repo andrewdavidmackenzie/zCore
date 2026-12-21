@@ -32,8 +32,6 @@ You can also use `FrameAllocator` and `LockedHeapWithRescue`, see their document
 
 - **`alloc`** (default): Provide `FrameAllocator` and `LockedFrameAllocator`, which depend on a
   global allocator.
-- **`use_spin`** (default): Provide a `LockedHeap` type that implements the [`GlobalAlloc`] trait by
-  using a spinlock.
 
 [`GlobalAlloc`]: https://doc.rust-lang.org/nightly/core/alloc/trait.GlobalAlloc.html
 
