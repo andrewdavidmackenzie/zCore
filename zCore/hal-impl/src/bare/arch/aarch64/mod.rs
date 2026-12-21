@@ -114,6 +114,10 @@ pub fn primary_init_early() {
         INITRD_REGION.init_once_by(Some(PhysAddr::new(start)..PhysAddr::new(end)));
     }
 
+    // Register the lock-free early-console sink before driver init so
+    // lock/GIC bring-up diagnostics can be printed this early (the later
+    // registration in primary_init is too late for it).
+    lock::set_early_error_fn(crate::hal_fn::console::console_write_early);
     drivers::init_early();
 }
 
@@ -150,6 +154,19 @@ fn parse_dtb(dtb_paddr: usize) {
         }
     };
 
+    // Select GICv3 when the machine provides it (QEMU virt with
+    // gic-version=3, e.g. under HVF). The DTB's GIC node compatible string
+    // is the authoritative signal; `gic=v3` in the cmdline overrides.
+    if crate::KCONFIG.dtb_size > 0 {
+        // SAFETY: the DTB lives in the region described by the boot info;
+        // dtb_size bounds the scan.
+        let bytes =
+            unsafe { core::slice::from_raw_parts(dtb_vaddr as *const u8, crate::KCONFIG.dtb_size) };
+        if bytes.windows(11).any(|w| w == b"arm,gic-v3") {
+            drivers::set_gic_v3(true);
+        }
+    }
+
     // Merge DTB bootargs with compile-time cmdline.
     // DTB bootargs take precedence for keys that appear in both;
     // compile-time keys (like LOG=) are appended if not in DTB.
@@ -168,6 +185,12 @@ fn parse_dtb(dtb_paddr: usize) {
         }
         None => KCONFIG.cmdline.to_string(),
     };
+    if cmdline.split_whitespace().any(|t| t == "timer=virtual") {
+        timer::set_virtual_timer();
+    }
+    if cmdline.split_whitespace().any(|t| t == "gic=v3") {
+        drivers::set_gic_v3(true);
+    }
     CMDLINE.init_once_by(cmdline);
 
     // Set initrd region
@@ -311,18 +334,12 @@ pub fn secondary_init() {
     info!("secondary core {} initialized", cpu::cpu_id());
 }
 
-pub const fn timer_interrupt_vector() -> usize {
-    #[cfg(feature = "board-raspi400")]
-    {
+pub fn timer_interrupt_vector() -> usize {
+    if timer::using_virtual_timer() {
+        // Virtual timer PPI 11 = IRQ 27 (boards and any hypervisor).
         27
-    }
-    #[cfg(feature = "board-jollac2")]
-    {
-        // Virtual timer PPI 11 = IRQ 27 (same as Pi 400)
-        27
-    }
-    #[cfg(all(not(feature = "board-raspi400"), not(feature = "board-jollac2")))]
-    {
+    } else {
+        // QEMU virt physical timer PPI 14 = IRQ 30.
         30
     }
 }

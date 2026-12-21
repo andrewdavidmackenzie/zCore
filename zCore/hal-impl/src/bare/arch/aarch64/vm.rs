@@ -4,8 +4,9 @@ use crate::utils::page_table::{GenericPTE, PageTableImpl, PageTableLevel4};
 use crate::MMUFlags;
 use crate::{PhysAddr, VirtAddr, KCONFIG};
 #[cfg(feature = "gic-400")]
+#[cfg(feature = "board-raspi400")]
 use ::drivers::irq::gic_400::{GICC_SIZE, GICD_SIZE};
-#[cfg(feature = "gic-v3")]
+#[cfg(feature = "board-jollac2")]
 use ::drivers::irq::gic_v3::{GICD_SIZE, GICR_SIZE as GICC_SIZE};
 use core::fmt::{Debug, Formatter, Result};
 use cortex_a::registers::*;
@@ -78,18 +79,31 @@ fn init_kernel_page_table() -> PagingResult<PageTable> {
     )?;
     // gic (use the same offsets as drivers.rs)
     let gic_base = super::gic_base();
-    let gicc_offset = super::drivers::GIC_GICC_OFFSET;
-    let gicd_offset = super::drivers::GIC_GICD_OFFSET;
-    map_range(
-        phys_to_virt(PhysAddr::new(gic_base + gicc_offset)),
-        phys_to_virt(PhysAddr::new(gic_base + gicc_offset)) + GICC_SIZE,
-        MMUFlags::READ | MMUFlags::WRITE | MMUFlags::DEVICE,
-    )?;
-    map_range(
-        phys_to_virt(PhysAddr::new(gic_base + gicd_offset)),
-        phys_to_virt(PhysAddr::new(gic_base + gicd_offset)) + GICD_SIZE,
-        MMUFlags::READ | MMUFlags::WRITE | MMUFlags::DEVICE,
-    )?;
+    #[cfg(all(not(feature = "board-raspi400"), not(feature = "board-jollac2")))]
+    {
+        // Cover distributor + all redistributors (GICv2 GICC or GICv3
+        // GICR) with one device mapping. QEMU virt's GIC region is 1 MiB.
+        map_range(
+            phys_to_virt(PhysAddr::new(gic_base)),
+            phys_to_virt(PhysAddr::new(gic_base)) + 0x10_0000,
+            MMUFlags::READ | MMUFlags::WRITE | MMUFlags::DEVICE,
+        )?;
+    }
+    #[cfg(any(feature = "board-raspi400", feature = "board-jollac2"))]
+    {
+        let gicc_offset = super::drivers::GIC_GICC_OFFSET;
+        let gicd_offset = super::drivers::GIC_GICD_OFFSET;
+        map_range(
+            phys_to_virt(PhysAddr::new(gic_base + gicc_offset)),
+            phys_to_virt(PhysAddr::new(gic_base + gicc_offset)) + GICC_SIZE,
+            MMUFlags::READ | MMUFlags::WRITE | MMUFlags::DEVICE,
+        )?;
+        map_range(
+            phys_to_virt(PhysAddr::new(gic_base + gicd_offset)),
+            phys_to_virt(PhysAddr::new(gic_base + gicd_offset)) + GICD_SIZE,
+            MMUFlags::READ | MMUFlags::WRITE | MMUFlags::DEVICE,
+        )?;
+    }
     // virtio_drivers (skip on boards without VirtIO)
     if VIRTIO_BASE != 0 {
         map_range(
@@ -145,6 +159,58 @@ pub fn init() {
         flush_tlb_all();
     }
     info!("kernel page table activated, TTBR0 cleared");
+    // #523 flake probe: verify the kernel PT maps the whole .bss
+    // (heap arena) identity. The ~1-in-3 boot corruption (a spin-lock
+    // reading holder_cpu=4 on a cores=1 board; a translation fault
+    // writing a redzone header near the arena end) would be explained
+    // by wrong/aliased/missing PTEs. Read-only — safe at any time.
+    verify_kernel_bss_mapping(&mut pt);
+}
+
+/// #523 flake probe: walk the [sbss, ebss) range and verify each page
+/// maps to the identity physical frame. Reports the first 16 anomalies
+/// plus a total; a clean boot reports 0.
+fn verify_kernel_bss_mapping(pt: &mut PageTable) {
+    extern "C" {
+        fn sbss();
+        fn ebss();
+    }
+    let start = sbss as *const () as usize;
+    let end = ebss as *const () as usize;
+    let offset = KCONFIG.phys_to_virt_offset;
+    let mut bad: usize = 0;
+    let mut addr = start;
+    while addr < end {
+        match pt.query(addr) {
+            Ok((paddr, _, _)) => {
+                if paddr.0 != addr - offset {
+                    if bad < 16 {
+                        error!(
+                            "[pt-check] {:#x} -> {:#x} (expected {:#x})",
+                            addr,
+                            paddr.0,
+                            addr - offset
+                        );
+                    }
+                    bad += 1;
+                }
+            }
+            Err(e) => {
+                if bad < 16 {
+                    error!("[pt-check] {:#x} unmapped: {:?}", addr, e);
+                }
+                bad += 1;
+            }
+        }
+        addr += 0x1000;
+    }
+    error!(
+        "[pt-check] scanned {:#x}..{:#x} ({} pages), {} anomalies",
+        start,
+        end,
+        (end - start) / 0x1000,
+        bad
+    );
 }
 
 pub fn flush_tlb_all() {
