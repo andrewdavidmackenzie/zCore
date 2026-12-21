@@ -285,6 +285,19 @@ pub trait VMObjectTrait: Sync + Send {
         0
     }
 
+    /// Cumulative offset of this VMO within the nearest non-slice
+    /// ancestor — the VMO that owns the mappings list. Slices register
+    /// their mappings on the owner via `append_mapping`, but the
+    /// mapping's `vmo_offset` stays relative to the SLICE, while
+    /// `VmMapping::range_change` receives page ranges in OWNER
+    /// coordinates (decommit, resize, writeback, COW unmaps). Without
+    /// this translation the intersection misses or mis-targets slice
+    /// mappings, freeing frames under live PTEs — the reads-as-garbage
+    /// corruption family. Returns 0 for non-slice VMOs.
+    fn cumulative_slice_offset(&self) -> usize {
+        0
+    }
+
     /// Unmap pages from all mappings (for writeback_end).
     fn range_change_unmap(&self, _page_idx: usize, _count: usize) {}
 
@@ -680,6 +693,12 @@ impl VmObject {
     /// Get the offset of this VMO within its parent (for slices).
     pub fn get_slice_offset(&self) -> usize {
         self.trait_.slice_offset()
+    }
+
+    /// Cumulative slice offset down to the mappings-list owner (0 for
+    /// non-slice VMOs). See [`VMObjectTrait::cumulative_slice_offset`].
+    pub fn cumulative_slice_offset(&self) -> usize {
+        self.trait_.cumulative_slice_offset()
     }
 
     /// Check if the given page has a committed physical frame.

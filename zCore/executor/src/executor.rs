@@ -10,6 +10,7 @@ use {
 
 use crate::arch::executor_entry;
 use crate::task_collection::TaskCollection;
+use crate::ThreadSlotVal;
 
 #[derive(Debug, PartialEq, Eq)]
 enum ExecutorState {
@@ -34,6 +35,15 @@ pub struct Executor {
     /// downgrading it to a weak executor (which the weak loop would
     /// resume at a context pointing into the consumed stack).
     abandoned: core::sync::atomic::AtomicBool,
+    /// #1062: the current-thread slot value frozen with this stack at
+    /// its last `sched_yield`. A coroutine switch freezes the whole
+    /// kernel stack; without restoring the slot at resume, syscalls
+    /// that continue after a resume run with an EMPTY slot, so
+    /// `try_handle_page_fault` cannot demand-page their user buffers
+    /// and guarded user copies abort with a spurious error (observed:
+    /// fsl::GetKoids returning ZX_KOID_INVALID for a valid handle,
+    /// killing the Flatland display link).
+    saved_thread_slot: spin::Mutex<ThreadSlotVal>,
 }
 
 /// Executor coroutine stack size (128 KiB).
@@ -63,6 +73,7 @@ impl Executor {
             task_id: 0,
             state: ExecutorState::UNUSED,
             abandoned: core::sync::atomic::AtomicBool::new(false),
+            saved_thread_slot: spin::Mutex::new(None),
         }));
 
         pin_executor.init_stack_and_context();
@@ -364,6 +375,19 @@ impl Executor {
 
     pub fn id(&self) -> usize {
         self.id
+    }
+
+    /// #1062: freeze the current-thread slot value with this
+    /// executor's stack (called from `sched_yield` before the
+    /// switch-out).
+    pub fn set_saved_thread_slot(&self, v: ThreadSlotVal) {
+        *self.saved_thread_slot.lock() = v;
+    }
+
+    /// #1062: the slot value frozen at the last `sched_yield`
+    /// (restored when this stack resumes).
+    pub fn saved_thread_slot(&self) -> ThreadSlotVal {
+        self.saved_thread_slot.lock().clone()
     }
 
     pub fn task_id(&self) -> usize {

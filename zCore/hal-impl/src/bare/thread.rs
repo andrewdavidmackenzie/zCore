@@ -178,3 +178,23 @@ hal_fn_impl! {
         }
     }
 }
+
+/// #1062: take (return AND clear) this CPU's current-thread slot —
+/// the executor's `sched_yield` switch-out hook. The slot value is
+/// frozen with the yielding executor's stack and restored at its
+/// resume so post-resume syscalls can still demand-page user buffers.
+pub fn take_current_thread_slot() -> Option<alloc::sync::Arc<dyn core::any::Any + Send + Sync>> {
+    let idx = super::cpu::cpu_index();
+    let t = CURRENT_THREAD[idx].get().clone();
+    *CURRENT_THREAD[idx].get_mut() = None;
+    t
+}
+
+/// #1062: restore this CPU's current-thread slot — the executor's
+/// resume hook (counterpart of [`take_current_thread_slot`]).
+pub fn restore_current_thread_slot(
+    thread: Option<alloc::sync::Arc<dyn core::any::Any + Send + Sync>>,
+) {
+    let idx = super::cpu::cpu_index();
+    *CURRENT_THREAD[idx].get_mut() = thread;
+}

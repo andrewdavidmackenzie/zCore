@@ -277,6 +277,19 @@ impl Pager {
             let is_zero_page = is_src_uncommitted && buf[..chunk].iter().all(|&b| b == 0);
             if is_zero_page {
                 vmo.insert_zero_marker(page_idx);
+                // #967: Fuchsia's userpager dirty-tracks every page,
+                // and pages supplied to a non-TRAP_DIRTY pager are
+                // writable without trapping — they are BORN DIRTY.
+                // Zircon's DetachSource keeps dirty pages and zero
+                // intervals; zCore's decommit_clean_pages was treating
+                // them as clean (no dirty entry) and reclaimed every
+                // supplied page at pager detach, so post-detach
+                // accesses faulted with BAD_STATE (50+ spurious
+                // usercopy aborts per boot across pkg-served
+                // processes). auto_mark_dirty is a no-op for
+                // TRAP_DIRTY VMOs, whose pages stay clean until an
+                // explicit dirty op — matching Zircon.
+                vmo.auto_mark_dirty(page_idx);
             } else {
                 if let Err(e) = vmo.write(dst_off, &buf[..chunk]) {
                     vmo.set_supplying(false);
@@ -286,6 +299,8 @@ impl Pager {
                     }
                     return Err(e);
                 }
+                // #967: see the zero-marker branch above.
+                vmo.auto_mark_dirty(page_idx);
                 crate::vm::VMO_PAGER_PAGES.add(1);
             }
             src_off += chunk;

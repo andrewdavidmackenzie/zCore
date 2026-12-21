@@ -3055,8 +3055,20 @@ impl VmMapping {
             }
         };
         {
-            // offset and len are in page units; convert vmo_offset (bytes) to pages
-            let vmo_offset_pages = inner.vmo_offset / PAGE_SIZE;
+            // offset and len are in page units; convert vmo_offset (bytes) to pages.
+            // Translate by the mapping's cumulative slice offset: slice
+            // mappings register on the OWNER VMO (append_mapping walks
+            // up the slice chain) but store `vmo_offset` relative to
+            // the slice. Intersecting owner-coordinate ranges against
+            // slice-relative offsets missed slice mappings entirely —
+            // decommit/resize/writeback then freed frames under their
+            // live PTEs (reads-as-garbage corruption; e.g. the ZBI
+            // parser's decommit killing flyweights-backed dictionary
+            // data in component_manager). vaddr math below uses
+            // `start - vmo_offset_pages`, which lands back in
+            // mapping-local coordinates.
+            let slice_off_pages = self.vmo.cumulative_slice_offset() / PAGE_SIZE;
+            let vmo_offset_pages = slice_off_pages + inner.vmo_offset / PAGE_SIZE;
             let start = offset.max(vmo_offset_pages);
             let end = (vmo_offset_pages + inner.size / PAGE_SIZE).min(offset + len);
             if !(start..end).is_empty() {

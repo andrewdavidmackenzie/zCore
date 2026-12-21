@@ -1,4 +1,5 @@
 use crate::{executor::Executor, task_collection::*};
+use crate::{set_thread_slot, take_thread_slot};
 
 #[cfg(target_arch = "x86_64")]
 use crate::context::Context;
@@ -855,12 +856,24 @@ pub(crate) fn run_executor(executor_addr: usize) {
 /// switch to runtime, which would select an appropriate executor to run.
 pub fn sched_yield() {
     let runtime = get_current_runtime();
-    if let Some(executor) = runtime.current_executor.as_ref() {
+    if let Some(executor) = runtime.current_executor.clone() {
+        // #1062: freeze the current-thread slot with this stack. The
+        // runtime loop and any other executor that runs while we are
+        // parked must not attribute faults to our thread — and when
+        // this stack resumes (right after the switch below returns),
+        // the slot must be ours again, or syscalls that continue
+        // after the resume cannot demand-page their user buffers
+        // (try_handle_page_fault sees an empty slot and guarded user
+        // copies abort with a spurious error).
+        executor.set_saved_thread_slot(take_thread_slot());
         let executor_cx = executor.context.get_context();
         debug!("switch {} -> idle", executor.id());
         let runtime_cx = runtime.get_context();
         drop(runtime);
         switch(executor_cx, runtime_cx);
+        // Resumed: restore our slot. Fresh executors never reach this
+        // point (their first entry is executor_entry, not a resume).
+        set_thread_slot(executor.saved_thread_slot());
     }
 }
 

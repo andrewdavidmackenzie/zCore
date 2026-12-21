@@ -176,6 +176,14 @@ impl VMObjectTrait for VMObjectSlice {
         self.offset
     }
 
+    fn cumulative_slice_offset(&self) -> usize {
+        // Walk up through nested slices: a slice-of-slice's mappings
+        // reach the root owner through recursive `append_mapping`, so
+        // the full offset chain is needed to translate owner
+        // coordinates into this mapping's frame.
+        self.offset + self.parent.cumulative_slice_offset()
+    }
+
     fn is_contiguous(&self) -> bool {
         self.parent.is_contiguous()
     }
