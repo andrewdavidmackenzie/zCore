@@ -2547,9 +2547,13 @@ impl VmObject {
                 // VMO → try-Mapping → PT path (the #711 path).
                 let mut locked = lock::lockgraph::Locked::new(self);
                 let inner = locked.lock_and::<super::lock_order::VmObjectInnerLock>().0;
+                // Wrapper-local loop: translate to OWNER coordinates for
+                // range_change (see invalidate_mappings for the rationale).
+                let owner_start_page =
+                    start_page + self.trait_.cumulative_slice_offset() / PAGE_SIZE;
                 for map_weak in inner.mappings.iter() {
                     if let Some(map) = map_weak.upgrade() {
-                        map.range_change(start_page, removed_pages, RangeChangeOp::Unmap);
+                        map.range_change(owner_start_page, removed_pages, RangeChangeOp::Unmap);
                     }
                 }
             }
@@ -2655,9 +2659,16 @@ impl VmObject {
         let inner = locked.lock_and::<super::lock_order::VmObjectInnerLock>().0;
         let start_page = offset / PAGE_SIZE;
         let page_count = len / PAGE_SIZE;
+        // `inner.mappings` holds mappings registered directly against
+        // THIS wrapper (slices register in both their own and the
+        // owner's list — see append_mapping), so the offsets here are
+        // WRAPPER-LOCAL. range_change now expects OWNER coordinates
+        // (it translates by the mapping's cumulative slice offset), so
+        // translate by this wrapper's own cumulative offset first.
+        let owner_start_page = start_page + self.trait_.cumulative_slice_offset() / PAGE_SIZE;
         for mapping_weak in &inner.mappings {
             if let Some(mapping) = mapping_weak.upgrade() {
-                mapping.range_change(start_page, page_count, RangeChangeOp::Unmap);
+                mapping.range_change(owner_start_page, page_count, RangeChangeOp::Unmap);
             }
         }
         // Invalidate mappings on child VMOs. For slice/reference
