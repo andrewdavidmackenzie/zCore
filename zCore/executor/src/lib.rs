@@ -243,6 +243,47 @@ pub fn set_thread_slot_hooks(take: fn() -> ThreadSlotVal, set: fn(ThreadSlotVal)
     SET_THREAD_SLOT_FN.call_once(|| set);
 }
 
+// #1082: executor stack hooks. Registered by the HAL when a dedicated
+// stack arena exists (see hal-impl bitmap::stack_arena_alloc). When
+// unregistered (libos, or arches without the arena), executors keep
+// allocating stacks from the global heap — behavior unchanged.
+static STACK_ALLOC_FN: core::sync::atomic::AtomicUsize = core::sync::atomic::AtomicUsize::new(0);
+static STACK_DEALLOC_FN: core::sync::atomic::AtomicUsize = core::sync::atomic::AtomicUsize::new(0);
+
+/// Register the stack hooks (HAL init). `alloc(size)` returns a base
+/// pointer or 0 (fall back to the heap); `dealloc(ptr, size)` returns
+/// the slot (arena allocations only — heap-fallback frees go through
+/// the global allocator at the call site).
+pub fn set_stack_hooks(alloc: fn(usize) -> usize, dealloc: fn(usize, usize)) {
+    STACK_ALLOC_FN.store(alloc as usize, core::sync::atomic::Ordering::Release);
+    STACK_DEALLOC_FN.store(dealloc as usize, core::sync::atomic::Ordering::Release);
+}
+
+/// Try the stack arena first; 0 = caller should use the heap.
+pub(crate) fn stack_alloc(size: usize) -> usize {
+    let ptr = STACK_ALLOC_FN.load(core::sync::atomic::Ordering::Acquire);
+    if ptr == 0 {
+        return 0;
+    }
+    // SAFETY: registered by the HAL at boot from a valid `fn(usize)
+    // -> usize` that lives for the kernel's lifetime.
+    let f: fn(usize) -> usize = unsafe { core::mem::transmute(ptr) };
+    f(size)
+}
+
+/// Return an arena stack slot (no-op for heap-fallback pointers).
+pub(crate) fn stack_dealloc(base: usize, size: usize) -> bool {
+    let ptr = STACK_DEALLOC_FN.load(core::sync::atomic::Ordering::Acquire);
+    if ptr == 0 {
+        return false;
+    }
+    // SAFETY: registered by the HAL at boot from a valid `fn(usize,
+    // usize)` that lives for the kernel's lifetime.
+    let f: fn(usize, usize) = unsafe { core::mem::transmute(ptr) };
+    f(base, size);
+    true
+}
+
 #[inline]
 pub(crate) fn take_thread_slot() -> ThreadSlotVal {
     TAKE_THREAD_SLOT_FN.get().map_or(None, |f| f())

@@ -44,6 +44,10 @@ pub struct Executor {
     /// fsl::GetKoids returning ZX_KOID_INVALID for a valid handle,
     /// killing the Flatland display link).
     saved_thread_slot: spin::Mutex<ThreadSlotVal>,
+    /// #1082: whether `stack_base` came from the dedicated stack
+    /// arena (true) or the global heap (false — libos / arena
+    /// exhausted). Drop must return it the same way it came.
+    stack_from_arena: bool,
 }
 
 /// Executor coroutine stack size (128 KiB).
@@ -58,11 +62,20 @@ fn executor_alloc_id() -> usize {
 
 impl Executor {
     pub fn new(task_collection: Arc<TaskCollection>) -> Pin<Box<Self>> {
-        let stack: NonNull<u8> = Global
-            .allocate(STACK_LAYOUT)
-            .expect("Alloction Stack Failed.")
-            .cast();
-        let stack_base = stack.as_ptr() as usize;
+        // #1082: stacks come from the dedicated arena when the HAL
+        // registered one — never aliasing heap allocations. Fall back
+        // to the heap (previous behavior) only when unregistered or
+        // exhausted.
+        let (stack_base, stack_from_arena) = match crate::stack_alloc(STACK_SIZE) {
+            0 => {
+                let stack: NonNull<u8> = Global
+                    .allocate(STACK_LAYOUT)
+                    .expect("Alloction Stack Failed.")
+                    .cast();
+                (stack.as_ptr() as usize, false)
+            }
+            base => (base, true),
+        };
         let mut pin_executor = Pin::new(Box::new(Executor {
             id: executor_alloc_id(),
             task_collection,
@@ -74,6 +87,7 @@ impl Executor {
             state: ExecutorState::UNUSED,
             abandoned: core::sync::atomic::AtomicBool::new(false),
             saved_thread_slot: spin::Mutex::new(None),
+            stack_from_arena,
         }));
 
         pin_executor.init_stack_and_context();
@@ -397,6 +411,9 @@ impl Executor {
 
 impl Drop for Executor {
     fn drop(&mut self) {
+        if self.stack_from_arena && crate::stack_dealloc(self.stack_base, STACK_SIZE) {
+            return;
+        }
         // SAFETY: `stack_base` was allocated with exactly
         // `STACK_LAYOUT` from `Global` in `new_executor`, and is
         // non-null by the allocator contract.

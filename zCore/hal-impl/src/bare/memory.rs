@@ -45,6 +45,74 @@ mod bitmap {
     const KERNEL_HEAP_SIZE: usize = 64 * 1024 * 1024;
     const ORDER: usize = 32;
 
+    // #1082: dedicated executor stack arena. Executor coroutine
+    // stacks were plain heap blocks; any allocator defect (or a
+    // block overlapping a live stack) lets stack-frame data spill
+    // into neighboring heap objects and heap writes clobber active
+    // stacks — the kernel-heap corruption family (self-pointer
+    // values in object fields, blocks found trampled inside live
+    // stack regions, wedged lock bookkeeping). Carving the stacks
+    // out of the arena BEFORE the heap sees the range removes the
+    // overlap class entirely: stacks and heap objects can never
+    // alias.
+    pub const STACK_SLOT_SIZE: usize = 512 * 1024; // must match executor STACK_SIZE
+    pub const STACK_SLOTS: usize = 64;
+
+    /// Base of the stack arena (0 = not initialized → hook fails →
+    /// executor falls back to the heap).
+    static STACK_ARENA_BASE: core::sync::atomic::AtomicUsize =
+        core::sync::atomic::AtomicUsize::new(0);
+    /// Slot free bitmap: bit i set = slot i free.
+    static STACK_ARENA_FREE: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
+
+    /// Allocate one stack slot. Returns the base VA, or 0 when the
+    /// arena is uninitialized, the size doesn't match a slot, or all
+    /// slots are taken (caller falls back to the heap).
+    pub fn stack_arena_alloc(size: usize) -> usize {
+        if size != STACK_SLOT_SIZE {
+            return 0;
+        }
+        let base = STACK_ARENA_BASE.load(core::sync::atomic::Ordering::Acquire);
+        if base == 0 {
+            return 0;
+        }
+        loop {
+            let free = STACK_ARENA_FREE.load(core::sync::atomic::Ordering::Relaxed);
+            if free == 0 {
+                return 0;
+            }
+            let idx = free.trailing_zeros() as usize;
+            let mask = 1u64 << idx;
+            match STACK_ARENA_FREE.compare_exchange_weak(
+                free,
+                free & !mask,
+                core::sync::atomic::Ordering::AcqRel,
+                core::sync::atomic::Ordering::Relaxed,
+            ) {
+                Ok(_) => return base + idx * STACK_SLOT_SIZE,
+                Err(_) => continue,
+            }
+        }
+    }
+
+    /// Return a stack slot to the arena. No-op for pointers that did
+    /// not come from the arena (heap fallback allocations).
+    pub fn stack_arena_dealloc(ptr: usize, size: usize) {
+        if size != STACK_SLOT_SIZE {
+            return;
+        }
+        let base = STACK_ARENA_BASE.load(core::sync::atomic::Ordering::Acquire);
+        if base == 0 || ptr < base {
+            return;
+        }
+        let off = ptr - base;
+        if off % STACK_SLOT_SIZE != 0 || off / STACK_SLOT_SIZE >= STACK_SLOTS {
+            return; // heap-fallback allocation — nothing to do
+        }
+        let idx = off / STACK_SLOT_SIZE;
+        STACK_ARENA_FREE.fetch_or(1u64 << idx, core::sync::atomic::Ordering::Release);
+    }
+
     #[global_allocator]
     static HEAP_ALLOCATOR: LockedHeap<ORDER> = LockedHeap::<ORDER>::new();
 
@@ -56,14 +124,24 @@ mod bitmap {
         // is handed to the global allocator exactly once, before
         // any allocation exists to race it.
         let heap_start = unsafe { HEAP.as_ptr() as usize };
+        // #1082: carve the executor stack arena from the top BEFORE
+        // the heap sees the range — stacks and heap objects can then
+        // never alias.
+        let arena_base = heap_start + KERNEL_HEAP_SIZE - STACK_SLOTS * STACK_SLOT_SIZE;
+        STACK_ARENA_BASE.store(arena_base, core::sync::atomic::Ordering::Release);
+        STACK_ARENA_FREE.store(
+            u64::MAX >> (64 - STACK_SLOTS),
+            core::sync::atomic::Ordering::Release,
+        );
         unsafe {
             HEAP_ALLOCATOR
                 .lock()
-                .init(heap_start, HEAP_BLOCK * MACHINE_ALIGN);
+                .init(heap_start, KERNEL_HEAP_SIZE - STACK_SLOTS * STACK_SLOT_SIZE);
         }
         log::info!(
-            "Heap init end: {:#x?}",
-            heap_start..heap_start + KERNEL_HEAP_SIZE
+            "Heap init end: {:#x?} (stack arena {:#x?})",
+            heap_start..arena_base,
+            arena_base..arena_base + STACK_SLOTS * STACK_SLOT_SIZE
         );
     }
 
@@ -163,4 +241,6 @@ mod bitmap {
 // Public API (delegates to the arch-specific module)
 // ============================================================
 
-pub use bitmap::{frame_alloc, frame_dealloc, init, insert_regions};
+pub use bitmap::{
+    frame_alloc, frame_dealloc, init, insert_regions, stack_arena_alloc, stack_arena_dealloc,
+};
