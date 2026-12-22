@@ -1099,15 +1099,25 @@ impl Syscall<'_> {
                         1,
                     )?;
                 }
-                // Return one record per CPU with zeroed guest counters.
-                // GuestStats is per-CPU like CpuStats.
+                // Return per-CPU stats records for all online CPUs.
+                let num_cpus = hal_impl::cpu::num_cpus();
                 let entry_size = core::mem::size_of::<GuestStatsInfo>();
-                let count = (buffer_size / entry_size).min(1);
-                if count > 0 {
-                    UserOutPtr::<GuestStatsInfo>::from(buffer).write(GuestStatsInfo::default())?;
+                let max_entries = buffer_size / entry_size;
+                let count = max_entries.min(num_cpus);
+                for i in 0..count {
+                    let entry = GuestStatsInfo {
+                        cpu_number: i as u32,
+                        flags: 1,
+                        ..Default::default()
+                    };
+                    let mut ptr = UserOutPtr::<GuestStatsInfo>::from_addr_size(
+                        buffer + i * entry_size,
+                        entry_size,
+                    )?;
+                    ptr.write(entry)?;
                 }
                 actual.write_if_not_null(count)?;
-                avail.write_if_not_null(1)?;
+                avail.write_if_not_null(num_cpus)?;
             }
             Topic::ProcessHandleStats => {
                 let target = proc.get_object_with_rights::<Process>(handle, Rights::INSPECT)?;
@@ -1527,7 +1537,8 @@ struct CpuStatsInfo {
     idle_energy_consumption_nj: u64,
 }
 
-/// `zx_x86_64_info_guest_stats_t` — 120 bytes per CPU on x86_64.
+/// `zx_*_info_guest_stats_t` — per-arch, per-CPU on each platform.
+#[cfg(target_arch = "x86_64")]
 #[repr(C)]
 #[derive(Default, Clone, Copy)]
 struct GuestStatsInfo {
@@ -1547,6 +1558,33 @@ struct GuestStatsInfo {
     xsetbv_instructions: u64,
     pause_instructions: u64,
     vmcall_instructions: u64,
+}
+
+#[cfg(target_arch = "aarch64")]
+#[repr(C)]
+#[derive(Default, Clone, Copy)]
+struct GuestStatsInfo {
+    cpu_number: u32,
+    flags: u32,
+    vm_entries: u64,
+    vm_exits: u64,
+    wfi_wfe_instructions: u64,
+    instruction_aborts: u64,
+    data_aborts: u64,
+    system_instructions: u64,
+    smc_instructions: u64,
+    interrupts: u64,
+}
+
+#[cfg(target_arch = "riscv64")]
+#[repr(C)]
+#[derive(Default, Clone, Copy)]
+struct GuestStatsInfo {
+    cpu_number: u32,
+    flags: u32,
+    vm_exits: u64,
+    wfi_wfe_instructions: u64,
+    interrupts: u64,
 }
 
 /// `zx_info_memory_stall_t` — 16 bytes.

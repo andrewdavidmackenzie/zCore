@@ -2503,7 +2503,14 @@ impl VmMapping {
         // has_parent() (outer Zircon object parent) because after
         // create_child(SNAPSHOT) the original VMO is reparented under
         // a hidden node but has no outer parent.
-        let skip_uncommitted = cfg!(target_os = "none") && self.vmo.has_cow_parent();
+        // Large lazy mappings (flags.is_empty() == pages>65536) also
+        // skip uncommitted pages: Fuchsia's MapRange(commit=false)
+        // only populates PTEs for already-committed pages. Without
+        // this, a plain large paged VMO (no COW parent) eagerly allocates
+        // a zero frame per page — 1 GiB = 262k frames → OOM.
+        let is_large_lazy = page_num > 65536;
+        let skip_uncommitted =
+            cfg!(target_os = "none") && (self.vmo.has_cow_parent() || is_large_lazy);
         let mut is_committed =
             alloc::vec![true; page_num.min(vmo_pages.saturating_sub(vmo_offset))];
         if skip_uncommitted {
@@ -2648,73 +2655,94 @@ impl VmMapping {
         if !self.overlap(begin, end) {
             return None;
         }
-        let mut inner = self.inner.lock();
-        let mut page_table = self.page_table.lock();
-        if inner.addr >= begin && inner.end_addr() <= end {
-            // subset: [xxxxxxxxxx]
-            page_table
-                .unmap_cont(inner.addr, inner.size)
-                .expect("failed to unmap");
-            inner.size = 0;
-            inner.flags.clear();
-            None
-        } else if inner.addr >= begin && inner.addr < end {
-            // prefix: [xxxx------]
-            let cut_len = end - inner.addr;
-            page_table
-                .unmap_cont(inner.addr, cut_len)
-                .expect("failed to unmap");
-            inner.addr = end;
-            inner.size -= cut_len;
-            inner.vmo_offset += cut_len;
-            if !inner.flags.is_empty() {
-                inner.flags.drain(0..pages(cut_len));
-            }
-            None
-        } else if inner.end_addr() <= end && inner.end_addr() > begin {
-            // postfix: [------xxxx]
-            let cut_len = inner.end_addr() - begin;
-            let new_len = begin - inner.addr;
-            page_table
-                .unmap_cont(begin, cut_len)
-                .expect("failed to unmap");
-            inner.size = new_len;
-            inner.flags.truncate(new_len);
-            None
-        } else {
-            // superset: [---xxxx---]
-            let cut_len = end - begin;
-            let new_len1 = begin - inner.addr;
-            let new_len2 = inner.end_addr() - end;
-            page_table
-                .unmap_cont(begin, cut_len)
-                .expect("failed to unmap");
-            // For large lazy mappings with deferred per-page flags (empty vec),
-            // drain returns empty and the new mapping also gets empty flags.
-            let new_flags_range = if inner.flags.is_empty() {
-                0..0 // empty range for empty flags vec
+        // Avoid holding VmarInnerLock across PageTableLock (can block and
+        // park holder, then panic on aarch64 when IRQs disabled). Collect
+        // unmap ranges first, drop lock, then unmap.
+        let (res, unmaps): (Option<Arc<Self>>, alloc::vec::Vec<(usize, usize)>) = {
+            let mut inner = self.inner.lock();
+            if inner.addr >= begin && inner.end_addr() <= end {
+                // subset: [xxxxxxxxxx]
+                let r = (inner.addr, inner.size);
+                inner.size = 0;
+                inner.flags.clear();
+                inner.protection_overrides.clear();
+                (None, alloc::vec![r])
+            } else if inner.addr >= begin && inner.addr < end {
+                // prefix: [xxxx------]
+                let cut_len = end - inner.addr;
+                let r = (inner.addr, cut_len);
+                inner.addr = end;
+                inner.size -= cut_len;
+                inner.vmo_offset += cut_len;
+                if !inner.flags.is_empty() {
+                    inner.flags.drain(0..pages(cut_len));
+                }
+                // Shift protection_overrides: drop prefix, re-key remainder.
+                let cut_pages = pages(cut_len);
+                let new_overrides: BTreeMap<usize, MMUFlags> = inner
+                    .protection_overrides
+                    .iter()
+                    .filter_map(|(&k, &v)| {
+                        if k < cut_pages {
+                            None
+                        } else {
+                            Some((k - cut_pages, v))
+                        }
+                    })
+                    .collect();
+                inner.protection_overrides = new_overrides;
+                (None, alloc::vec![r])
+            } else if inner.end_addr() <= end && inner.end_addr() > begin {
+                // postfix: [------xxxx]
+                let cut_len = inner.end_addr() - begin;
+                let new_len = begin - inner.addr;
+                let r = (begin, cut_len);
+                inner.size = new_len;
+                inner.flags.truncate(new_len);
+                // Drop protection_overrides that were in the removed postfix.
+                let keep_pages = pages(new_len);
+                inner.protection_overrides.retain(|&k, _| k < keep_pages);
+                (None, alloc::vec![r])
             } else {
-                (pages(inner.size) - pages(new_len2))..pages(inner.size)
-            };
-            let new_mapping = Arc::new(VmMapping {
-                permissions: self.permissions,
-                callback_active: core::sync::atomic::AtomicBool::new(false),
-                vmo: self.vmo.clone(),
-                page_table: self.page_table.clone(),
-                inner: KernelMutex::new(VmMappingInner {
-                    flags: inner.flags.drain(new_flags_range).collect(),
-                    default_flags: inner.default_flags,
-                    protection_overrides: BTreeMap::new(),
-                    addr: end,
-                    size: new_len2,
-                    vmo_offset: inner.vmo_offset + (end - inner.addr),
-                    fault_beyond_stream_size: inner.fault_beyond_stream_size,
-                }),
-            });
-            inner.size = new_len1;
-            inner.flags.truncate(new_len1);
-            Some(new_mapping)
+                // superset: [---xxxx---]
+                let cut_len = end - begin;
+                let new_len1 = begin - inner.addr;
+                let new_len2 = inner.end_addr() - end;
+                let r = (begin, cut_len);
+                // For large lazy mappings with deferred per-page flags (empty vec),
+                // drain returns empty and the new mapping also gets empty flags.
+                let new_flags_range = if inner.flags.is_empty() {
+                    0..0 // empty range for empty flags vec
+                } else {
+                    (pages(inner.size) - pages(new_len2))..pages(inner.size)
+                };
+                let new_mapping = Arc::new(VmMapping {
+                    permissions: self.permissions,
+                    callback_active: core::sync::atomic::AtomicBool::new(false),
+                    vmo: self.vmo.clone(),
+                    page_table: self.page_table.clone(),
+                    inner: KernelMutex::new(VmMappingInner {
+                        flags: inner.flags.drain(new_flags_range).collect(),
+                        default_flags: inner.default_flags,
+                        protection_overrides: BTreeMap::new(),
+                        addr: end,
+                        size: new_len2,
+                        vmo_offset: inner.vmo_offset + (end - inner.addr),
+                        fault_beyond_stream_size: inner.fault_beyond_stream_size,
+                    }),
+                });
+                inner.size = new_len1;
+                inner.flags.truncate(new_len1);
+                (Some(new_mapping), alloc::vec![r])
+            }
+        };
+        for (a, l) in unmaps {
+            self.page_table
+                .lock()
+                .unmap_cont(a, l)
+                .expect("failed to unmap");
         }
+        res
     }
 
     fn overlap(&self, begin: VirtAddr, end: VirtAddr) -> bool {
@@ -2757,79 +2785,66 @@ impl VmMapping {
     }
 
     fn protect(&self, flags: MMUFlags, start_index: usize, end_index: usize) {
-        let mut inner = self.inner.lock();
-        let mut pg_table = self.page_table.lock();
-        for i in start_index..end_index {
-            let mut new_flags = inner.page_flags(i);
-            new_flags.remove(MMUFlags::RXW);
-            new_flags.insert(flags & MMUFlags::RXW);
-            inner.set_page_flags(i, new_flags);
-            let vaddr = inner.addr + i * PAGE_SIZE;
-            if !new_flags.intersects(MMUFlags::RXW) {
-                // No access permissions — on bare-metal, unmap the page
-                // (x86_64 PTEs are always readable if present). In libos
-                // mode, skip the host mprotect/munmap — the kernel tracks
-                // permissions via page_flags and the host mapping is only
-                // needed for actual data access. Unmapping or mprotecting
-                // to PROT_NONE can fail on macOS with 16K page alignment
-                // (ENOMEM when the 16K host page is only partially mapped).
-                #[cfg(target_os = "none")]
-                pg_table.unmap(vaddr).ignore().unwrap();
-            } else {
-                // For COW pages (pages shared with a parent VMO),
-                // keep the PTE read-only even if the mapping allows
-                // write. The next write access will fault and trigger
-                // a COW copy via handle_page_fault. This matches
-                // Fuchsia's protect behavior for SNAPSHOT children.
-                let pte_flags = if new_flags.contains(MMUFlags::WRITE)
-                    && self.vmo.has_parent()
-                    && self.vmo.is_cow_child()
-                {
-                    let page_idx = inner.vmo_offset / PAGE_SIZE + i;
-                    if self.vmo.page_is_shared(page_idx) {
+        // Avoid holding VmMappingInner across PageTableLock (can block and
+        // park holder, then panic with IrqLock held). Collect page-table
+        // ops under the mapping lock, release, then apply.
+        #[allow(dead_code)]
+        enum PtOp {
+            Unmap(usize),
+            Update(usize, MMUFlags),
+        }
+        let ops: alloc::vec::Vec<PtOp> = {
+            let mut inner = self.inner.lock();
+            let mut ops = alloc::vec::Vec::new();
+            for i in start_index..end_index {
+                let mut new_flags = inner.page_flags(i);
+                new_flags.remove(MMUFlags::RXW);
+                new_flags.insert(flags & MMUFlags::RXW);
+                inner.set_page_flags(i, new_flags);
+                let vaddr = inner.addr + i * PAGE_SIZE;
+                if !new_flags.intersects(MMUFlags::RXW) {
+                    #[cfg(target_os = "none")]
+                    ops.push(PtOp::Unmap(vaddr));
+                } else {
+                    let pte_flags = if new_flags.contains(MMUFlags::WRITE)
+                        && self.vmo.has_parent()
+                        && self.vmo.is_cow_child()
+                    {
+                        let page_idx = inner.vmo_offset / PAGE_SIZE + i;
+                        if self.vmo.page_is_shared(page_idx) {
+                            new_flags & !MMUFlags::WRITE
+                        } else {
+                            new_flags
+                        }
+                    } else if new_flags.contains(MMUFlags::WRITE)
+                        && (self.vmo.is_pager_backed() || self.vmo.is_slice_vmo())
+                    {
                         new_flags & !MMUFlags::WRITE
                     } else {
                         new_flags
-                    }
-                } else if new_flags.contains(MMUFlags::WRITE)
-                    && (self.vmo.is_pager_backed() || self.vmo.is_slice_vmo())
-                {
-                    // Pager-backed VMO (or slice): strip WRITE from
-                    // the hardware PTE so writes trigger a page fault
-                    // for dirty tracking. The fault handler will grant
-                    // WRITE after recording the dirty page.
-                    new_flags & !MMUFlags::WRITE
-                } else {
-                    new_flags
-                };
-                pg_table
-                    .update(vaddr, None, Some(pte_flags))
-                    .ignore()
-                    .unwrap();
+                    };
+                    ops.push(PtOp::Update(vaddr, pte_flags));
+                }
             }
-        }
-        // For large lazy mappings (empty per-page flags vec), persist the
-        // protection change so that `page_flags` and `check_access` observe it.
-        if inner.flags.is_empty() {
-            let page_count = inner.size / PAGE_SIZE;
-            let mut new_flags = inner.default_flags;
-            new_flags.remove(MMUFlags::RXW);
-            new_flags.insert(flags & MMUFlags::RXW);
-            if start_index == 0 && end_index >= page_count {
-                // Entire mapping protected uniformly — update default_flags
-                // and clear any overrides.
-                inner.default_flags = new_flags;
+            if inner.flags.is_empty() {
+                inner.flags = alloc::vec![inner.default_flags; inner.size / PAGE_SIZE];
                 inner.protection_overrides.clear();
-            } else {
-                // Partial protection — record the override range.
-                inner.protection_overrides.insert(start_index, new_flags);
-                // Insert a sentinel at end_index to restore default_flags
-                // (only if there isn't already an override there).
-                let default = inner.default_flags;
-                inner
-                    .protection_overrides
-                    .entry(end_index)
-                    .or_insert(default);
+            }
+            ops
+        };
+        let mut pg_table = self.page_table.lock();
+        for op in ops {
+            match op {
+                PtOp::Unmap(_vaddr) => {
+                    #[cfg(target_os = "none")]
+                    pg_table.unmap(_vaddr).ignore().unwrap();
+                }
+                PtOp::Update(vaddr, pte_flags) => {
+                    pg_table
+                        .update(vaddr, None, Some(pte_flags))
+                        .ignore()
+                        .unwrap();
+                }
             }
         }
     }

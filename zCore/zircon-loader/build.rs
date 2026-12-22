@@ -69,7 +69,6 @@ fn main() {
     } else {
         let target = std::env::var("TARGET").unwrap_or_default();
 
-        // Use prebuilt Fuchsia vDSO for x86_64 if available.
         // Prefer the matching prebuilt Fuchsia vDSO for the target
         // architecture. These carry Fuchsia's fixed VDSO_SYSCALL_*
         // layout and dynsym, which the prebuilt core-tests binaries use
