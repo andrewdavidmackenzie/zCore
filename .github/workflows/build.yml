@@ -28,6 +28,10 @@ jobs:
       fail-fast: false
       matrix:
         arch: [aarch64, riscv64, x86_64]
+    # #1082: hard backstop — a wedged QEMU boot or stuck build
+    # step must not hold the (sole self-hosted macOS) runner
+    # indefinitely; a healthy run is well under this bound.
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
 
@@ -124,6 +128,10 @@ jobs:
     defaults:
       run:
         shell: bash
+    # #1082: hard backstop — a wedged QEMU boot or stuck build
+    # step must not hold the (sole self-hosted macOS) runner
+    # indefinitely; a healthy run is well under this bound.
+    timeout-minutes: 20
     steps:
       # The ubuntu:24.04 image is minimal: git for checkout/submodules,
       # curl/wget for the toolchain downloads, build-essential for
@@ -176,6 +184,10 @@ jobs:
     defaults:
       run:
         shell: bash
+    # #1082: hard backstop — a wedged QEMU boot or stuck build
+    # step must not hold the (sole self-hosted macOS) runner
+    # indefinitely; a healthy run is well under this bound.
+    timeout-minutes: 20
     steps:
       # The ubuntu:24.04 image is minimal: git for checkout/submodules,
       # curl/wget for the toolchain downloads, build-essential for
@@ -232,6 +244,9 @@ jobs:
     defaults:
       run:
         shell: bash
+    # #1082: hard backstop — a stuck build step must not hold the
+    # runner indefinitely; a healthy run is well under this bound.
+    timeout-minutes: 30
     steps:
       # The ubuntu:24.04 image is minimal: git for checkout/submodules,
       # curl/wget for the toolchain downloads, build-essential for
@@ -290,6 +305,10 @@ jobs:
     defaults:
       run:
         shell: bash
+    # #1082: hard backstop — a wedged QEMU boot or stuck build
+    # step must not hold the (sole self-hosted macOS) runner
+    # indefinitely; a healthy run is well under this bound.
+    timeout-minutes: 10
     steps:
       # The ubuntu:24.04 image is minimal: git for checkout/submodules,
       # curl/wget for the toolchain downloads, build-essential for

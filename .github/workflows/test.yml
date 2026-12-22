@@ -91,6 +91,10 @@ jobs:
     # runners with SELinux need label=disable (verified on the runner;
     # no-op on hosted). null on the macOS leg, which runs on the host.
     container: ${{ matrix.os == 'ubuntu-latest' && fromJSON('{"image":"ubuntu:24.04","options":"--security-opt label=disable"}') || null }}
+    # #1082: hard backstop — a wedged QEMU boot or stuck build
+    # step must not hold the (sole self-hosted macOS) runner
+    # indefinitely; a healthy run is well under this bound.
+    timeout-minutes: 25
     steps:
       # The ubuntu:24.04 image is minimal; the toolchain actions and
       # build scripts need these. Containerized (Linux) leg only.
@@ -212,6 +216,10 @@ jobs:
     container:
       image: ubuntu:24.04
       options: --security-opt label=disable
+    # #1082: hard backstop — a wedged QEMU boot or stuck build
+    # step must not hold the (sole self-hosted macOS) runner
+    # indefinitely; a healthy run is well under this bound.
+    timeout-minutes: 25
     steps:
       - name: Install container tooling
         run: |
@@ -272,6 +280,10 @@ jobs:
     defaults:
       run:
         shell: bash
+    # #1082: hard backstop — a wedged QEMU boot or stuck build
+    # step must not hold the (sole self-hosted macOS) runner
+    # indefinitely; a healthy run is well under this bound.
+    timeout-minutes: 25
     steps:
       # The ubuntu:24.04 image is minimal: git for checkout/submodules,
       # curl/wget for the toolchain downloads, build-essential for
@@ -336,6 +348,10 @@ jobs:
     # #1068: containerize the hosted-ARM leg (see #1064); macOS stays
     # on the host (no container runtime there).
     container: ${{ matrix.os == 'ubuntu-24.04-arm' && fromJSON('{"image":"ubuntu:24.04","options":"--security-opt label=disable"}') || null }}
+    # #1082: hard backstop — a wedged QEMU boot or stuck build
+    # step must not hold the (sole self-hosted macOS) runner
+    # indefinitely; a healthy run is well under this bound.
+    timeout-minutes: 30
     steps:
       # The ubuntu:24.04 image is minimal; the toolchain actions and
       # build scripts need these (git for checkout + the git_version!
@@ -403,6 +419,10 @@ jobs:
     defaults:
       run:
         shell: bash
+    # #1082: hard backstop — a wedged QEMU boot or stuck build
+    # step must not hold the (sole self-hosted macOS) runner
+    # indefinitely; a healthy run is well under this bound.
+    timeout-minutes: 30
     steps:
       # The ubuntu:24.04 image is minimal: git for checkout/submodules,
       # curl/wget for the toolchain downloads, build-essential for
@@ -840,6 +860,10 @@ jobs:
     # labels (hosted or self-hosted). Non-shared labels (e.g.
     # ubuntu-24.04-arm) pass through unchanged.
     runs-on: ${{ (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository) && 'macos-26' || 'macos-latest' }}
+    # #1082: hard backstop — a wedged QEMU boot or stuck build
+    # step must not hold the (sole self-hosted macOS) runner
+    # indefinitely; a healthy run is well under this bound.
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@v4
         with:
@@ -933,6 +957,10 @@ jobs:
     defaults:
       run:
         shell: bash
+    # #1082: hard backstop — a wedged QEMU boot or stuck build
+    # step must not hold the (sole self-hosted macOS) runner
+    # indefinitely; a healthy run is well under this bound.
+    timeout-minutes: 25
     steps:
       # The ubuntu:24.04 image is minimal: git for checkout/submodules,
       # curl/wget for the toolchain downloads, build-essential for
@@ -988,6 +1016,10 @@ jobs:
     container:
       image: ubuntu:24.04
       options: --security-opt label=disable
+    # #1082: hard backstop — a wedged QEMU boot or stuck build
+    # step must not hold the (sole self-hosted macOS) runner
+    # indefinitely; a healthy run is well under this bound.
+    timeout-minutes: 25
     steps:
       - name: Install container tooling
         run: |
