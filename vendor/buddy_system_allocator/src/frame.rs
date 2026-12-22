@@ -1,8 +1,12 @@
-use super::prev_power_of_two;
 use alloc::collections::BTreeSet;
 use core::alloc::Layout;
 use core::cmp::{max, min};
 use core::ops::Range;
+
+
+fn prev_power_of_two(num: usize) -> usize {
+    1 << (usize::BITS as usize - num.leading_zeros() as usize - 1)
+}
 
 /// A frame allocator that uses buddy system, requiring a global allocator.
 ///
@@ -211,4 +215,195 @@ impl<const ORDER: usize> Default for FrameAllocator<ORDER> {
     fn default() -> Self {
         Self::new()
     }
+}
+
+#[cfg(test)]
+mod test {
+    #[test]
+    fn test_empty_frame_allocator() {
+        let mut frame = super::FrameAllocator::<32>::new();
+        assert!(frame.alloc(1).is_none());
+    }
+
+    #[test]
+    fn test_frame_allocator_add() {
+        let mut frame = super::FrameAllocator::<32>::new();
+        assert!(frame.alloc(1).is_none());
+
+        frame.insert(0..3);
+        let num = frame.alloc(1);
+        assert_eq!(num, Some(2));
+        let num = frame.alloc(2);
+        assert_eq!(num, Some(0));
+        assert!(frame.alloc(1).is_none());
+        assert!(frame.alloc(2).is_none());
+    }
+
+    #[test]
+    fn test_frame_allocator_add_from_zero_keeps_large_block() {
+        let mut frame = super::FrameAllocator::<7>::new();
+
+        frame.add_frame(0, 64);
+
+        assert_eq!(frame.alloc(64), Some(0));
+    }
+
+    #[test]
+    fn test_frame_allocator_allocate_large() {
+        let mut frame = super::FrameAllocator::<32>::new();
+        assert_eq!(frame.alloc(10_000_000_000), None);
+    }
+
+    #[test]
+    fn test_frame_allocator_add_large_size_split() {
+        let mut frame = super::FrameAllocator::<32>::new();
+
+        frame.insert(0..10_000_000_000);
+
+        assert_eq!(frame.alloc(0x8000_0001), None);
+        assert_eq!(frame.alloc(0x8000_0000), Some(0));
+        assert_eq!(frame.alloc(0x8000_0000), Some(0x8000_0000));
+    }
+
+    #[test]
+    fn test_frame_allocator_add_large_size() {
+        let mut frame = super::FrameAllocator::<33>::new();
+
+        frame.insert(0..10_000_000_000);
+        assert_eq!(frame.alloc(0x8000_0001), Some(0));
+    }
+
+    #[test]
+    fn test_frame_allocator_alloc_and_free() {
+        let mut frame = super::FrameAllocator::<32>::new();
+        assert!(frame.alloc(1).is_none());
+
+        frame.add_frame(0, 1024);
+        for _ in 0..100 {
+            let addr = frame.alloc(512).unwrap();
+            frame.dealloc(addr, 512);
+        }
+    }
+
+    #[test]
+    fn test_frame_allocator_alloc_and_free_complex() {
+        let mut frame = super::FrameAllocator::<32>::new();
+        frame.add_frame(100, 1024);
+        for _ in 0..10 {
+            let addr = frame.alloc(1).unwrap();
+            frame.dealloc(addr, 1);
+        }
+        let addr1 = frame.alloc(1).unwrap();
+        let addr2 = frame.alloc(1).unwrap();
+        assert_ne!(addr1, addr2);
+    }
+
+    #[test]
+    fn test_frame_allocator_aligned() {
+        use core::alloc::Layout;
+
+        let mut frame = super::FrameAllocator::<32>::new();
+        frame.add_frame(1, 64);
+        assert_eq!(
+            frame.alloc_aligned(Layout::from_size_align(2, 4).unwrap()),
+            Some(4)
+        );
+        assert_eq!(
+            frame.alloc_aligned(Layout::from_size_align(2, 2).unwrap()),
+            Some(2)
+        );
+        assert_eq!(
+            frame.alloc_aligned(Layout::from_size_align(2, 1).unwrap()),
+            Some(8)
+        );
+        assert_eq!(
+            frame.alloc_aligned(Layout::from_size_align(1, 16).unwrap()),
+            Some(16)
+        );
+    }
+
+    #[test]
+    fn test_frame_allocator_merge_final_order() {
+        let mut frame = super::FrameAllocator::<2>::new();
+        frame.add_frame(0, 4);
+
+        let first = frame.alloc(2).unwrap();
+        let second = frame.alloc(2).unwrap();
+
+        frame.dealloc(first, 2);
+        frame.dealloc(second, 2);
+
+        assert_eq!(frame.alloc(2), Some(0));
+    }
+
+    #[test]
+    fn test_frame_allocator_alloc_at_basic() {
+        let mut frame = super::FrameAllocator::<32>::new();
+        frame.add_frame(0, 4);
+        assert_eq!(frame.alloc_at(0, 4), Some(0));
+        assert!(frame.alloc(1).is_none());
+    }
+
+    #[test]
+    fn test_frame_allocator_alloc_at_split() {
+        let mut frame = super::FrameAllocator::<32>::new();
+        frame.add_frame(0, 8);
+        // Alloc 2 frames at address 2 (requires splitting the order-3 block)
+        assert_eq!(frame.alloc_at(2, 2), Some(2));
+        // Remaining: [0..2) at order 1, [4..8) at order 2
+        assert_eq!(frame.alloc(2), Some(0));
+        assert_eq!(frame.alloc(4), Some(4));
+        assert!(frame.alloc(1).is_none());
+    }
+
+    #[test]
+    fn test_frame_allocator_alloc_at_unavailable() {
+        let mut frame = super::FrameAllocator::<32>::new();
+        frame.add_frame(0, 8);
+        assert_eq!(frame.alloc(4), Some(0));
+        // [0..4) is allocated, try to alloc_at within it
+        assert_eq!(frame.alloc_at(0, 2), None);
+        assert_eq!(frame.alloc_at(2, 2), None);
+    }
+
+    #[test]
+    fn test_frame_allocator_alloc_at_misaligned() {
+        let mut frame = super::FrameAllocator::<32>::new();
+        frame.add_frame(0, 16);
+        // 4 frames at address 3: not aligned to 4
+        assert_eq!(frame.alloc_at(3, 4), None);
+        // 2 frames at address 1: not aligned to 2
+        assert_eq!(frame.alloc_at(1, 2), None);
+        // 1 frame at address 1: aligned to 1, should work
+        assert_eq!(frame.alloc_at(1, 1), Some(1));
+    }
+
+    #[test]
+    fn test_frame_allocator_alloc_at_then_dealloc() {
+        let mut frame = super::FrameAllocator::<32>::new();
+        frame.add_frame(0, 16);
+        assert_eq!(frame.alloc_at(4, 4), Some(4));
+        frame.dealloc(4, 4);
+        // Buddies should merge back; full 16-frame alloc should succeed
+        assert_eq!(frame.alloc(16), Some(0));
+    }
+
+    #[test]
+    fn test_frame_allocator_alloc_at_outside_range() {
+        let mut frame = super::FrameAllocator::<32>::new();
+        frame.add_frame(0, 8);
+        assert_eq!(frame.alloc_at(16, 2), None);
+    }
+
+    #[test]
+    fn test_frame_allocator_alloc_at_multiple() {
+        let mut frame = super::FrameAllocator::<32>::new();
+        frame.add_frame(0, 16);
+        assert_eq!(frame.alloc_at(0, 4), Some(0));
+        assert_eq!(frame.alloc_at(4, 4), Some(4));
+        assert_eq!(frame.alloc_at(8, 4), Some(8));
+        assert_eq!(frame.alloc_at(12, 4), Some(12));
+        assert!(frame.alloc(1).is_none());
+    }
+
 }

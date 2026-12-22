@@ -1,11 +1,12 @@
 [package]
 edition = "2024"
 name = "buddy_system_allocator"
-version = "0.13.0"
+version = "0.20.0"
 authors = [
     "Jiajie Chen <c@jia.je>",
     "Vinay Chandra Dommeti <github@vinay.vc>",
     "Andrew Walbran <qwandor@google.com>",
+    "Andrew Mackenzie <andrew@mackenzie-serres.net>",
 ]
 build = false
 autolib = false
@@ -14,7 +15,6 @@ autoexamples = false
 autotests = false
 autobenches = false
 description = "A bare metal allocator that uses buddy system."
-documentation = "https://docs.rs/buddy_system_allocator"
 readme = "README.md"
 keywords = [
     "allocator",
@@ -22,13 +22,6 @@ keywords = [
     "heap",
 ]
 license = "MIT"
-repository = "https://github.com/rcore-os/buddy_system_allocator"
-
-[features]
-alloc = []
-default = [
-    "alloc"
-]
 
 [lib]
 name = "buddy_system_allocator"

@@ -11,7 +11,8 @@ use std::time::Duration;
 use alloc::alloc::GlobalAlloc;
 use alloc::alloc::Layout;
 use buddy_system_allocator::Heap;
-use criterion::{Criterion, black_box, criterion_group, criterion_main};
+use std::hint::black_box;
+use criterion::{Criterion, criterion_group, criterion_main};
 use rand::{Rng, SeedableRng};
 use std::ptr::NonNull;
 use std::sync::Mutex;
@@ -91,7 +92,7 @@ pub fn mutil_thread_random_size<const ORDER: usize>(heap: &'static LockedHeap<OR
             let mut rng = rand_chacha::ChaCha8Rng::seed_from_u64(i as u64);
             // generate a random object size in range of [SMALL_SIZE ..= LARGE_SIZE]
             let layout = unsafe {
-                Layout::from_size_align_unchecked(rng.gen_range(SMALL_SIZE..=LARGE_SIZE), ALIGN)
+                Layout::from_size_align_unchecked(rng.random_range(SMALL_SIZE..=LARGE_SIZE), ALIGN)
             };
             let addr = unsafe { prethread_alloc.alloc(layout) };
 
