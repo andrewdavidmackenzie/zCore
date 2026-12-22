@@ -130,25 +130,32 @@ mod bitmap {
         // (see arch init); other arches keep their full heap — x86_64
         // needs all 128 MB (Scudo metadata; the core-tests
         // ProtectLargeUncomittedTest crash when starved of it).
+        // Heap size: shrunk by the stack arena only where the arena
+        // is carved (aarch64 — the hooks are registered there).
+        #[cfg(target_arch = "aarch64")]
+        let heap_size = KERNEL_HEAP_SIZE - STACK_SLOTS * STACK_SLOT_SIZE;
+        #[cfg(not(target_arch = "aarch64"))]
+        let heap_size = KERNEL_HEAP_SIZE;
         #[cfg(target_arch = "aarch64")]
         {
-            let arena_base = heap_start + KERNEL_HEAP_SIZE - STACK_SLOTS * STACK_SLOT_SIZE;
+            let arena_base = heap_start + heap_size;
+            let arena_end = arena_base + STACK_SLOTS * STACK_SLOT_SIZE;
             STACK_ARENA_BASE.store(arena_base, core::sync::atomic::Ordering::Release);
             STACK_ARENA_FREE.store(
                 u64::MAX >> (64 - STACK_SLOTS),
                 core::sync::atomic::Ordering::Release,
             );
+            log::info!(
+                "Heap init end: {:#x?} (stack arena {:#x?})",
+                heap_start..arena_base,
+                arena_base..arena_end
+            );
         }
+        #[cfg(not(target_arch = "aarch64"))]
+        log::info!("Heap init end: {:#x?}", heap_start..heap_start + heap_size);
         unsafe {
-            HEAP_ALLOCATOR
-                .lock()
-                .init(heap_start, KERNEL_HEAP_SIZE - STACK_SLOTS * STACK_SLOT_SIZE);
+            HEAP_ALLOCATOR.lock().init(heap_start, heap_size);
         }
-        log::info!(
-            "Heap init end: {:#x?} (stack arena {:#x?})",
-            heap_start..arena_base,
-            arena_base..arena_base + STACK_SLOTS * STACK_SLOT_SIZE
-        );
     }
 
     pub fn insert_regions(regions: &[Range<PhysAddr>]) {
