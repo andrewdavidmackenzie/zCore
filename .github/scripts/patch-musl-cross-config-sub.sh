@@ -16,6 +16,10 @@ MIRROR_URL='https://raw.githubusercontent.com/gnu-mirror-unofficial/config/3d5db
 EXPECTED_SHA='75d5d255a2a273b6e651f82eecfabf6cbcd8eaeae70e86b417384c8f4a58d8d3'
 
 brew tap FiloSottile/musl-cross >/dev/null 2>&1 || true
+# Ensure CA bundle is fresh for ftpmirror.gnu.org fetches (curl verification
+# failures are the current macOS runner failure mode for musl-cross 0.9.11).
+brew list ca-certificates >/dev/null 2>&1 || brew install ca-certificates >/dev/null 2>&1 || true
+brew reinstall ca-certificates >/dev/null 2>&1 || true
 
 FORMULA="$(brew --repo FiloSottile/musl-cross)/musl-cross.rb"
 if [ ! -f "$FORMULA" ]; then

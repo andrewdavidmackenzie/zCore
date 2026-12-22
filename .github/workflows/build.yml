@@ -204,6 +204,13 @@ jobs:
       - name: Clippy all targets and personalities
         run: cargo check-style
 
+      - name: Reject CI soft-fail directives
+        # #1043: mutation-checked guard — fails the build if any
+        # workflow uses continue-on-error on a test lane or `|| true`
+        # on a test command (see AGENTS.md, "CI must not soft-fail
+        # tests").
+        run: tools/scripts/check-ci-softfail.sh
+
   hardware-targets:
     name: Hardware targets (build-only)
     # Fork PRs use a hosted-only label (ubuntu-24.04); other runs can

@@ -661,13 +661,11 @@ jobs:
     # (prebuilt/zircon-test/aarch64). TCG on a native arm runner; allow
     # the same long tail as the x86 job.
     #
-    # Tracking lane, not a gate yet: the aarch64 kernel can run a large
-    # part of the suite (the PortTest, VMO, VMAR and threading suites),
-    # but kernel gaps such as exception-channel delivery to a death
-    # test's port still kill the root process (#523). Run the full suite
-    # and upload the log so those gaps are visible, without blocking
-    # merges on work tracked in #523. The run step is continue-on-error so
-    # the check is green; remove it once the whole suite passes.
+    # Real gate (#1043): the full suite passes on aarch64 since #1057
+    # (467 tests, 5 approved TCG skips). The `continue-on-error` flag
+    # was re-added by a bad conflict resolution in d23455e2 and removed
+    # again here; check-ci-softfail.sh (wired into the Clippy lane)
+    # blocks its return.
     timeout-minutes: 180
     # #1068: containerize (see #1064) — hosted ARM runners support
     # containers (multi-arch ubuntu:24.04); completes the hermetic
@@ -713,9 +711,11 @@ jobs:
         run: make core-tests-build CORE_TESTS_ARCH=aarch64
 
       - name: Run core-tests (aarch64)
-        # Tracking lane: see the job comment. The suite runs in full, but
-        # known aarch64 kernel gaps (#523) must not fail the check yet.
-        continue-on-error: true
+        # Real gate (#1043): the full suite passes on aarch64 since
+        # #1057 (467 tests, 5 approved TCG skips). The soft-fail flag
+        # was re-added by a bad conflict resolution in d23455e2 —
+        # this removes it again, and check-ci-softfail.sh (now wired
+        # into the Clippy lane) blocks its return.
         run: make core-tests CORE_TESTS_ARCH=aarch64 CORE_TESTS_TIMEOUT=9000
 
       - name: Upload core-tests log
