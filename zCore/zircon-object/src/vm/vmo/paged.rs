@@ -471,6 +471,10 @@ impl VMObjectTrait for VMObjectPaged {
         // 0.5-1.0 s (#523 D2).
         let mut unmap_runs: alloc::vec::Vec<(usize, usize)> = alloc::vec::Vec::new();
         let mut removed_frames: alloc::vec::Vec<PageState> = alloc::vec::Vec::new();
+        // CodeRabbit #1080 review: an error mid-loop must NOT skip the
+        // batched invalidation — captured here and propagated after the
+        // invalidation has applied.
+        let mut loop_err: Option<ZxError> = None;
         let push_unmap =
             |page: usize, runs: &mut alloc::vec::Vec<(usize, usize)>| match runs.last_mut() {
                 Some((start, count)) if *start + *count == page => *count += 1,
@@ -510,7 +514,15 @@ impl VMObjectTrait for VMObjectPaged {
                             inner.zero_markers.insert(block.block);
                             continue;
                         }
-                        Err(e) => return Err(e),
+                        Err(e) => {
+                            // CodeRabbit #1080 review: capture the error
+                            // and break — the loop-exit invalidation below
+                            // MUST run (or the removed_frames drop with
+                            // their PTEs still live: free-under-live-PTE,
+                            // the corruption family in #1066/#1075).
+                            loop_err = Some(e);
+                            break;
+                        }
                     }
                 }
                 let pinned = inner
@@ -535,8 +547,17 @@ impl VMObjectTrait for VMObjectPaged {
                 }
             } else if inner.committed_pages_in_range(block.block, block.block + 1) != 0 {
                 // check whether this page is initialized, otherwise nothing should be done
-                let paddr = inner.commit_page(block.block, MMUFlags::WRITE)?;
-                hal_impl::mem::pmem_zero(paddr + block.begin, block.len());
+                match inner.commit_page(block.block, MMUFlags::WRITE) {
+                    Ok(paddr) => {
+                        hal_impl::mem::pmem_zero(paddr + block.begin, block.len());
+                    }
+                    Err(e) => {
+                        // Same as above: run the invalidation before
+                        // returning the error.
+                        loop_err = Some(e);
+                        break;
+                    }
+                }
             }
         }
         // Apply the batched PTEs invalidation: one range_change per
@@ -559,7 +580,10 @@ impl VMObjectTrait for VMObjectPaged {
             }
         }
         inner.release_unwanted_pages_in_parent(unwanted);
-        Ok(())
+        match loop_err {
+            Some(e) => Err(e),
+            None => Ok(()),
+        }
     }
 
     fn len(&self) -> usize {
