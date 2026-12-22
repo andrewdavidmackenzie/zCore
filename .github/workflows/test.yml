@@ -16,6 +16,15 @@ concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
+# #1082: force rustup to resolve the pinned toolchain in EVERY
+# subprocess (make → xtask → cargo). The dtolnay action only sets
+# up the top-level invocation; self-hosted runner environments
+# (a stable default / brew rust on PATH) leaked stable cargo into
+# sub-builds (petal/userstart "-Z rejected on stable", tock-registers
+# E0554). RUSTUP_TOOLCHAIN binds all rustup shims unconditionally.
+env:
+  RUSTUP_TOOLCHAIN: nightly-2026-09-19
+
 jobs:
   unit-test:
     name: Unit Test
