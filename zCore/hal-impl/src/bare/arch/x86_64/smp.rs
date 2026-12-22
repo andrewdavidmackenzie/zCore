@@ -100,6 +100,16 @@ pub fn init_executor_runtimes(bsp_id: u8, ap_ids: &[u32]) {
     // function so contending tasks yield to the lock holder instead of
     // spinning (see #829). Must run after the runtimes exist.
     lock::set_yield_fn(executor::sched_yield);
+    // The current-thread slot must follow the coroutine. A sched_yield
+    // freezes the whole kernel stack; without save/restore the slot is
+    // empty (or another task's) when the stack resumes, so
+    // try_handle_page_fault cannot demand-page user buffers for
+    // post-resume syscalls and guarded user copies abort with a
+    // spurious error (see executor::set_thread_slot_hooks).
+    executor::set_thread_slot_hooks(
+        crate::thread::take_current_thread_slot,
+        crate::thread::restore_current_thread_slot,
+    );
     // KernelMutex holder diagnostics (#862/#523 deadlock hunt): name
     // the CPU that holds a stuck lock.
     lock::set_cpu_id_fn(|| super::cpu::cpu_id() as usize);

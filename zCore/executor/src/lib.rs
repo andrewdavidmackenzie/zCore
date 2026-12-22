@@ -219,6 +219,42 @@ pub fn set_ipi_wakeup(f: WakeupFn) {
     WAKEUP_FN.call_once(|| f);
 }
 
+/// #1062: the per-CPU current-thread slot value, opaque to this
+/// crate. Frozen with an executor's stack at `sched_yield` and
+/// restored at its resume so that syscalls continuing after a
+/// coroutine resume can still demand-page their user buffers
+/// (`try_handle_page_fault` needs the thread to find the VMAR).
+/// Without this, a syscall resumed after a mid-poll KernelMutex
+/// yield ran with an EMPTY slot: every guarded usercopy that touched
+/// an unmapped page aborted with a spurious error (observed:
+/// fsl::GetKoids returning ZX_KOID_INVALID for a valid handle,
+/// killing the Flatland display link — the "reads-as-zeros"
+/// corruption family in #1066/#1075's neighborhood).
+pub type ThreadSlotVal = Option<alloc::sync::Arc<dyn core::any::Any + Send + Sync>>;
+
+static TAKE_THREAD_SLOT_FN: spin::Once<fn() -> ThreadSlotVal> = spin::Once::new();
+static SET_THREAD_SLOT_FN: spin::Once<fn(ThreadSlotVal)> = spin::Once::new();
+
+/// Register the current-thread slot hooks (HAL init; first-writer-wins
+/// like the other hooks). `take` returns and CLEARS this CPU's slot;
+/// `set` installs a value into it.
+pub fn set_thread_slot_hooks(take: fn() -> ThreadSlotVal, set: fn(ThreadSlotVal)) {
+    TAKE_THREAD_SLOT_FN.call_once(|| take);
+    SET_THREAD_SLOT_FN.call_once(|| set);
+}
+
+#[inline]
+pub(crate) fn take_thread_slot() -> ThreadSlotVal {
+    TAKE_THREAD_SLOT_FN.get().map_or(None, |f| f())
+}
+
+#[inline]
+pub(crate) fn set_thread_slot(v: ThreadSlotVal) {
+    if let Some(f) = SET_THREAD_SLOT_FN.get() {
+        f(v);
+    }
+}
+
 /// #523: pre-hlt hook (see arch::wait_for_interrupt): clears an
 /// abandoned in-service local APIC interrupt before the CPU sleeps.
 /// Registered by the HAL; 0 = none.

@@ -285,6 +285,19 @@ pub trait VMObjectTrait: Sync + Send {
         0
     }
 
+    /// Cumulative offset of this VMO within the nearest non-slice
+    /// ancestor — the VMO that owns the mappings list. Slices register
+    /// their mappings on the owner via `append_mapping`, but the
+    /// mapping's `vmo_offset` stays relative to the SLICE, while
+    /// `VmMapping::range_change` receives page ranges in OWNER
+    /// coordinates (decommit, resize, writeback, COW unmaps). Without
+    /// this translation the intersection misses or mis-targets slice
+    /// mappings, freeing frames under live PTEs — the reads-as-garbage
+    /// corruption family. Returns 0 for non-slice VMOs.
+    fn cumulative_slice_offset(&self) -> usize {
+        0
+    }
+
     /// Unmap pages from all mappings (for writeback_end).
     fn range_change_unmap(&self, _page_idx: usize, _count: usize) {}
 
@@ -680,6 +693,12 @@ impl VmObject {
     /// Get the offset of this VMO within its parent (for slices).
     pub fn get_slice_offset(&self) -> usize {
         self.trait_.slice_offset()
+    }
+
+    /// Cumulative slice offset down to the mappings-list owner (0 for
+    /// non-slice VMOs). See [`VMObjectTrait::cumulative_slice_offset`].
+    pub fn cumulative_slice_offset(&self) -> usize {
+        self.trait_.cumulative_slice_offset()
     }
 
     /// Check if the given page has a committed physical frame.
@@ -2521,16 +2540,28 @@ impl VmObject {
         // to the now-beyond-stream-size region instead of reading stale
         // data from previously-mapped pages.
         if size < old {
-            let start_page = size / PAGE_SIZE;
-            let removed_pages = old.saturating_sub(size).div_ceil(PAGE_SIZE);
+            // CodeRabbit review: unmap the PAGE SPAN the shrink exposes,
+            // not the byte difference in pages. The byte-diff formula
+            // (old - size).ceil_div(PAGE) with a floor start_page could
+            // unmap the page containing the new last valid byte (its
+            // offsets < ceil(size) are still accessible) while leaving a
+            // partially-invalid page mapped. The fault path treats
+            // offsets >= ceil(size) as beyond-stream — so the PTEs to
+            // drop are exactly the pages in [ceil(size), ceil(old)).
+            let start_page = size.div_ceil(PAGE_SIZE);
+            let removed_pages = old.div_ceil(PAGE_SIZE).saturating_sub(start_page);
             if removed_pages > 0 {
                 // 5E-3: graph-checked — the range_change below is the
                 // VMO → try-Mapping → PT path (the #711 path).
                 let mut locked = lock::lockgraph::Locked::new(self);
                 let inner = locked.lock_and::<super::lock_order::VmObjectInnerLock>().0;
+                // Wrapper-local loop: translate to OWNER coordinates for
+                // range_change (see invalidate_mappings for the rationale).
+                let owner_start_page =
+                    start_page + self.trait_.cumulative_slice_offset() / PAGE_SIZE;
                 for map_weak in inner.mappings.iter() {
                     if let Some(map) = map_weak.upgrade() {
-                        map.range_change(start_page, removed_pages, RangeChangeOp::Unmap);
+                        map.range_change(owner_start_page, removed_pages, RangeChangeOp::Unmap);
                     }
                 }
             }
@@ -2636,9 +2667,16 @@ impl VmObject {
         let inner = locked.lock_and::<super::lock_order::VmObjectInnerLock>().0;
         let start_page = offset / PAGE_SIZE;
         let page_count = len / PAGE_SIZE;
+        // `inner.mappings` holds mappings registered directly against
+        // THIS wrapper (slices register in both their own and the
+        // owner's list — see append_mapping), so the offsets here are
+        // WRAPPER-LOCAL. range_change now expects OWNER coordinates
+        // (it translates by the mapping's cumulative slice offset), so
+        // translate by this wrapper's own cumulative offset first.
+        let owner_start_page = start_page + self.trait_.cumulative_slice_offset() / PAGE_SIZE;
         for mapping_weak in &inner.mappings {
             if let Some(mapping) = mapping_weak.upgrade() {
-                mapping.range_change(start_page, page_count, RangeChangeOp::Unmap);
+                mapping.range_change(owner_start_page, page_count, RangeChangeOp::Unmap);
             }
         }
         // Invalidate mappings on child VMOs. For slice/reference

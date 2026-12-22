@@ -264,6 +264,16 @@ pub fn primary_init() {
     // function so contending tasks yield to the lock holder instead of
     // spinning (see #829). Must run after the runtimes exist.
     lock::set_yield_fn(executor::sched_yield);
+    // The current-thread slot must follow the coroutine. A sched_yield
+    // freezes the whole kernel stack; without save/restore the slot is
+    // empty (or another task's) when the stack resumes, so
+    // try_handle_page_fault cannot demand-page user buffers for
+    // post-resume syscalls and guarded user copies abort with a
+    // spurious error (see executor::set_thread_slot_hooks).
+    executor::set_thread_slot_hooks(
+        crate::thread::take_current_thread_slot,
+        crate::thread::restore_current_thread_slot,
+    );
     // #967: lock-free error sink for the spinlock re-entry tripwire.
     lock::set_early_error_fn(crate::hal_fn::console::console_write_early);
     // #967: CPU-id for the KernelMutex holder + spinlock re-entry
