@@ -2540,8 +2540,16 @@ impl VmObject {
         // to the now-beyond-stream-size region instead of reading stale
         // data from previously-mapped pages.
         if size < old {
-            let start_page = size / PAGE_SIZE;
-            let removed_pages = old.saturating_sub(size).div_ceil(PAGE_SIZE);
+            // CodeRabbit review: unmap the PAGE SPAN the shrink exposes,
+            // not the byte difference in pages. The byte-diff formula
+            // (old - size).ceil_div(PAGE) with a floor start_page could
+            // unmap the page containing the new last valid byte (its
+            // offsets < ceil(size) are still accessible) while leaving a
+            // partially-invalid page mapped. The fault path treats
+            // offsets >= ceil(size) as beyond-stream — so the PTEs to
+            // drop are exactly the pages in [ceil(size), ceil(old)).
+            let start_page = size.div_ceil(PAGE_SIZE);
+            let removed_pages = old.div_ceil(PAGE_SIZE).saturating_sub(start_page);
             if removed_pages > 0 {
                 // 5E-3: graph-checked — the range_change below is the
                 // VMO → try-Mapping → PT path (the #711 path).
