@@ -126,13 +126,19 @@ mod bitmap {
         let heap_start = unsafe { HEAP.as_ptr() as usize };
         // #1082: carve the executor stack arena from the top BEFORE
         // the heap sees the range — stacks and heap objects can then
-        // never alias.
-        let arena_base = heap_start + KERNEL_HEAP_SIZE - STACK_SLOTS * STACK_SLOT_SIZE;
-        STACK_ARENA_BASE.store(arena_base, core::sync::atomic::Ordering::Release);
-        STACK_ARENA_FREE.store(
-            u64::MAX >> (64 - STACK_SLOTS),
-            core::sync::atomic::Ordering::Release,
-        );
+        // never alias. aarch64 ONLY: the hooks are registered there
+        // (see arch init); other arches keep their full heap — x86_64
+        // needs all 128 MB (Scudo metadata; the core-tests
+        // ProtectLargeUncomittedTest crash when starved of it).
+        #[cfg(target_arch = "aarch64")]
+        {
+            let arena_base = heap_start + KERNEL_HEAP_SIZE - STACK_SLOTS * STACK_SLOT_SIZE;
+            STACK_ARENA_BASE.store(arena_base, core::sync::atomic::Ordering::Release);
+            STACK_ARENA_FREE.store(
+                u64::MAX >> (64 - STACK_SLOTS),
+                core::sync::atomic::Ordering::Release,
+            );
+        }
         unsafe {
             HEAP_ALLOCATOR
                 .lock()
