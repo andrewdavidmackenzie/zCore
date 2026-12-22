@@ -1230,6 +1230,40 @@ impl VMObjectPagedInner {
         ret
     }
 
+    /// #1046/#1075: log (throttled) and signal the frames-map
+    /// invariant break in `commit_page_internal`. The four unwrap
+    /// sites there assume a frame exists at `page_idx` that the map
+    /// lookup then fails to find — either a transient COW-tree
+    /// inconsistency or map corruption. Panicking spins the CPU
+    /// forever holding the tree lock (the bare-metal panic handler
+    /// never returns), wedging every later tree user and cascading
+    /// into the deferred-drain `Arc<VmMapping>` UAF ktraps (#1075).
+    /// Returning `BAD_STATE` confines the damage: the faulting
+    /// syscall fails, the offending process dies, the system lives,
+    /// and this log fires every time it happens.
+    fn log_frames_invariant_break(
+        &self,
+        site: &'static str,
+        page_idx: usize,
+        flags: MMUFlags,
+    ) -> ZxError {
+        static LOGGED: core::sync::atomic::AtomicUsize = core::sync::atomic::AtomicUsize::new(0);
+        if LOGGED.fetch_add(1, core::sync::atomic::Ordering::Relaxed) < 8 {
+            log::error!(
+                "[frames-inv-break] site={} page_idx={} flags={:?} hidden={} pager={} has_parent={} map_len={} contains={}",
+                site,
+                page_idx,
+                flags,
+                self.type_.is_hidden(),
+                self.pager_backed,
+                self.parent.is_some(),
+                self.frames.len(),
+                self.frames.contains_key(&page_idx),
+            );
+        }
+        ZxError::BAD_STATE
+    }
+
     /// Commit a page recursively.
     fn commit_page_internal(
         &mut self,
@@ -1518,11 +1552,23 @@ impl VMObjectPagedInner {
                     // (share_count > 0).  If so, copy instead of migrate
                     // so that other nodes in the subtree still find the
                     // original page here.
-                    let frame = self.frames.get_mut(&page_idx).unwrap();
+                    let Some(frame) = self.frames.get_mut(&page_idx) else {
+                        return Err(self.log_frames_invariant_break(
+                            "hidden-exclusive-write",
+                            page_idx,
+                            flags,
+                        ));
+                    };
                     if frame.share_count == 0 {
                         // Truly exclusive — migrate the frame out.
-                        let target = self.frames.remove(&page_idx).unwrap().take();
-                        return Ok(CommitResult::CopyOnWrite(target, need_unmap));
+                        let Some(target_state) = self.frames.remove(&page_idx) else {
+                            return Err(self.log_frames_invariant_break(
+                                "hidden-exclusive-write-remove",
+                                page_idx,
+                                flags,
+                            ));
+                        };
+                        return Ok(CommitResult::CopyOnWrite(target_state.take(), need_unmap));
                     }
                     // Shared within requesting subtree — copy, keep original.
                     let target = PhysFrame::new().ok_or(ZxError::NO_MEMORY)?;
@@ -1531,7 +1577,13 @@ impl VMObjectPagedInner {
                     return Ok(CommitResult::CopyOnWrite(target, true));
                 }
                 // READ: return reference, don't migrate.
-                let frame = self.frames.get(&page_idx).unwrap();
+                let Some(frame) = self.frames.get(&page_idx) else {
+                    return Err(self.log_frames_invariant_break(
+                        "hidden-exclusive-read",
+                        page_idx,
+                        flags,
+                    ));
+                };
                 return Ok(CommitResult::Ref(frame.frame.paddr()));
             } else if need_unmap {
                 if let Some(ref arc_other) = arc_other {
@@ -1548,7 +1600,14 @@ impl VMObjectPagedInner {
                 map.range_change(page_idx, 1, RangeChangeOp::Unmap);
             });
         }
-        let frame = self.frames.get_mut(&page_idx).unwrap();
+        let Some(frame) = self.frames.get_mut(&page_idx) else {
+            // #1046: the entry snapshot said this page was present
+            // (no_frame == false), yet the map no longer finds it —
+            // observed under KVM parallelism as the boot-killing
+            // `frames.get_mut(..).unwrap()` panic. Return instead of
+            // panicking: see log_frames_invariant_break.
+            return Err(self.log_frames_invariant_break("main", page_idx, flags));
+        };
         // COW fork: when a child writes to a shared page in a hidden node,
         // create a private copy for the writer and tag the original so
         // the other child exclusively owns it.
@@ -1556,8 +1615,14 @@ impl VMObjectPagedInner {
             let (_child_tag, _) = self.type_.get_tag_and_other(child);
             if frame.share_count == 0 {
                 // Last viewer — migrate the frame out.
-                let target_frame = self.frames.remove(&page_idx).unwrap().take();
-                return Ok(CommitResult::CopyOnWrite(target_frame, need_unmap));
+                let Some(target_state) = self.frames.remove(&page_idx) else {
+                    return Err(self.log_frames_invariant_break(
+                        "cow-fork-migrate",
+                        page_idx,
+                        flags,
+                    ));
+                };
+                return Ok(CommitResult::CopyOnWrite(target_state.take(), need_unmap));
             }
             // Shared — create a copy for the writer, keep original.
             let target_frame = PhysFrame::new().ok_or(ZxError::NO_MEMORY)?;
