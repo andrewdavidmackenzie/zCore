@@ -359,7 +359,6 @@ dependencies = [
  "ctor",
  "rand 0.9.5",
  "rand_chacha 0.9.0",
- "spin 0.10.1",
 ]
 
 [[package]]
@@ -2068,12 +2067,6 @@ checksum = "7f6002a767bff9e83f8eeecf883ecb8011875a21ae8da43bffb817a57e78cc09"
 dependencies = [
  "lock_api",
 ]
-
-[[package]]
-name = "spin"
-version = "0.10.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "023a211cb3138dbc438680b32560ad89f699977624c9f8dbb95a47d5b4c07dd3"
 
 [[package]]
 name = "static_assertions"
