@@ -106,7 +106,7 @@ mod bitmap {
             return;
         }
         let off = ptr - base;
-        if off % STACK_SLOT_SIZE != 0 || off / STACK_SLOT_SIZE >= STACK_SLOTS {
+        if !off.is_multiple_of(STACK_SLOT_SIZE) || off / STACK_SLOT_SIZE >= STACK_SLOTS {
             return; // heap-fallback allocation — nothing to do
         }
         let idx = off / STACK_SLOT_SIZE;

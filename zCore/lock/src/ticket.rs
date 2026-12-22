@@ -94,7 +94,7 @@ impl<T: ?Sized> TicketMutex<T> {
         while self.next_serving.load(Ordering::Acquire) != ticket {
             core::hint::spin_loop();
             spins = spins.wrapping_add(1);
-            if spins == 20_000_000 || (spins > 20_000_000 && spins % 200_000_000 == 0) {
+            if spins == 20_000_000 || (spins > 20_000_000 && spins.is_multiple_of(200_000_000)) {
                 let serving = self.next_serving.load(Ordering::Relaxed);
                 let holder = self.holder_cpu.load(Ordering::Relaxed);
                 let next_ticket = self.next_ticket.load(Ordering::Relaxed);
