@@ -1,9 +1,9 @@
+use crate::linked_list::LinkedList;
 use core::alloc::Layout;
 use core::cmp::{max, min};
 use core::fmt;
 use core::mem::size_of;
 use core::ptr::NonNull;
-use crate::linked_list::LinkedList;
 
 /// A heap that uses buddy system with configurable order.
 ///
@@ -108,7 +108,7 @@ impl<const ORDER: usize> Heap<ORDER> {
     }
 
     /// Alloc a range of memory from the heap satifying `layout` requirements
-    pub fn alloc(&mut self, layout: Layout) -> Result<NonNull<u8>, ()> {
+    pub fn alloc(&mut self, layout: Layout) -> Result<NonNull<u8>, &str> {
         let size = max(
             layout.size().next_power_of_two(),
             max(layout.align(), size_of::<usize>()),
@@ -126,7 +126,7 @@ impl<const ORDER: usize> Heap<ORDER> {
                             self.free_list[j - 1].push(block);
                         }
                     } else {
-                        return Err(());
+                        return Err("Failed to allocate memory");
                     }
                 }
 
@@ -141,11 +141,11 @@ impl<const ORDER: usize> Heap<ORDER> {
                     self.allocated += size;
                     return Ok(result);
                 } else {
-                    return Err(());
+                    return Err("Failed to allocate memory");
                 }
             }
         }
-        Err(())
+        Err("Failed to allocate memory")
     }
 
     /// Dealloc a range of memory from the heap.
@@ -236,9 +236,9 @@ pub(crate) fn prev_power_of_two(num: usize) -> usize {
 
 #[cfg(test)]
 mod test {
+    use super::Heap;
     use core::alloc::Layout;
     use core::mem::size_of;
-    use super::Heap;
 
     #[test]
     fn test_empty_heap() {
@@ -338,6 +338,4 @@ mod test {
             heap.dealloc(alloc, layout);
         }
     }
-
-
 }

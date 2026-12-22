@@ -3,7 +3,6 @@ use core::alloc::Layout;
 use core::cmp::{max, min};
 use core::ops::Range;
 
-
 fn prev_power_of_two(num: usize) -> usize {
     1 << (usize::BITS as usize - num.leading_zeros() as usize - 1)
 }
@@ -117,25 +116,19 @@ impl<const ORDER: usize> FrameAllocator<ORDER> {
             if !self.free_list[i].is_empty() {
                 // Split buffers
                 for j in (class + 1..i + 1).rev() {
-                    if let Some(block_ref) = self.free_list[j].iter().next() {
-                        let block = *block_ref;
-                        self.free_list[j - 1].insert(block + (1 << (j - 1)));
-                        self.free_list[j - 1].insert(block);
-                        self.free_list[j].remove(&block);
-                    } else {
-                        return None;
-                    }
+                    let block_ref = self.free_list[j].iter().next()?;
+                    let block = *block_ref;
+                    self.free_list[j - 1].insert(block + (1 << (j - 1)));
+                    self.free_list[j - 1].insert(block);
+                    self.free_list[j].remove(&block);
                 }
 
                 let result = self.free_list[class].iter().next();
-                if let Some(result_ref) = result {
-                    let result = *result_ref;
-                    self.free_list[class].remove(&result);
-                    self.allocated += size;
-                    return Some(result);
-                } else {
-                    return None;
-                }
+                let result_ref = result?;
+                let result = *result_ref;
+                self.free_list[class].remove(&result);
+                self.allocated += size;
+                return Some(result);
             }
         }
         None
@@ -405,5 +398,4 @@ mod test {
         assert_eq!(frame.alloc_at(12, 4), Some(12));
         assert!(frame.alloc(1).is_none());
     }
-
 }

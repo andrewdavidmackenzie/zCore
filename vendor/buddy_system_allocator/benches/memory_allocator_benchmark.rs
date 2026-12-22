@@ -11,9 +11,9 @@ use std::time::Duration;
 use alloc::alloc::GlobalAlloc;
 use alloc::alloc::Layout;
 use buddy_system_allocator::Heap;
-use std::hint::black_box;
 use criterion::{Criterion, criterion_group, criterion_main};
 use rand::{Rng, SeedableRng};
+use std::hint::black_box;
 use std::ptr::NonNull;
 use std::sync::Mutex;
 

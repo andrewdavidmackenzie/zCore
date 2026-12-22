@@ -162,7 +162,7 @@ impl<'a> Iterator for IterMut<'a> {
 }
 
 #[cfg(test)]
-mod test {    
+mod test {
     #[test]
     fn test_linked_list() {
         let mut value1: usize = 0;
