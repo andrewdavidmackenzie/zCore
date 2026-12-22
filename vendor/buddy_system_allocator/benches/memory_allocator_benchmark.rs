@@ -39,7 +39,7 @@ unsafe impl<const ORDER: usize> GlobalAlloc for LockedHeap<ORDER> {
     unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
         match self.0.lock().unwrap().alloc(layout) {
             Ok(allocation) => allocation.as_ptr(),
-            Err(()) => core::ptr::null_mut(),
+            Err(_) => core::ptr::null_mut(),
         }
     }
 
