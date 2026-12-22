@@ -218,11 +218,10 @@ impl Channel {
 
     /// Maximum number of pending messages per channel endpoint.
     /// Matches Fuchsia's `kMaxPendingMessageCount` (reduced for QEMU TCG:
-    /// ChannelFullException test fills to capacity synchronously — 63k
-    /// iterations on a single executor poll triggers the KernelMutex
-    /// nesting panic; 1k retains correctness while keeping the poll
-    /// short).
-    const MAX_PENDING_MSG_COUNT: usize = 1024;
+    /// ChannelFullException fills 63488 msgs synchronously on single poll,
+    /// causing wake-storm; 8k retains correctness for Rust 2000-msg test
+    /// while keeping Fuchsia poll ~8x shorter).
+    const MAX_PENDING_MSG_COUNT: usize = 8192;
 
     /// Push a message to general queue, called from peer.
     /// Returns `SHOULD_WAIT` if the queue is full.
