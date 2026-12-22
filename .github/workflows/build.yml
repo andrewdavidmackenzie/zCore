@@ -35,8 +35,14 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      # #1082: pin to the repo's exact toolchain (rust-toolchain.toml)
+      # so runner-environment defaults (a self-hosted runner resolving
+      # stable) cannot override it — the mini's service env defeated
+      # both the toml and the floating @nightly install (tock-registers
+      # E0554 on stable, petal build -Z rejection).
       - uses: dtolnay/rust-toolchain@nightly
         with:
+          toolchain: nightly-2026-09-19
           components: rust-src, llvm-tools-preview, clippy
 
       - name: Cache musl-cross toolchain
@@ -149,8 +155,14 @@ jobs:
           git config --global --add safe.directory '*'
       - uses: actions/checkout@v4
 
+      # #1082: pin to the repo's exact toolchain (rust-toolchain.toml)
+      # so runner-environment defaults (a self-hosted runner resolving
+      # stable) cannot override it — the mini's service env defeated
+      # both the toml and the floating @nightly install (tock-registers
+      # E0554 on stable, petal build -Z rejection).
       - uses: dtolnay/rust-toolchain@nightly
         with:
+          toolchain: nightly-2026-09-19
           components: rust-src, llvm-tools-preview
 
       - uses: Swatinem/rust-cache@v2
@@ -205,8 +217,14 @@ jobs:
           git config --global --add safe.directory '*'
       - uses: actions/checkout@v4
 
+      # #1082: pin to the repo's exact toolchain (rust-toolchain.toml)
+      # so runner-environment defaults (a self-hosted runner resolving
+      # stable) cannot override it — the mini's service env defeated
+      # both the toml and the floating @nightly install (tock-registers
+      # E0554 on stable, petal build -Z rejection).
       - uses: dtolnay/rust-toolchain@nightly
         with:
+          toolchain: nightly-2026-09-19
           components: rust-src, rustfmt, clippy, llvm-tools-preview
 
       - uses: Swatinem/rust-cache@v2
@@ -264,8 +282,14 @@ jobs:
           git config --global --add safe.directory '*'
       - uses: actions/checkout@v4
 
+      # #1082: pin to the repo's exact toolchain (rust-toolchain.toml)
+      # so runner-environment defaults (a self-hosted runner resolving
+      # stable) cannot override it — the mini's service env defeated
+      # both the toml and the floating @nightly install (tock-registers
+      # E0554 on stable, petal build -Z rejection).
       - uses: dtolnay/rust-toolchain@nightly
         with:
+          toolchain: nightly-2026-09-19
           components: rust-src, llvm-tools-preview
 
       - uses: Swatinem/rust-cache@v2

@@ -55,8 +55,14 @@ jobs:
         with:
           persist-credentials: false
 
+      # #1082: pin to the repo's exact toolchain (rust-toolchain.toml)
+      # so runner-environment defaults (a self-hosted runner resolving
+      # stable) cannot override it — the mini's service env defeated
+      # both the toml and the floating @nightly install (tock-registers
+      # E0554 on stable, petal build -Z rejection).
       - uses: dtolnay/rust-toolchain@nightly
         with:
+          toolchain: nightly-2026-09-19
           components: rust-src, llvm-tools-preview
 
       - uses: Swatinem/rust-cache@v2
@@ -114,8 +120,14 @@ jobs:
         with:
           persist-credentials: false
 
+      # #1082: pin to the repo's exact toolchain (rust-toolchain.toml)
+      # so runner-environment defaults (a self-hosted runner resolving
+      # stable) cannot override it — the mini's service env defeated
+      # both the toml and the floating @nightly install (tock-registers
+      # E0554 on stable, petal build -Z rejection).
       - uses: dtolnay/rust-toolchain@nightly
         with:
+          toolchain: nightly-2026-09-19
           components: rust-src, llvm-tools-preview
 
       - name: Cache busybox source
@@ -236,8 +248,14 @@ jobs:
         with:
           persist-credentials: false
 
+      # #1082: pin to the repo's exact toolchain (rust-toolchain.toml)
+      # so runner-environment defaults (a self-hosted runner resolving
+      # stable) cannot override it — the mini's service env defeated
+      # both the toml and the floating @nightly install (tock-registers
+      # E0554 on stable, petal build -Z rejection).
       - uses: dtolnay/rust-toolchain@nightly
         with:
+          toolchain: nightly-2026-09-19
           components: rust-src, llvm-tools-preview
 
       - name: Cache busybox source
@@ -303,8 +321,14 @@ jobs:
         with:
           persist-credentials: false
 
+      # #1082: pin to the repo's exact toolchain (rust-toolchain.toml)
+      # so runner-environment defaults (a self-hosted runner resolving
+      # stable) cannot override it — the mini's service env defeated
+      # both the toml and the floating @nightly install (tock-registers
+      # E0554 on stable, petal build -Z rejection).
       - uses: dtolnay/rust-toolchain@nightly
         with:
+          toolchain: nightly-2026-09-19
           components: rust-src, llvm-tools-preview
 
       - name: Cache busybox source
@@ -372,6 +396,11 @@ jobs:
         with:
           persist-credentials: false
 
+      # #1082: pin to the repo's exact toolchain (rust-toolchain.toml)
+      # so runner-environment defaults (a self-hosted runner resolving
+      # stable) cannot override it — the mini's service env defeated
+      # both the toml and the floating @nightly install (tock-registers
+      # E0554 on stable, petal build -Z rejection).
       - uses: dtolnay/rust-toolchain@nightly
         with:
           toolchain: nightly-2026-09-19
@@ -442,6 +471,11 @@ jobs:
         with:
           persist-credentials: false
 
+      # #1082: pin to the repo's exact toolchain (rust-toolchain.toml)
+      # so runner-environment defaults (a self-hosted runner resolving
+      # stable) cannot override it — the mini's service env defeated
+      # both the toml and the floating @nightly install (tock-registers
+      # E0554 on stable, petal build -Z rejection).
       - uses: dtolnay/rust-toolchain@nightly
         with:
           toolchain: nightly-2026-09-19
@@ -499,6 +533,11 @@ jobs:
         with:
           persist-credentials: false
 
+      # #1082: pin to the repo's exact toolchain (rust-toolchain.toml)
+      # so runner-environment defaults (a self-hosted runner resolving
+      # stable) cannot override it — the mini's service env defeated
+      # both the toml and the floating @nightly install (tock-registers
+      # E0554 on stable, petal build -Z rejection).
       - uses: dtolnay/rust-toolchain@nightly
         with:
           toolchain: nightly-2026-09-19
@@ -567,6 +606,11 @@ jobs:
         with:
           persist-credentials: false
 
+      # #1082: pin to the repo's exact toolchain (rust-toolchain.toml)
+      # so runner-environment defaults (a self-hosted runner resolving
+      # stable) cannot override it — the mini's service env defeated
+      # both the toml and the floating @nightly install (tock-registers
+      # E0554 on stable, petal build -Z rejection).
       - uses: dtolnay/rust-toolchain@nightly
         with:
           toolchain: nightly-2026-09-19
@@ -638,6 +682,11 @@ jobs:
         with:
           persist-credentials: false
 
+      # #1082: pin to the repo's exact toolchain (rust-toolchain.toml)
+      # so runner-environment defaults (a self-hosted runner resolving
+      # stable) cannot override it — the mini's service env defeated
+      # both the toml and the floating @nightly install (tock-registers
+      # E0554 on stable, petal build -Z rejection).
       - uses: dtolnay/rust-toolchain@nightly
         with:
           toolchain: nightly-2026-09-19
@@ -714,6 +763,11 @@ jobs:
         with:
           persist-credentials: false
 
+      # #1082: pin to the repo's exact toolchain (rust-toolchain.toml)
+      # so runner-environment defaults (a self-hosted runner resolving
+      # stable) cannot override it — the mini's service env defeated
+      # both the toml and the floating @nightly install (tock-registers
+      # E0554 on stable, petal build -Z rejection).
       - uses: dtolnay/rust-toolchain@nightly
         with:
           toolchain: nightly-2026-09-19
@@ -779,8 +833,14 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
+      # #1082: pin to the repo's exact toolchain (rust-toolchain.toml)
+      # so runner-environment defaults (a self-hosted runner resolving
+      # stable) cannot override it — the mini's service env defeated
+      # both the toml and the floating @nightly install (tock-registers
+      # E0554 on stable, petal build -Z rejection).
       - uses: dtolnay/rust-toolchain@nightly
         with:
+          toolchain: nightly-2026-09-19
           components: rust-src, llvm-tools-preview
           targets: aarch64-unknown-none-softfloat
       - uses: Swatinem/rust-cache@v2
@@ -836,8 +896,14 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
+      # #1082: pin to the repo's exact toolchain (rust-toolchain.toml)
+      # so runner-environment defaults (a self-hosted runner resolving
+      # stable) cannot override it — the mini's service env defeated
+      # both the toml and the floating @nightly install (tock-registers
+      # E0554 on stable, petal build -Z rejection).
       - uses: dtolnay/rust-toolchain@nightly
         with:
+          toolchain: nightly-2026-09-19
           components: rust-src, llvm-tools-preview
           targets: x86_64-unknown-none
       - uses: Swatinem/rust-cache@v2
@@ -870,8 +936,14 @@ jobs:
           persist-credentials: false
           submodules: true
 
+      # #1082: pin to the repo's exact toolchain (rust-toolchain.toml)
+      # so runner-environment defaults (a self-hosted runner resolving
+      # stable) cannot override it — the mini's service env defeated
+      # both the toml and the floating @nightly install (tock-registers
+      # E0554 on stable, petal build -Z rejection).
       - uses: dtolnay/rust-toolchain@nightly
         with:
+          toolchain: nightly-2026-09-19
           components: rust-src, llvm-tools-preview
 
       - name: Cache busybox source
@@ -981,8 +1053,14 @@ jobs:
           persist-credentials: false
           submodules: true
 
+      # #1082: pin to the repo's exact toolchain (rust-toolchain.toml)
+      # so runner-environment defaults (a self-hosted runner resolving
+      # stable) cannot override it — the mini's service env defeated
+      # both the toml and the floating @nightly install (tock-registers
+      # E0554 on stable, petal build -Z rejection).
       - uses: dtolnay/rust-toolchain@nightly
         with:
+          toolchain: nightly-2026-09-19
           components: rust-src, llvm-tools-preview
 
       - name: Cache busybox source
@@ -1037,8 +1115,14 @@ jobs:
           persist-credentials: false
           submodules: true
 
+      # #1082: pin to the repo's exact toolchain (rust-toolchain.toml)
+      # so runner-environment defaults (a self-hosted runner resolving
+      # stable) cannot override it — the mini's service env defeated
+      # both the toml and the floating @nightly install (tock-registers
+      # E0554 on stable, petal build -Z rejection).
       - uses: dtolnay/rust-toolchain@nightly
         with:
+          toolchain: nightly-2026-09-19
           components: rust-src, llvm-tools-preview
 
       - name: Cache busybox source
