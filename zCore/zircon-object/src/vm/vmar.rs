@@ -2826,10 +2826,13 @@ impl VmMapping {
                     ops.push(PtOp::Update(vaddr, pte_flags));
                 }
             }
-            if inner.flags.is_empty() {
-                inner.flags = alloc::vec![inner.default_flags; inner.size / PAGE_SIZE];
-                inner.protection_overrides.clear();
-            }
+            // #1092: do NOT materialize per-page flags here. The old
+            // block allocated `vec![default_flags; size/PAGE]` (2 MB
+            // for a 1 GB mapping) and CLEARED protection_overrides —
+            // baking in the stale RW defaults and wiping the
+            // overrides the loop above just recorded, so the protect
+            // vanished. Large lazy mappings keep override-based
+            // tracking (see set_page_flags).
             ops
         };
         let mut pg_table = self.page_table.lock();
@@ -3473,6 +3476,15 @@ impl VmMappingInner {
     fn set_page_flags(&mut self, index: usize, flags: MMUFlags) {
         if index < self.flags.len() {
             self.flags[index] = flags;
+        } else {
+            // #1092: large lazy mapping (per-page `flags` empty,
+            // >256 MB) — record the change as a protection override.
+            // Silently dropping it made zx_vmar_protect a no-op for
+            // the bookkeeping: the write probes then faulted,
+            // handle_page_fault read the stale RW flags, granted the
+            // write, and Vmar.ProtectLargeUncomittedTest failed
+            // (every probe ZX_OK instead of ACCESS_DENIED).
+            self.protection_overrides.insert(index, flags);
         }
     }
 
