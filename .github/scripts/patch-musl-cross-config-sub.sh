@@ -21,9 +21,18 @@ brew tap FiloSottile/musl-cross >/dev/null 2>&1 || true
 brew list ca-certificates >/dev/null 2>&1 || brew install ca-certificates >/dev/null 2>&1 || true
 brew reinstall ca-certificates >/dev/null 2>&1 || true
 
-FORMULA="$(brew --repo FiloSottile/musl-cross)/musl-cross.rb"
-if [ ! -f "$FORMULA" ]; then
-    echo "patch-musl-cross: formula not found at $FORMULA" >&2
+# The tap's layout has varied over time: the formula lived at the
+# tap root, then moved under Formula/. Resolve it wherever it is.
+TAP_DIR="$(brew --repo FiloSottile/musl-cross)"
+FORMULA=""
+for cand in "$TAP_DIR/musl-cross.rb" "$TAP_DIR/Formula/musl-cross.rb"; do
+    if [ -f "$cand" ]; then
+        FORMULA="$cand"
+        break
+    fi
+done
+if [ -z "$FORMULA" ]; then
+    echo "patch-musl-cross: formula not found in $TAP_DIR (root or Formula/)" >&2
     exit 1
 fi
 
