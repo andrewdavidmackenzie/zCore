@@ -25,6 +25,7 @@ mod kernel_handler;
 mod utils;
 
 pub mod device_registry;
+pub mod heap;
 
 cfg_if! {
     if #[cfg(feature = "libos")] {

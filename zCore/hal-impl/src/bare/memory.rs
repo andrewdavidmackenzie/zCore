@@ -9,6 +9,7 @@
 //! aarch64/riscv64 — a 128 MiB `.bss` on aarch64 shifts the image over
 //! the initrd and breaks early page-table setup).
 
+use crate::heap::Heap;
 use core::ops::Range;
 use hal::PhysAddr;
 use lock::IrqLock;
@@ -21,7 +22,6 @@ const PAGE_BITS: usize = 12;
 mod bitmap {
     use super::*;
     use bitmap_allocator::BitAlloc;
-    use buddy_system_allocator::Heap;
     use core::{
         alloc::{GlobalAlloc, Layout},
         ops::Deref,
