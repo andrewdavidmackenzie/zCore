@@ -50,8 +50,22 @@ hal_fn_impl! {
         fn activate_paging(vmtoken: PhysAddr) {
             use x86_64::structures::paging::PhysFrame;
             let frame = PhysFrame::containing_address(x86_64::PhysAddr::new(vmtoken.0 as u64));
+            // #1086: ALWAYS update the active-table tracking, even
+            // when CR3 already holds this table. The old skip left
+            // the tracking permanently stale after any path that
+            // cleared it without switching CR3
+            // (`wait_for_page_table_release`): the CPU then ran a
+            // user table while untracked, so every
+            // `active_cpus_for_table`-targeted TLB shootdown skipped
+            // it — stale translations to freed frames, the
+            // reads-as-zeros corruption over scudo heaps and thread
+            // stacks (#1086). Setting tracking without a CR3 write is
+            // safe: CR3==target means this CPU has been translating
+            // through it, so its cached entries already belong to
+            // this table; writing the same CR3 again would only
+            // needlessly flush.
+            crate::common::vm::set_active_page_table(vmtoken);
             if Cr3::read().0 != frame {
-                crate::common::vm::set_active_page_table(vmtoken);
                 unsafe { Cr3::write(frame, Cr3Flags::empty()) };
                 trace!("set page_table @ {:#x}", vmtoken);
             }

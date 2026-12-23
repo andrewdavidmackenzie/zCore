@@ -66,13 +66,16 @@ pub fn wait_for_page_table_release(table_phys: PhysAddr) {
     // Switch THIS CPU away first if it has the table loaded.
     let my_cpu = crate::cpu::cpu_index();
     if ACTIVE_PAGE_TABLE[my_cpu].load(Ordering::Acquire) == table_phys.0 {
-        // Switch to the kernel page table.
-        // On x86_64, the kernel shares the upper half of every page
-        // table, so we can use any valid page table. Use the boot
-        // page table (CR3 at boot) or just reload the current one.
-        // For safety, just clear our tracking — the next
-        // ThreadSwitchFuture::poll will set the correct CR3.
-        ACTIVE_PAGE_TABLE[my_cpu].store(0, Ordering::Release);
+        // #1086: actually SWITCH CR3 to the kernel table. The old
+        // code only cleared the tracking and left CR3 pointing at
+        // the table whose frames are about to be freed — the CPU
+        // kept translating through it while untracked, and the next
+        // `activate_paging` for the same table hit the CR3==target
+        // skip and never restored the tracking. An untracked CPU is
+        // invisible to `active_cpus_for_table`-targeted TLB
+        // shootdowns: it retains stale translations to the freed
+        // frames (reads-as-zeros corruption, #1086).
+        switch_to_kernel_page_table();
     }
 
     // IPI other CPUs and spin-wait for them to release.
