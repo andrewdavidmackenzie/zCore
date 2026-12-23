@@ -66,9 +66,16 @@ pub fn wait_for_page_table_release(table_phys: PhysAddr) {
     // Switch THIS CPU away first if it has the table loaded.
     let my_cpu = crate::cpu::cpu_index();
     if ACTIVE_PAGE_TABLE[my_cpu].load(Ordering::Acquire) == table_phys.0 {
-        // For safety, just clear our tracking — the next
-        // ThreadSwitchFuture::poll will set the correct CR3.
-        ACTIVE_PAGE_TABLE[my_cpu].store(0, Ordering::Release);
+        // #1086: actually SWITCH CR3 to the kernel table — only
+        // clearing the tracking left the CPU translating through the
+        // table whose frames are about to be freed (and untracked,
+        // so every active_cpus_for_table-targeted TLB shootdown
+        // skipped it — the reads-as-zeros corruption). Safe now that
+        // borrowed wrappers (which drop while the table is still in
+        // use, e.g. `from_current().clone_kernel()` inside
+        // `sys_process_create`) are gated out by `owns_root`: only a
+        // wrapper that is about to free the root reaches this point.
+        switch_to_kernel_page_table();
     }
 
     // IPI other CPUs and spin-wait for them to release.
