@@ -2679,6 +2679,11 @@ impl VmMapping {
                 }
                 // Shift protection_overrides: drop prefix, re-key remainder.
                 let cut_pages = pages(cut_len);
+                // #1093 (CodeRabbit): an override covering the cut
+                // region may extend into the remainder — capture the
+                // effective flags at the new first page and pin them,
+                // or the remainder silently reverts to default_flags.
+                let effective_at_new_start = inner.page_flags(cut_pages);
                 let new_overrides: BTreeMap<usize, MMUFlags> = inner
                     .protection_overrides
                     .iter()
@@ -2691,6 +2696,12 @@ impl VmMapping {
                     })
                     .collect();
                 inner.protection_overrides = new_overrides;
+                if effective_at_new_start != inner.default_flags {
+                    inner
+                        .protection_overrides
+                        .entry(0)
+                        .or_insert(effective_at_new_start);
+                }
                 (None, alloc::vec![r])
             } else if inner.end_addr() <= end && inner.end_addr() > begin {
                 // postfix: [------xxxx]
@@ -2716,6 +2727,29 @@ impl VmMapping {
                 } else {
                     (pages(inner.size) - pages(new_len2))..pages(inner.size)
                 };
+                // #1093 (CodeRabbit): rebase the tail's protection
+                // overrides — the old code handed the tail an EMPTY
+                // map, silently reverting it to default_flags (RW)
+                // after a protect. Keys at/after the cut re-base to
+                // tail-relative indices; an override covering the cut
+                // extends into the tail, so also pin the effective
+                // flags at the tail's first page.
+                let cut_end_page = pages(end - inner.addr);
+                let effective_at_tail_start = inner.page_flags(cut_end_page);
+                let mut tail_overrides: BTreeMap<usize, MMUFlags> = inner
+                    .protection_overrides
+                    .iter()
+                    .filter_map(|(&k, &v)| {
+                        if k >= cut_end_page {
+                            Some((k - cut_end_page, v))
+                        } else {
+                            None
+                        }
+                    })
+                    .collect();
+                if effective_at_tail_start != inner.default_flags {
+                    tail_overrides.entry(0).or_insert(effective_at_tail_start);
+                }
                 let new_mapping = Arc::new(VmMapping {
                     permissions: self.permissions,
                     callback_active: core::sync::atomic::AtomicBool::new(false),
@@ -2724,7 +2758,7 @@ impl VmMapping {
                     inner: KernelMutex::new(VmMappingInner {
                         flags: inner.flags.drain(new_flags_range).collect(),
                         default_flags: inner.default_flags,
-                        protection_overrides: BTreeMap::new(),
+                        protection_overrides: tail_overrides,
                         addr: end,
                         size: new_len2,
                         vmo_offset: inner.vmo_offset + (end - inner.addr),
@@ -2796,11 +2830,54 @@ impl VmMapping {
         let ops: alloc::vec::Vec<PtOp> = {
             let mut inner = self.inner.lock();
             let mut ops = alloc::vec::Vec::new();
+            // #1092/#1093: bookkeeping first. Large lazy mappings
+            // (empty per-page `flags`, >256 MB) track protections as
+            // interval boundaries in `protection_overrides` — the old
+            // code called set_page_flags (a silent no-op here) and
+            // then materialized `vec![default_flags; n]`, wiping the
+            // just-recorded state and baking in the stale RW
+            // defaults, so zx_vmar_protect was a bookkeeping no-op.
+            // Whole-range protect rewrites default_flags; partial
+            // protect records the range and a boundary sentinel
+            // restoring the effective flags at end_index (CodeRabbit
+            // review: without the sentinel, page_flags beyond the
+            // range inherits the new flags).
+            {
+                let total_pages = inner.size / PAGE_SIZE;
+                if inner.flags.is_empty() {
+                    if start_index == 0 && end_index >= total_pages {
+                        let mut new_default = inner.default_flags;
+                        new_default.remove(MMUFlags::RXW);
+                        new_default.insert(flags & MMUFlags::RXW);
+                        inner.default_flags = new_default;
+                        inner.protection_overrides.clear();
+                    } else {
+                        let mut base = inner.page_flags(start_index);
+                        base.remove(MMUFlags::RXW);
+                        base.insert(flags & MMUFlags::RXW);
+                        let prev_end = inner.page_flags(end_index);
+                        inner.protection_overrides.insert(start_index, base);
+                        if end_index < total_pages {
+                            inner
+                                .protection_overrides
+                                .entry(end_index)
+                                .or_insert(prev_end);
+                        }
+                    }
+                }
+            }
             for i in start_index..end_index {
                 let mut new_flags = inner.page_flags(i);
                 new_flags.remove(MMUFlags::RXW);
                 new_flags.insert(flags & MMUFlags::RXW);
-                inner.set_page_flags(i, new_flags);
+                // Large lazy mappings already recorded this via the
+                // interval update above; per-page writes only apply
+                // when the per-page vector exists (and would otherwise
+                // insert one override entry PER PAGE — 256 K entries
+                // for a 1 GB protect).
+                if !inner.flags.is_empty() {
+                    inner.set_page_flags(i, new_flags);
+                }
                 let vaddr = inner.addr + i * PAGE_SIZE;
                 if !new_flags.intersects(MMUFlags::RXW) {
                     #[cfg(target_os = "none")]
@@ -2826,13 +2903,6 @@ impl VmMapping {
                     ops.push(PtOp::Update(vaddr, pte_flags));
                 }
             }
-            // #1092: do NOT materialize per-page flags here. The old
-            // block allocated `vec![default_flags; size/PAGE]` (2 MB
-            // for a 1 GB mapping) and CLEARED protection_overrides —
-            // baking in the stale RW defaults and wiping the
-            // overrides the loop above just recorded, so the protect
-            // vanished. Large lazy mappings keep override-based
-            // tracking (see set_page_flags).
             ops
         };
         let mut pg_table = self.page_table.lock();
