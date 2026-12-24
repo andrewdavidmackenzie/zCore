@@ -37,11 +37,13 @@ Two hosted pools and two self-hosted runners serve CI:
    hosts, so QEMU runs same-arch (fastest TCG) or hardware-accelerated.
    The only exception is riscv64: no riscv hardware exists, so those
    lanes run on `ubuntu-latest` (the most available runner) under TCG.
-2. **aarch64 QEMU lanes use `runs-on: arm64`** — a label carried by
-   *both* hosted ARM64 pools (`ubuntu-24.04-arm` and `macos-latest`)
-   and the Mini. GitHub offers the job to every matching runner and
-   whichever is free claims it: maximum availability, and (after
-   #1094) the HVF-accelerated Mini is the fastest member of the pool.
+2. **aarch64 QEMU lanes run on `ubuntu-24.04-arm`** (hosted-only,
+   native-arch TCG). The `arm64` label pool (hosted ubuntu-arm +
+   hosted macOS + the Mini) was tried and hosted runners did not
+   reliably claim `arm64`-labelled jobs — the queue stalled for an
+   hour with available runners. When the Mini + HVF (#1094) is
+   ready, it rejoins via a dedicated lane or by carrying the
+   `ubuntu-24.04-arm` label.
 3. **The desktop competes, never gates.** Self-hosted runners carrying
    `ubuntu-latest` join that job pool, but every `ubuntu-latest` lane
    is always backed by GitHub's hosted pool.

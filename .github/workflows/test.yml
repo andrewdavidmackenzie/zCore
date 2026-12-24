@@ -331,7 +331,7 @@ jobs:
     # + the self-hosted Mini all carry the arm64 label; GitHub picks
     # whichever is free. Fork PRs map to the hosted-only ARM label so
     # untrusted code never runs on the Mini.
-    runs-on: ${{ (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository) && 'ubuntu-24.04-arm' || 'arm64' }}
+    runs-on: ubuntu-24.04-arm
     steps:
       # The Linux legs may run on the hosted ARM image or a future
       # Linux self-hosted runner; ensure the essentials exist. No-op
@@ -438,14 +438,14 @@ jobs:
     # aarch64 uses the arm64 pool (see CI.md); x86_64 stays on
     # ubuntu-latest where the desktop competes. Fork PRs map to
     # hosted-only labels.
-    runs-on: ${{ (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository) && (matrix.runner == 'arm64' && 'ubuntu-24.04-arm' || 'ubuntu-24.04') || matrix.runner }}
+    runs-on: ${{ (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository) && (matrix.runner == 'ubuntu-latest' && 'ubuntu-24.04' || matrix.runner) || matrix.runner }}
     timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
         include:
           - arch: aarch64
-            runner: arm64
+            runner: ubuntu-24.04-arm
             container: null
             qemu-pkg: qemu-system-arm
           - arch: x86_64
@@ -508,14 +508,14 @@ jobs:
     name: Petal User-Mode Tests (${{ matrix.arch }})
     # aarch64 uses the arm64 pool (see CI.md); x86_64 stays on
     # ubuntu-latest. Fork PRs map to hosted-only labels.
-    runs-on: ${{ (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository) && (matrix.runner == 'arm64' && 'ubuntu-24.04-arm' || 'ubuntu-24.04') || matrix.runner }}
+    runs-on: ${{ (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository) && (matrix.runner == 'ubuntu-latest' && 'ubuntu-24.04' || matrix.runner) || matrix.runner }}
     timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:
         include:
           - arch: aarch64
-            runner: arm64
+            runner: ubuntu-24.04-arm
             container: null
             qemu-pkg: qemu-system-arm
           - arch: x86_64
@@ -660,7 +660,7 @@ jobs:
     # arm64 pool (see CI.md): hosted ubuntu-24.04-arm + hosted macOS
     # + the self-hosted Mini; GitHub picks whichever is free. Fork PRs
     # map to the hosted-only ARM label.
-    runs-on: ${{ (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository) && 'ubuntu-24.04-arm' || 'arm64' }}
+    runs-on: ubuntu-24.04-arm
     # Same prebuilt C++ suite as x86_64, booted on zCore's
     # core-tests.qemu-aarch64 product with the aarch64 prebuilt
     # (prebuilt/zircon-test/aarch64). TCG on a native arm runner; allow
@@ -750,7 +750,7 @@ jobs:
     # arm64 pool (see CI.md): hosted ubuntu-24.04-arm + hosted macOS
     # + the self-hosted Mini. Fork PRs map to the hosted-only ARM
     # label. No container (macOS pool members can't take one).
-    runs-on: ${{ (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository) && 'ubuntu-24.04-arm' || 'arm64' }}
+    runs-on: ubuntu-24.04-arm
     timeout-minutes: 30
     steps:
       - name: Install Linux tooling
