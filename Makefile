@@ -571,6 +571,11 @@ core-tests: core-tests-build
 		[ "$$pid" = "$$$$" ] || kill "$$pid" 2>/dev/null || true; \
 	done
 	@sleep 1
+	@# #1093: print KVM vs TCG clearly — a lane's wall time is dominated
+	@# by which acceleration QEMU got, and CI runners differ.
+	@if [ -f tools/scripts/qemu-accel.sh ]; then \
+		ARCH=$(CORE_TESTS_ARCH) bash -c 'source tools/scripts/qemu-accel.sh "$$ARCH" 2>/dev/null; accel_banner' 2>/dev/null || true; \
+	fi
 	@echo "==> Running $(CORE_TESTS_ARCH) core-tests in QEMU (timeout=$(CORE_TESTS_TIMEOUT)s, log=$(CORE_TESTS_LOG))..."
 	# Brace-group the launch so $$! is QEMU's PID, not a subshell's.
 	@if [ "$(CORE_TESTS_ARCH)" = aarch64 ]; then \

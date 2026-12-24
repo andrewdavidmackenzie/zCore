@@ -35,3 +35,6 @@ buddy_system_allocator = { path = "../../vendor/buddy_system_allocator" }
 
 [package.metadata.cargo-all-features]
 skip_package = true
+
+[lints]
+workspace = true

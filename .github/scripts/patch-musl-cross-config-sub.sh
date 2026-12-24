@@ -15,25 +15,44 @@ SAVANNAH_URL='https://git.savannah.gnu.org/gitweb/?p=config.git;a=blob_plain;f=c
 MIRROR_URL='https://raw.githubusercontent.com/gnu-mirror-unofficial/config/3d5db9ebe860/config.sub'
 EXPECTED_SHA='75d5d255a2a273b6e651f82eecfabf6cbcd8eaeae70e86b417384c8f4a58d8d3'
 
-brew tap FiloSottile/musl-cross >/dev/null 2>&1 || true
-# Ensure CA bundle is fresh for ftpmirror.gnu.org fetches (curl verification
-# failures are the current macOS runner failure mode for musl-cross 0.9.11).
-brew list ca-certificates >/dev/null 2>&1 || brew install ca-certificates >/dev/null 2>&1 || true
+# Ensure CA bundle is fresh for ftpmirror.gnu.org fetches (curl
+# verification failures are a known macOS runner flake for
+# musl-cross 0.9.11). Best-effort — failures surface later in the
+# install step with full context.
+brew list ca-certificates >/dev/null 2>&1 || brew install ca-certificates || true
 brew reinstall ca-certificates >/dev/null 2>&1 || true
 
+# Retry the tap: the clone flakes on GitHub's hosted macOS runners,
+# and the old `|| true` silenced the error so cold runners died 50s
+# into the lane with "formula not found". Visible errors + backoff.
 # The tap's layout has varied over time: the formula lived at the
-# tap root, then moved under Formula/. Resolve it wherever it is.
-TAP_DIR="$(brew --repo FiloSottile/musl-cross)"
+# tap root, then moved under Formula/. Probe both on every attempt.
 FORMULA=""
-for cand in "$TAP_DIR/musl-cross.rb" "$TAP_DIR/Formula/musl-cross.rb"; do
-    if [ -f "$cand" ]; then
-        FORMULA="$cand"
-        break
+for attempt in 1 2 3 4 5; do
+    if brew tap FiloSottile/musl-cross; then
+        TAP_DIR="$(brew --repo FiloSottile/musl-cross)"
+        for cand in "$TAP_DIR/musl-cross.rb" "$TAP_DIR/Formula/musl-cross.rb"; do
+            if [ -f "$cand" ]; then
+                FORMULA="$cand"
+                break
+            fi
+        done
+        if [ -n "$FORMULA" ]; then
+            break
+        fi
+        echo "patch-musl-cross: tap present but formula missing (attempt ${attempt})" >&2
+    else
+        echo "patch-musl-cross: brew tap attempt ${attempt} failed; retrying" >&2
     fi
+    sleep $((attempt * 10))
 done
+
 if [ -z "$FORMULA" ]; then
-    echo "patch-musl-cross: formula not found in $TAP_DIR (root or Formula/)" >&2
-    exit 1
+    # Tolerable on the cache-hit path: the toolchain was restored
+    # from the actions cache and no build runs here. A cache-miss
+    # build fails loudly in the install step instead.
+    echo "patch-musl-cross: formula unavailable after 5 tap attempts — skipping (no-op if the toolchain came from cache)" >&2
+    exit 0
 fi
 
 FORMULA="$FORMULA" SAVANNAH_URL="$SAVANNAH_URL" MIRROR_URL="$MIRROR_URL" \

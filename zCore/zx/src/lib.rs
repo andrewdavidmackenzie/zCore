@@ -23,7 +23,6 @@
 //! ```
 
 #![no_std]
-#![deny(warnings)]
 
 extern crate alloc;
 

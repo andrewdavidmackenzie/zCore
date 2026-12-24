@@ -126,7 +126,7 @@ impl INodeImpl {
                 let mut disk_block_id: u32 = 0;
                 self.fs.device.read_block(
                     indirect_block_id as usize,
-                    ENTRY_SIZE * (indirect_id as usize % BLK_NENTRY),
+                    ENTRY_SIZE * (indirect_id % BLK_NENTRY),
                     disk_block_id.as_buf_mut(),
                 )?;
                 assert!(disk_block_id > 0);
@@ -167,7 +167,7 @@ impl INodeImpl {
                 let disk_block_id = disk_block_id as u32;
                 self.fs.device.write_block(
                     indirect_block_id as usize,
-                    ENTRY_SIZE * (indirect_id as usize % BLK_NENTRY),
+                    ENTRY_SIZE * (indirect_id % BLK_NENTRY),
                     disk_block_id.as_buf(),
                 )?;
                 Ok(())
@@ -178,9 +178,9 @@ impl INodeImpl {
     /// Only for Dir
     fn get_file_inode_and_entry_id(&self, name: &str) -> Option<(INodeId, usize)> {
         (0..self.disk_inode.read().size as usize / DIRENT_SIZE)
-            .map(|i| (self.read_direntry(i as usize).unwrap(), i))
+            .map(|i| (self.read_direntry(i).unwrap(), i))
             .find(|(entry, _)| entry.name.as_ref() == name)
-            .map(|(entry, id)| (entry.id as INodeId, id as usize))
+            .map(|(entry, id)| (entry.id as INodeId, id))
     }
     fn get_file_inode_id(&self, name: &str) -> Option<INodeId> {
         self.get_file_inode_and_entry_id(name)
@@ -340,7 +340,7 @@ impl INodeImpl {
         if len > MAX_FILE_SIZE {
             return Err(FsError::InvalidParam);
         }
-        let blocks = ((len + BLKSIZE - 1) / BLKSIZE) as u32;
+        let blocks = (len.div_ceil(BLKSIZE)) as u32;
         if blocks > MAX_NBLOCK_DOUBLE_INDIRECT as u32 {
             return Err(FsError::InvalidParam);
         }
@@ -962,7 +962,7 @@ impl SimpleFileSystem {
     }
     /// Create a new SFS on blank disk
     pub fn create(device: Arc<dyn Device>, space: usize) -> vfs::Result<Arc<Self>> {
-        let blocks = (space + BLKSIZE - 1) / BLKSIZE;
+        let blocks = space.div_ceil(BLKSIZE);
         let freemap_blocks = (space + BLKBITS * BLKSIZE - 1) / BLKBITS / BLKSIZE;
         assert!(blocks >= 16, "space too small");
 
@@ -975,7 +975,7 @@ impl SimpleFileSystem {
         };
         let free_map = {
             let mut bitset = BitVec::with_capacity(freemap_blocks * BLKBITS);
-            bitset.extend(core::iter::repeat(false).take(freemap_blocks * BLKBITS));
+            bitset.extend(core::iter::repeat_n(false, freemap_blocks * BLKBITS));
             for i in (BLKN_FREEMAP + freemap_blocks)..blocks {
                 bitset.set(i, true);
             }

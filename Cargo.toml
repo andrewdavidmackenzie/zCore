@@ -51,3 +51,17 @@ debug = false
 # Target definitions are in configs/<name>.toml.
 # See configs/ directory for available build targets.
 
+[workspace.lints.rust]
+# Single source of truth for lint enforcement (see CI.md): every
+# cargo invocation — local or CI, build/test/clippy — fails on
+# warnings. Replaces per-crate `#![deny(warnings)]` attributes.
+warnings = "deny"
+
+[workspace.lints.clippy]
+all = "warn"
+
+[workspace.lints.cargo]
+# sfs is used in bare-metal mode (both linux and zircon
+# personalities) but the code is cfg'd out in libos mode. The cargo
+# unused-deps lint cannot see through cfg gates.
+unused_dependencies = "allow"

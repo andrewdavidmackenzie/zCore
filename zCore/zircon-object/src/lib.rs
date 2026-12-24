@@ -6,7 +6,6 @@
 //! - `hypervisor`: Enables `zircon_object::hypervisor` (`Guest` and `Vcpu`).
 
 #![cfg_attr(not(test), no_std)]
-#![deny(warnings)]
 // The `impl_downcast!` macro from `downcast-rs` triggers this lint; we cannot fix upstream.
 #![allow(clippy::multiple_bound_locations)]
 // #![deny(missing_docs)] // effectively unenforced

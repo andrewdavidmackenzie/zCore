@@ -3,6 +3,26 @@
 #![feature(get_mut_unchecked)]
 // some interfaces is still under developing
 #![allow(dead_code)]
+// #1093: the workspace lint policy (warnings = deny, CI.md) surfaced
+// ~20 pre-existing clippy::all lints in this crate. They are style
+// debt, not bugs — waived here so the policy can land without
+// touching scheduler internals; cleanup tracked separately.
+// - upper_case_acronyms: STRONG/WEAK/KILLED/UNUSED signal bits are
+//   named after the Zircon signal definitions they implement.
+// - borrow_interior_mutable_const: the declare_count_helper statics
+//   and Lazy-style per-CPU slots are intentional interior mutability.
+// - needless_range_loop: several sched scans index multiple
+//   collections in lockstep; the indexed form is the clear one.
+#![allow(
+    clippy::upper_case_acronyms,
+    clippy::borrow_interior_mutable_const,
+    clippy::declare_interior_mutable_const,
+    clippy::needless_range_loop,
+    clippy::crate_in_macro_def,
+    clippy::unnecessary_unwrap,
+    clippy::manual_is_multiple_of,
+    clippy::option_map_or_none
+)]
 
 cfg_if::cfg_if! {
   if #[cfg(target_arch = "x86_64")] {

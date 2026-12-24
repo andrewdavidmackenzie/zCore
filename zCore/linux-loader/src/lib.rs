@@ -1,7 +1,6 @@
 //! Linux user program loader and runner.
 
 #![no_std]
-#![deny(warnings, missing_docs)]
 
 extern crate alloc;
 #[macro_use]

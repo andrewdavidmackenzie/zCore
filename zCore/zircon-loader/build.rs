@@ -324,7 +324,7 @@ fn string_view_code(arch: Arch, s: &str) -> Vec<u8> {
             // adr x0, #str_offset: 0x10000000 | (immlo << 29) | (immhi << 5) | Rd
             let immlo = (str_offset & 0x3) as u32;
             let immhi = ((str_offset >> 2) & 0x7FFFF) as u32;
-            let adr = 0x10000000u32 | (immlo << 29) | (immhi << 5) | 0; // x0
+            let adr = 0x10000000u32 | (immlo << 29) | (immhi << 5); // x0
             code.extend_from_slice(&adr.to_le_bytes());
             // movz x1, #len
             let movz = 0xD2800001u32 | ((len as u32 & 0xFFFF) << 5);
@@ -352,11 +352,10 @@ fn string_view_code(arch: Arch, s: &str) -> Vec<u8> {
             // auipc a0, 0: 0x00000517
             code.extend_from_slice(&0x00000517u32.to_le_bytes());
             // addi a0, a0, str_offset: imm[11:0] | rs1 | funct3=000 | rd | 0010011
-            let addi =
-                ((str_offset as u32 & 0xFFF) << 20) | (10 << 15) | (0 << 12) | (10 << 7) | 0x13;
+            let addi = ((str_offset as u32 & 0xFFF) << 20) | (10 << 15) | (10 << 7) | 0x13;
             code.extend_from_slice(&addi.to_le_bytes());
             // li a1, len: addi a1, x0, len
-            let li = ((len as u32 & 0xFFF) << 20) | (0 << 15) | (0 << 12) | (11 << 7) | 0x13;
+            let li = ((len as u32 & 0xFFF) << 20) | (11 << 7) | 0x13;
             code.extend_from_slice(&li.to_le_bytes());
             // ret: jalr x0, x1, 0
             code.extend_from_slice(&0x00008067u32.to_le_bytes());
@@ -789,7 +788,7 @@ fn generate_vdso_elf(header: &std::path::Path, output: &std::path::Path, arch: A
         let already_exists = sym_entries.iter().any(|e| {
             let existing = &dynstr[e.name_off as usize..];
             let end = existing.iter().position(|&b| b == 0).unwrap_or(0);
-            &existing[..end] == name1[..name1.len() - 1].as_bytes()
+            existing[..end] == name1.as_bytes()[..name1.len() - 1]
         });
         if already_exists {
             continue;
@@ -943,6 +942,9 @@ fn generate_vdso_elf(header: &std::path::Path, output: &std::path::Path, arch: A
     );
 }
 
+/// Write one ELF program-header entry; the parameters ARE the
+/// phdr fields (one-to-one with Elf64_Phdr).
+#[allow(clippy::too_many_arguments)]
 fn write_phdr(
     elf: &mut [u8],
     off: usize,

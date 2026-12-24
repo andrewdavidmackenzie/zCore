@@ -15,3 +15,6 @@ hal = { path = "../hal" }
 # Built as a static library; the vDSO ELF is assembled by xtask
 # from the generated object code.
 crate-type = ["staticlib"]
+
+[lints]
+workspace = true
