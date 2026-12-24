@@ -15,16 +15,37 @@ SAVANNAH_URL='https://git.savannah.gnu.org/gitweb/?p=config.git;a=blob_plain;f=c
 MIRROR_URL='https://raw.githubusercontent.com/gnu-mirror-unofficial/config/3d5db9ebe860/config.sub'
 EXPECTED_SHA='75d5d255a2a273b6e651f82eecfabf6cbcd8eaeae70e86b417384c8f4a58d8d3'
 
-brew tap FiloSottile/musl-cross >/dev/null 2>&1 || true
-# Ensure CA bundle is fresh for ftpmirror.gnu.org fetches (curl verification
-# failures are the current macOS runner failure mode for musl-cross 0.9.11).
-brew list ca-certificates >/dev/null 2>&1 || brew install ca-certificates >/dev/null 2>&1 || true
+# Ensure CA bundle is fresh for ftpmirror.gnu.org fetches (curl
+# verification failures are a known macOS runner flake for
+# musl-cross 0.9.11). Best-effort — failures surface later in the
+# install step with full context.
+brew list ca-certificates >/dev/null 2>&1 || brew install ca-certificates || true
 brew reinstall ca-certificates >/dev/null 2>&1 || true
 
-FORMULA="$(brew --repo FiloSottile/musl-cross)/musl-cross.rb"
-if [ ! -f "$FORMULA" ]; then
-    echo "patch-musl-cross: formula not found at $FORMULA" >&2
-    exit 1
+# Retry the tap: the clone flakes on GitHub's hosted macOS runners,
+# and the old `|| true` silenced the error so cold runners died 50s
+# into the lane with "formula not found". Visible errors + backoff.
+FORMULA=""
+for attempt in 1 2 3 4 5; do
+    if brew tap FiloSottile/musl-cross; then
+        candidate="$(brew --repo FiloSottile/musl-cross)/musl-cross.rb"
+        if [ -f "$candidate" ]; then
+            FORMULA="$candidate"
+            break
+        fi
+        echo "patch-musl-cross: tap present but formula missing (attempt ${attempt})" >&2
+    else
+        echo "patch-musl-cross: brew tap attempt ${attempt} failed; retrying" >&2
+    fi
+    sleep $((attempt * 10))
+done
+
+if [ -z "$FORMULA" ]; then
+    # Tolerable on the cache-hit path: the toolchain was restored
+    # from the actions cache and no build runs here. A cache-miss
+    # build fails loudly in the install step instead.
+    echo "patch-musl-cross: formula unavailable after 5 tap attempts — skipping (no-op if the toolchain came from cache)" >&2
+    exit 0
 fi
 
 FORMULA="$FORMULA" SAVANNAH_URL="$SAVANNAH_URL" MIRROR_URL="$MIRROR_URL" \

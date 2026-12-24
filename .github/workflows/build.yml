@@ -17,17 +17,56 @@ jobs:
   # workspace job removed: cargo fmt + cargo build is a subset of
   # the clippy job which does fmt + clippy (superset of build).
 
+  # Bare-metal kernel BUILD gates, one per target arch, on the host
+  # that can build it most natively:
+  #   - x86_64 + riscv64 build on ubuntu-latest (x86_64 hosts; native
+  #     for x86_64, and riscv64 is a pure cross-check with no native
+  #     hardware anywhere). Self-hosted X64 runners carrying the
+  #     ubuntu-latest label (e.g. amackenz-desktop) compete for these
+  #     jobs but CI never depends on them — the hosted pool always
+  #     backs them up.
+  #   - aarch64 cross-builds on macOS to validate the different
+  #     (Homebrew/musl-cross) toolchain — Apple Silicon runs aarch64
+  #     natively. x86_64 does NOT build on macOS: no Intel Macs
+  #     exist, so the build could never be executed there (use the
+  #     ubuntu lane above).
+  # Fork PRs map to hosted-only labels so untrusted code never runs
+  # on self-hosted runners.
+  bare-metal-linux:
+    name: Bare-metal ${{ matrix.arch }} (ubuntu)
+    runs-on: ${{ (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository) && 'ubuntu-24.04' || 'ubuntu-latest' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: [x86_64, riscv64]
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@nightly
+        with:
+          toolchain: nightly-2026-09-19
+          components: rust-src, llvm-tools-preview
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: bare-metal-${{ matrix.arch }}-ubuntu
+
+      - name: Build ${{ matrix.arch }} bare-metal (busybox product)
+        run: cargo bin -m busybox.qemu-${{ matrix.arch }}
+
+      - name: Build ${{ matrix.arch }} bare-metal (petal product, Zircon only)
+        if: matrix.arch == 'x86_64'
+        run: cargo bin -m petal.qemu-${{ matrix.arch }}
+
   bare-metal:
     name: Bare-metal ${{ matrix.arch }} (macOS)
     # Fork PRs use a hosted-only label; other macOS runs can use any
     # runner with the macos-latest label (hosted or self-hosted).
     runs-on: ${{ (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository) && 'macos-26' || 'macos-latest' }}
-    # Ubuntu bare-metal builds are covered by boot/zircon tests in test.yml.
-    # Keep macOS to validate cross-compilation on a different toolchain.
     strategy:
       fail-fast: false
       matrix:
-        arch: [aarch64, riscv64, x86_64]
+        arch: [aarch64]
     steps:
       - uses: actions/checkout@v4
 
@@ -103,11 +142,18 @@ jobs:
         run: cargo bin -m petal.qemu-${{ matrix.arch }}
 
   libos:
-    name: LibOS build
-    # macOS removed: 3x slower than ubuntu, redundant. See #248.
-    # Fork PRs use a hosted-only label (ubuntu-24.04); other runs can
-    # use any runner with the ubuntu-latest label (hosted or self-hosted).
-    runs-on: ${{ (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository) && 'ubuntu-24.04' || 'ubuntu-latest' }}
+    name: LibOS build (${{ matrix.arch }})
+    # Host-arch matrix: libos mode builds for the HOST arch, so both
+    # x86_64 and arm64 host paths must be exercised (cfg(target_arch)
+    # code only compiles/runs on a matching host).
+    # Fork PRs use hosted-only labels (ubuntu-24.04); other runs can
+    # use any runner with the matching label (hosted or self-hosted
+    # — amackenz-desktop competes on the x86_64 entry only).
+    runs-on: ${{ (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository) && (matrix.arch == 'arm64' && 'ubuntu-24.04-arm' || 'ubuntu-24.04') || (matrix.arch == 'arm64' && 'ubuntu-24.04-arm' || 'ubuntu-latest') }}
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: [x86_64, arm64]
     # Hermetic environment: the ubuntu:24.04 image is identical on
     # hosted and self-hosted runners (the host only provides a
     # container runtime), so PR results never depend on a machine's
@@ -147,7 +193,7 @@ jobs:
 
       - uses: Swatinem/rust-cache@v2
         with:
-          key: libos
+          key: libos-${{ matrix.arch }}
 
       - name: Build libos (busybox product, Linux mode)
         run: cargo zcore-build -m busybox.libos
@@ -156,10 +202,17 @@ jobs:
         run: cargo zcore-build -m petal.libos
 
   clippy:
-    name: Clippy (all targets)
-    # Fork PRs use a hosted-only label (ubuntu-24.04); other runs can
-    # use any runner with the ubuntu-latest label (hosted or self-hosted).
-    runs-on: ${{ (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository) && 'ubuntu-24.04' || 'ubuntu-latest' }}
+    name: Clippy (all targets, ${{ matrix.arch }})
+    # Host-arch matrix: the bare-metal targets are cross-linted via
+    # --target on any host, but the LIBOS invocations compile for the
+    # host arch — arm64 host paths need an arm64 host to be linted.
+    # Fork PRs use hosted-only labels (ubuntu-24.04); other runs can
+    # use any runner with the matching label (hosted or self-hosted).
+    runs-on: ${{ (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository) && (matrix.arch == 'arm64' && 'ubuntu-24.04-arm' || 'ubuntu-24.04') || (matrix.arch == 'arm64' && 'ubuntu-24.04-arm' || 'ubuntu-latest') }}
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: [x86_64, arm64]
     # Hermetic environment: the ubuntu:24.04 image is identical on
     # hosted and self-hosted runners (the host only provides a
     # container runtime), so PR results never depend on a machine's
@@ -199,7 +252,7 @@ jobs:
 
       - uses: Swatinem/rust-cache@v2
         with:
-          key: clippy
+          key: clippy-${{ matrix.arch }}
 
       - name: Clippy all targets and personalities
         run: cargo check-style
@@ -213,9 +266,11 @@ jobs:
 
   hardware-targets:
     name: Hardware targets (build-only)
-    # Fork PRs use a hosted-only label (ubuntu-24.04); other runs can
-    # use any runner with the ubuntu-latest label (hosted or self-hosted).
-    runs-on: ${{ (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository) && 'ubuntu-24.04' || 'ubuntu-latest' }}
+    # aarch64-board targets (raspi400, jolla-c2, qemu-aarch64 with
+    # Linux emulation) dominate this build-only job, so it runs on
+    # an aarch64 host (cross-compilation via cargo targets; nothing
+    # executes). Fork PRs map to the hosted-only ARM label.
+    runs-on: ubuntu-24.04-arm
     # Hermetic environment: the ubuntu:24.04 image is identical on
     # hosted and self-hosted runners (the host only provides a
     # container runtime), so PR results never depend on a machine's

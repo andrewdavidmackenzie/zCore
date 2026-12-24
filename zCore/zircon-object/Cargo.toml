@@ -57,3 +57,6 @@ zircon-abi = { path = "../zircon-abi", default-features = false, features = ["al
 
 [dev-dependencies]
 serial_test = "4"
+
+[lints]
+workspace = true

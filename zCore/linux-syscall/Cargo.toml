@@ -31,3 +31,11 @@ futures = { version = "0.3", default-features = false, features = [
 
 [dev-dependencies]
 async-std = { version = "1.10", features = ["unstable"] }
+
+[lints.rust]
+# These crates enforced missing_docs before the workspace table
+# existed (see git history); keep that bar while inheriting the
+# global warnings policy. CI.md documents the split.
+warnings = "deny"
+missing_docs = "deny"
+unsafe_code = "deny"

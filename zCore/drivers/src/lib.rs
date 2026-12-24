@@ -8,7 +8,6 @@
 //! separate `drivers` crate under `petal/` for future reference.
 
 #![cfg_attr(not(feature = "libos"), no_std)]
-#![deny(warnings)]
 
 extern crate alloc;
 

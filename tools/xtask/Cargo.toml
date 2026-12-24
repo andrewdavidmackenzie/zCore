@@ -27,3 +27,6 @@ shadow-rs = "0.11"
 
 [target.'cfg(not(target_arch = "riscv64"))'.build-dependencies]
 shadow-rs = "0.11"
+
+[lints]
+workspace = true

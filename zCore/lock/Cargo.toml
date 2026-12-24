@@ -29,3 +29,6 @@ cortex-a = "7.2.0"
 # LibOS mode
 [target.'cfg(not(target_os = "none"))'.dependencies]
 spin = "0.9"
+
+[lints]
+workspace = true

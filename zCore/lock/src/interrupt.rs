@@ -281,6 +281,9 @@ cfg_if::cfg_if! {
             }
 
             #[inline]
+            #[allow(dead_code)] // convenience wrapper; callers use
+            // depth_add_to directly to control the shared/percpu
+            // target explicitly (#908).
             pub(crate) fn depth_add(delta: i64) {
                 depth_add_to(delta, !GS_DEPTH_READY.load(core::sync::atomic::Ordering::Relaxed))
             }
@@ -503,7 +506,7 @@ pub(crate) fn push_off() -> IrqState {
     #[cfg(all(target_os = "none", not(target_arch = "x86_64")))]
     let cpu_slot = percpu_depth::current_slot();
     #[cfg(not(all(target_os = "none", not(target_arch = "x86_64"))))]
-    let cpu_slot = usize::MAX;
+    let _cpu_slot = usize::MAX;
     // #523 diagnostics: remember where the outermost IrqLock on this CPU
     // was taken, so the KernelMutex tripwire can name the critical
     // section that forbade yielding.

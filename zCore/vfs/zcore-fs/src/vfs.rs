@@ -372,7 +372,7 @@ impl FileSystem for PseudoFs {
         Ok(())
     }
     fn root_inode(&self) -> Arc<dyn INode> {
-        PseudoRoot::new()
+        PseudoRoot::new_root()
     }
     fn info(&self) -> FsInfo {
         FsInfo {
@@ -395,7 +395,7 @@ impl FileSystem for PseudoFs {
 struct PseudoRoot;
 
 impl PseudoRoot {
-    fn new() -> Arc<dyn INode> {
+    fn new_root() -> Arc<dyn INode> {
         Arc::new(Self)
     }
 }
