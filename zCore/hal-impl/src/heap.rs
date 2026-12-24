@@ -393,9 +393,15 @@ mod test {
         let mut heap = Heap::<32>::new();
         assert!(heap.alloc(Layout::from_size_align(1, 1).unwrap()).is_err());
 
-        let space: [usize; 100] = [0; 100];
+        // `add_to_heap` writes free-list links into the region, so the
+        // backing array must be writable and the range derived from
+        // `as_mut_ptr()` to avoid writing through `const`-derived pointers.
+        let mut space: [usize; 100] = [0; 100];
         unsafe {
-            heap.add_to_heap(space.as_ptr() as usize, space.as_ptr().add(100) as usize);
+            heap.add_to_heap(
+                space.as_mut_ptr() as usize,
+                space.as_mut_ptr().add(100) as usize,
+            );
         }
         let addr = heap.alloc(Layout::from_size_align(1, 1).unwrap());
         assert!(addr.is_ok());
@@ -407,10 +413,13 @@ mod test {
         let mut heap = Heap::<8>::new();
         assert!(heap.alloc(Layout::from_size_align(1, 1).unwrap()).is_err());
 
-        // 512 bytes of space
-        let space: [u8; 512] = [0; 512];
+        // 512 bytes of writable space (add_to_heap writes free-list links)
+        let mut space: [u8; 512] = [0; 512];
         unsafe {
-            heap.add_to_heap(space.as_ptr() as usize, space.as_ptr().add(512) as usize);
+            heap.add_to_heap(
+                space.as_mut_ptr() as usize,
+                space.as_mut_ptr().add(512) as usize,
+            );
         }
         let addr = heap.alloc(Layout::from_size_align(1, 1).unwrap());
         assert!(addr.is_ok());
@@ -419,9 +428,12 @@ mod test {
     #[test]
     fn test_heap_oom() {
         let mut heap = Heap::<32>::new();
-        let space: [usize; 100] = [0; 100];
+        let mut space: [usize; 100] = [0; 100];
         unsafe {
-            heap.add_to_heap(space.as_ptr() as usize, space.as_ptr().add(100) as usize);
+            heap.add_to_heap(
+                space.as_mut_ptr() as usize,
+                space.as_mut_ptr().add(100) as usize,
+            );
         }
 
         assert!(heap
@@ -435,9 +447,12 @@ mod test {
         let mut heap = Heap::<32>::new();
         assert!(heap.alloc(Layout::from_size_align(1, 1).unwrap()).is_err());
 
-        let space: [usize; 100] = [0; 100];
+        let mut space: [usize; 100] = [0; 100];
         unsafe {
-            heap.add_to_heap(space.as_ptr() as usize, space.as_ptr().add(100) as usize);
+            heap.add_to_heap(
+                space.as_mut_ptr() as usize,
+                space.as_mut_ptr().add(100) as usize,
+            );
         }
         for _ in 0..100 {
             let addr = heap.alloc(Layout::from_size_align(1, 1).unwrap()).unwrap();
