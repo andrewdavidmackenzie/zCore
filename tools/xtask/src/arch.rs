@@ -102,7 +102,7 @@ impl Arch {
         let host = std::env::consts::ARCH; // "x86_64" | "aarch64" | ...
         let (asset, extracted) = if host == "aarch64" {
             (
-                "https://github.com/andrewdavidmackenzie/zCore/releases/download/musl-cache/aarch64-linux-musl-native.tgz".to_string(),
+                "https://github.com/andrewdavidmackenzie/zCore/releases/download/musl-cache/aarch64-linux-musl-native-v2.tgz".to_string(),
                 "aarch64-linux-musl-native".to_string(),
             )
         } else {
