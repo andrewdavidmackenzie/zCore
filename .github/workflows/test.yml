@@ -339,8 +339,11 @@ jobs:
       - name: Install Linux tooling
         if: runner.os == 'Linux'
         run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends \
+          # Containers run as root (no sudo); hosted runners need it.
+          SUDO=""
+          [ "$(id -u)" != "0" ] && SUDO="sudo"
+          $SUDO apt-get update
+          $SUDO apt-get install -y --no-install-recommends \
             ca-certificates git curl wget build-essential \
             python3 pkg-config libssl-dev file
           git config --global --add safe.directory '*'
@@ -465,8 +468,11 @@ jobs:
       - name: Install Linux tooling
         if: runner.os == 'Linux'
         run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends \
+          # Containers run as root (no sudo); hosted runners need it.
+          SUDO=""
+          [ "$(id -u)" != "0" ] && SUDO="sudo"
+          $SUDO apt-get update
+          $SUDO apt-get install -y --no-install-recommends \
             ca-certificates git curl wget build-essential \
             python3 pkg-config libssl-dev file
           git config --global --add safe.directory '*'
@@ -526,8 +532,11 @@ jobs:
       - name: Install Linux tooling
         if: runner.os == 'Linux'
         run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends \
+          # Containers run as root (no sudo); hosted runners need it.
+          SUDO=""
+          [ "$(id -u)" != "0" ] && SUDO="sudo"
+          $SUDO apt-get update
+          $SUDO apt-get install -y --no-install-recommends \
             ca-certificates git curl wget build-essential \
             python3 pkg-config libssl-dev file mtools
           git config --global --add safe.directory '*'
@@ -674,8 +683,11 @@ jobs:
       - name: Install Linux tooling
         if: runner.os == 'Linux'
         run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends \
+          # Containers run as root (no sudo); hosted runners need it.
+          SUDO=""
+          [ "$(id -u)" != "0" ] && SUDO="sudo"
+          $SUDO apt-get update
+          $SUDO apt-get install -y --no-install-recommends \
             ca-certificates git curl wget build-essential \
             python3 pkg-config libssl-dev file
           git config --global --add safe.directory '*' 
@@ -744,8 +756,11 @@ jobs:
       - name: Install Linux tooling
         if: runner.os == 'Linux'
         run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends \
+          # Containers run as root (no sudo); hosted runners need it.
+          SUDO=""
+          [ "$(id -u)" != "0" ] && SUDO="sudo"
+          $SUDO apt-get update
+          $SUDO apt-get install -y --no-install-recommends \
             ca-certificates git curl wget build-essential \
             python3 pkg-config libssl-dev file
           git config --global --add safe.directory '*'
