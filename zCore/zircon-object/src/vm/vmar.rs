@@ -2855,13 +2855,31 @@ impl VmMapping {
                         let mut base = inner.page_flags(start_index);
                         base.remove(MMUFlags::RXW);
                         base.insert(flags & MMUFlags::RXW);
+                        // Capture the effective flags at `end_index`
+                        // BEFORE dropping interior boundaries — one of
+                        // them may currently supply them.
                         let prev_end = inner.page_flags(end_index);
+                        // Drop boundaries strictly inside the replaced
+                        // interval: they describe sub-ranges this protect
+                        // overwrites, and if left in place they shadow
+                        // the new flags in `page_flags` (CodeRabbit
+                        // review: a stale RW boundary would let a later
+                        // write fault re-grant WRITE even though the
+                        // PTEs were set RO). A pre-existing boundary at
+                        // exactly `end_index` holds the same value as
+                        // `prev_end`, so re-inserting unconditionally is
+                        // equivalent to the old `or_insert`.
+                        let stale: alloc::vec::Vec<usize> = inner
+                            .protection_overrides
+                            .range((start_index + 1)..end_index)
+                            .map(|(&k, _)| k)
+                            .collect();
+                        for k in stale {
+                            inner.protection_overrides.remove(&k);
+                        }
                         inner.protection_overrides.insert(start_index, base);
                         if end_index < total_pages {
-                            inner
-                                .protection_overrides
-                                .entry(end_index)
-                                .or_insert(prev_end);
+                            inner.protection_overrides.insert(end_index, prev_end);
                         }
                     }
                 }
@@ -4124,6 +4142,71 @@ mod tests {
 
         // Protect with a subset of the original permissions should succeed.
         assert!(vmar.protect(base, PAGE_SIZE, MMUFlags::READ).is_ok());
+    }
+
+    #[test]
+    fn protect_large_lazy_replaces_interior_overrides() {
+        // CodeRabbit review on #1089: protecting an interval must drop
+        // stale interior `protection_overrides` boundaries — otherwise
+        // `page_flags` reports the old flags for pages whose PTEs this
+        // protect just rewrote, and a later WRITE fault re-grants WRITE.
+        // Construct the mapping directly (not via `map_at`) so the test
+        // does not eagerly commit 256 MB in hosted mode; `protect` only
+        // touches bookkeeping and (no-op) page-table ops here.
+        let vmar = VmAddressRegion::new_root();
+        let rw = MMUFlags::READ | MMUFlags::WRITE;
+        let page_count = 65537usize; // > 65536 → large lazy mapping
+        let vmo = VmObject::new_paged(page_count);
+        let mapping = VmMapping::new(
+            vmar.addr(),
+            page_count * PAGE_SIZE,
+            vmo,
+            0,
+            rw,
+            rw,
+            vmar.page_table.clone(),
+            false,
+        );
+        {
+            let inner = mapping.inner.lock();
+            assert!(
+                inner.flags.is_empty(),
+                "expected a large lazy mapping without per-page flags"
+            );
+            let base = inner.addr;
+            let size = inner.size;
+            drop(inner);
+            // Install host-side PTEs for the pages the protects below
+            // touch — `protect` applies PtOp::Update to them, and the
+            // hosted mock page table can only mprotect mapped pages.
+            let mut pt = vmar.page_table.lock();
+            for i in 0..4usize {
+                pt.map(
+                    Page::new_aligned(base + i * PAGE_SIZE, PageSize::default_page()),
+                    PhysAddr::new(i * PAGE_SIZE),
+                    rw,
+                )
+                .unwrap();
+            }
+            assert_eq!(size, page_count * PAGE_SIZE);
+        }
+
+        // Interior protect [1,2) as RW — records boundaries at 1 and 2.
+        mapping.protect(rw, 1, 2);
+        // Superset protect [0,3) as READ — must fully govern pages 0..3.
+        mapping.protect(MMUFlags::READ, 0, 3);
+
+        let inner = mapping.inner.lock();
+        for i in 0..3 {
+            assert_eq!(
+                inner.page_flags(i),
+                MMUFlags::READ,
+                "stale interior boundary survived the superset protect"
+            );
+        }
+        // Beyond the protected range the original RW flags survive.
+        assert_eq!(inner.page_flags(3), rw);
+        assert_eq!(inner.page_flags(page_count - 1), rw);
     }
 
     #[test]
