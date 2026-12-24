@@ -1,4 +1,4 @@
-﻿//! Supported architecture definitions.
+//! Supported architecture definitions.
 
 use crate::{commands::wget, LinuxRootfs, XError, ARCHS, TARGET};
 use os_xtask_utils::{dir, CommandExt, Tar};
@@ -107,7 +107,9 @@ impl Arch {
             )
         } else {
             (
-                format!("https://github.com/YdrMaster/zCore/releases/download/musl-cache/{name}.tgz"),
+                format!(
+                    "https://github.com/YdrMaster/zCore/releases/download/musl-cache/{name}.tgz"
+                ),
                 name.clone(),
             )
         };
