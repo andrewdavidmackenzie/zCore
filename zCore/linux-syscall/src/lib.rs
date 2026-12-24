@@ -15,7 +15,7 @@
 //!
 
 #![no_std]
-#![deny(warnings, unsafe_code, missing_docs)]
+#![deny(unsafe_code)]
 #![allow(clippy::upper_case_acronyms)]
 
 #[macro_use]

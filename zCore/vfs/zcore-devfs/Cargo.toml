@@ -7,3 +7,6 @@ edition = "2018"
 [dependencies]
 zcore-fs = { path = "../zcore-fs" }
 spin = "0.9"
+
+[lints]
+workspace = true

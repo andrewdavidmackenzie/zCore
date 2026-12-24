@@ -27,20 +27,23 @@ jobs:
     # Runs the same `make host-tests` as pre-push: xtask, zircon-abi,
     # executor, the vfs crates, drivers, zircon-object, hal-impl and
     # zircon-tests.
+    # Host-arch matrix: libos/host-mode code paths are
+    # cfg(target_arch)-dependent, so both x86_64 and arm64 Linux
+    # hosts run the suite (plus macOS for host-mode on macOS).
     timeout-minutes: 20
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest]
-    # #1068: containerize the Linux leg (see #1064). Self-hosted
+        os: [ubuntu-latest, ubuntu-24.04-arm, macos-latest]
+    # #1068: containerize the Linux legs (see #1064). Self-hosted
     # runners with SELinux need label=disable (verified on the runner;
     # no-op on hosted). null on the macOS leg, which runs on the host.
-    container: ${{ matrix.os == 'ubuntu-latest' && fromJSON('{"image":"ubuntu:24.04","options":"--security-opt label=disable"}') || null }}
+    container: ${{ matrix.os != 'macos-latest' && fromJSON('{"image":"ubuntu:24.04","options":"--security-opt label=disable"}') || null }}
     steps:
       # The ubuntu:24.04 image is minimal; the toolchain actions and
-      # build scripts need these. Containerized (Linux) leg only.
+      # build scripts need these. Containerized (Linux) legs only.
       - name: Install container tooling
-        if: matrix.os == 'ubuntu-latest'
+        if: matrix.os != 'macos-latest'
         run: |
           apt-get update
           apt-get install -y --no-install-recommends \
@@ -324,33 +327,22 @@ jobs:
 
   zircon-boot-test:
     name: Zircon Boot Test (aarch64)
-    # Fork PRs use hosted-only labels (macos-26 / ubuntu-24.04); other
-    # runs can use any runner with the macos-latest / ubuntu-latest
-    # labels (hosted or self-hosted). Non-shared labels (e.g.
-    # ubuntu-24.04-arm) pass through unchanged.
-    runs-on: ${{ (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository) && (matrix.os == 'macos-latest' && 'macos-26' || matrix.os == 'ubuntu-latest' && 'ubuntu-24.04' || matrix.os) || matrix.os }}
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-24.04-arm, macos-latest]
-    # #1068: containerize the hosted-ARM leg (see #1064); macOS stays
-    # on the host (no container runtime there).
-    container: ${{ matrix.os == 'ubuntu-24.04-arm' && fromJSON('{"image":"ubuntu:24.04","options":"--security-opt label=disable"}') || null }}
+    # arm64 pool (see CI.md): hosted ubuntu-24.04-arm + hosted macOS
+    # + the self-hosted Mini all carry the arm64 label; GitHub picks
+    # whichever is free. Fork PRs map to the hosted-only ARM label so
+    # untrusted code never runs on the Mini.
+    runs-on: ${{ (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository) && 'ubuntu-24.04-arm' || 'arm64' }}
     steps:
-      # The ubuntu:24.04 image is minimal; the toolchain actions and
-      # build scripts need these (git for checkout + the git_version!
-      # proc-macro, curl/wget for toolchain downloads, build-essential
-      # for build scripts).
-      - name: Install container tooling
-        if: matrix.os == 'ubuntu-24.04-arm'
+      # The Linux legs may run on the hosted ARM image or a future
+      # Linux self-hosted runner; ensure the essentials exist. No-op
+      # needs on hosted images, harmless there.
+      - name: Install Linux tooling
+        if: runner.os == 'Linux'
         run: |
-          apt-get update
-          apt-get install -y --no-install-recommends \
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
             ca-certificates git curl wget build-essential \
             python3 pkg-config libssl-dev file
-          # The workdir is bind-mounted with the host runner user's
-          # ownership, which the container's root does not match:
-          # git refuses it as "dubious ownership".
           git config --global --add safe.directory '*'
       - uses: actions/checkout@v4
         with:
@@ -364,7 +356,7 @@ jobs:
 
       - uses: Swatinem/rust-cache@v2
         with:
-          key: zircon-aarch64-${{ matrix.os }}
+          key: zircon-aarch64-pool
 
       - name: Install QEMU (Linux)
         if: runner.os == 'Linux'
@@ -440,40 +432,43 @@ jobs:
 
   rust-tests-qemu:
     name: Rust Zircon Tests (${{ matrix.arch }})
-    runs-on: ${{ (matrix.runner == 'ubuntu-latest' && (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository)) && 'ubuntu-24.04' || matrix.runner }}
+    # aarch64 uses the arm64 pool (see CI.md); x86_64 stays on
+    # ubuntu-latest where the desktop competes. Fork PRs map to
+    # hosted-only labels.
+    runs-on: ${{ (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository) && (matrix.runner == 'arm64' && 'ubuntu-24.04-arm' || 'ubuntu-24.04') || matrix.runner }}
     timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
         include:
           - arch: aarch64
-            runner: ubuntu-24.04-arm
+            runner: arm64
+            container: null
             qemu-pkg: qemu-system-arm
           - arch: x86_64
             runner: ubuntu-latest
+            container: '{"image":"ubuntu:24.04","options":"--security-opt label=disable"}'
             qemu-pkg: qemu-system-x86 ovmf
           # riscv64 disabled: LTO strips primary_core_init body, turning
           # it into a panic stub. Needs investigation — see #XXX.
           # - arch: riscv64
           #   runner: ubuntu-latest
           #   qemu-pkg: qemu-system-misc
-    # #1068: containerize both legs (see #1064) — hosted ARM runners
-    # support containers too. SELinux self-hosted runners need
-    # label=disable (verified; no-op hosted).
-    container:
-      image: ubuntu:24.04
-      options: --security-opt label=disable
+    # Containerized only where the runner is Linux-with-container
+    # (the x86_64 entry); the arm64 pool includes macOS runners,
+    # which cannot take containers.
+    container: ${{ matrix.container && fromJSON(matrix.container) || null }}
+    defaults:
+      run:
+        shell: bash
     steps:
-      - name: Install container tooling
+      - name: Install Linux tooling
+        if: runner.os == 'Linux'
         run: |
-          apt-get update
-          apt-get install -y --no-install-recommends \
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
             ca-certificates git curl wget build-essential \
             python3 pkg-config libssl-dev file
-          # The workdir is bind-mounted with the host runner user's
-          # ownership, which the container's root does not match:
-          # git (checkout, and the git_version! proc-macro that builds
-          # run) refuses it as "dubious ownership".
           git config --global --add safe.directory '*'
       - uses: actions/checkout@v4
         with:
@@ -488,8 +483,13 @@ jobs:
         with:
           key: rust-tests-${{ matrix.arch }}-${{ matrix.runner }}
 
-      - name: Install QEMU
+      - name: Install QEMU (Linux)
+        if: runner.os == 'Linux'
         run: .github/scripts/ci-apt.sh ${{ matrix.qemu-pkg }}
+
+      - name: Install QEMU (macOS)
+        if: runner.os == 'macOS'
+        run: brew install qemu
 
       - name: Build and run Rust zircon-tests (kernel mode)
         run: make rust-tests RUST_TESTS_ARCH=${{ matrix.arch }}
@@ -500,48 +500,36 @@ jobs:
 
   petal-tests-qemu:
     name: Petal User-Mode Tests (${{ matrix.arch }})
-    # Fork PRs use a hosted-only label (ubuntu-24.04); other runs can
-    # use any runner with the ubuntu-latest label (hosted or self-hosted).
-    runs-on: ${{ (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository) && 'ubuntu-24.04' || 'ubuntu-latest' }}
+    # aarch64 uses the arm64 pool (see CI.md); x86_64 stays on
+    # ubuntu-latest. Fork PRs map to hosted-only labels.
+    runs-on: ${{ (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository) && (matrix.runner == 'arm64' && 'ubuntu-24.04-arm' || 'ubuntu-24.04') || matrix.runner }}
     timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:
         include:
           - arch: aarch64
+            runner: arm64
+            container: null
             qemu-pkg: qemu-system-arm
           - arch: x86_64
+            runner: ubuntu-latest
+            container: '{"image":"ubuntu:24.04","options":"--security-opt label=disable"}'
             qemu-pkg: qemu-system-x86 ovmf
-    # Hermetic environment: the ubuntu:24.04 image is identical on
-    # hosted and self-hosted runners (the host only provides a
-    # container runtime), so PR results never depend on a machine's
-    # local setup.
-    container:
-      image: ubuntu:24.04
-      # #1068: self-hosted runners with SELinux (rootful podman) label
-      # containers container_t, which cannot read the runner's
-      # user_home_t _temp step scripts ("bash /__w/_temp/<uuid>.sh:
-      # Permission denied" — verified: label=disable makes the exact
-      # runner mechanism pass; rootless sessions skip labeling, which
-      # is why the failure was intermittent). No-op on hosted runners.
-      options: --security-opt label=disable
+    # Containerized only for the Linux-container entry (x86_64); the
+    # arm64 pool includes macOS runners, which cannot take containers.
+    container: ${{ matrix.container && fromJSON(matrix.container) || null }}
     defaults:
       run:
         shell: bash
     steps:
-      # The ubuntu:24.04 image is minimal: git for checkout/submodules,
-      # curl/wget for the toolchain downloads, build-essential for
-      # build scripts, python3/pkg-config/libssl-dev for the build.
-      - name: Install container tooling
+      - name: Install Linux tooling
+        if: runner.os == 'Linux'
         run: |
-          apt-get update
-          apt-get install -y --no-install-recommends \
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
             ca-certificates git curl wget build-essential \
             python3 pkg-config libssl-dev file mtools
-          # The workdir is bind-mounted with the host runner user's
-          # ownership, which the container's root does not match:
-          # git (checkout, submodules, and the git_version! proc-macro
-          # that builds run) refuses it as "dubious ownership".
           git config --global --add safe.directory '*'
       - uses: actions/checkout@v4
         with:
@@ -556,8 +544,13 @@ jobs:
         with:
           key: petal-tests-${{ matrix.arch }}
 
-      - name: Install QEMU
+      - name: Install QEMU (Linux)
+        if: runner.os == 'Linux'
         run: .github/scripts/ci-apt.sh ${{ matrix.qemu-pkg }}
+
+      - name: Install QEMU (macOS)
+        if: runner.os == 'macOS'
+        run: brew install qemu
 
       - name: Run petal user-mode test suite (single boot)
         run: tools/scripts/petal-tests.sh ${{ matrix.arch }}
@@ -655,7 +648,10 @@ jobs:
   zircon-core-tests-aarch64:
     name: Zircon Core Tests (aarch64)
     needs: [unit-test, rust-tests-qemu]
-    runs-on: ubuntu-24.04-arm
+    # arm64 pool (see CI.md): hosted ubuntu-24.04-arm + hosted macOS
+    # + the self-hosted Mini; GitHub picks whichever is free. Fork PRs
+    # map to the hosted-only ARM label.
+    runs-on: ${{ (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository) && 'ubuntu-24.04-arm' || 'arm64' }}
     # Same prebuilt C++ suite as x86_64, booted on zCore's
     # core-tests.qemu-aarch64 product with the aarch64 prebuilt
     # (prebuilt/zircon-test/aarch64). TCG on a native arm runner; allow
@@ -672,24 +668,17 @@ jobs:
     # 369/467 tests). Budget the suite for the SLOW runner, not the
     # fast one: 3.5h for the run plus build/setup margin.
     timeout-minutes: 240
-    # #1068: containerize (see #1064) — hosted ARM runners support
-    # containers (multi-arch ubuntu:24.04); completes the hermetic
-    # matrix and protects future ARM self-hosted runners. SELinux
-    # self-hosted runners need label=disable (verified; no-op hosted).
-    container:
-      image: ubuntu:24.04
-      options: --security-opt label=disable
+    # No container: the arm64 pool includes macOS runners (see
+    # CI.md). Linux legs get the essentials installed directly.
     steps:
-      # The ubuntu:24.04 image is minimal; the toolchain actions and
-      # build scripts need these (git for checkout + the git_version!
-      # proc-macro, curl/wget for toolchain downloads, build-essential
-      # for build scripts).
-      - name: Install container tooling
+      - name: Install Linux tooling
+        if: runner.os == 'Linux'
         run: |
-          apt-get update
-          apt-get install -y --no-install-recommends \
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
             ca-certificates git curl wget build-essential \
             python3 pkg-config libssl-dev file
+          git config --global --add safe.directory '*' 
           # The workdir is bind-mounted with the host runner user's
           # ownership, which the container's root does not match:
           # git (checkout, and the git_version! proc-macro that builds
@@ -709,8 +698,13 @@ jobs:
         with:
           key: core-tests-aarch64
 
-      - name: Install QEMU
+      - name: Install QEMU (Linux)
+        if: runner.os == 'Linux'
         run: .github/scripts/ci-apt.sh qemu-system-arm
+
+      - name: Install QEMU (macOS)
+        if: runner.os == 'macOS'
+        run: brew install qemu
 
       - name: Build core-tests (aarch64)
         run: make core-tests-build CORE_TESTS_ARCH=aarch64
@@ -741,30 +735,19 @@ jobs:
 
   fuchsia-test-aarch64:
     name: Fuchsia Test (aarch64)
-    runs-on: ubuntu-24.04-arm
+    # arm64 pool (see CI.md): hosted ubuntu-24.04-arm + hosted macOS
+    # + the self-hosted Mini. Fork PRs map to the hosted-only ARM
+    # label. No container (macOS pool members can't take one).
+    runs-on: ${{ (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository) && 'ubuntu-24.04-arm' || 'arm64' }}
     timeout-minutes: 30
-    # #1068: containerize (see #1064) — hosted ARM runners support
-    # containers (multi-arch ubuntu:24.04); completes the hermetic
-    # matrix and protects future ARM self-hosted runners. SELinux
-    # self-hosted runners need label=disable (verified; no-op hosted).
-    container:
-      image: ubuntu:24.04
-      options: --security-opt label=disable
     steps:
-      # The ubuntu:24.04 image is minimal; the toolchain actions and
-      # build scripts need these (git for checkout + the git_version!
-      # proc-macro, curl/wget for toolchain downloads, build-essential
-      # for build scripts).
-      - name: Install container tooling
+      - name: Install Linux tooling
+        if: runner.os == 'Linux'
         run: |
-          apt-get update
-          apt-get install -y --no-install-recommends \
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
             ca-certificates git curl wget build-essential \
             python3 pkg-config libssl-dev file
-          # The workdir is bind-mounted with the host runner user's
-          # ownership, which the container's root does not match:
-          # git (checkout, and the git_version! proc-macro that builds
-          # run) refuses it as "dubious ownership".
           git config --global --add safe.directory '*'
       - uses: actions/checkout@v4
         with:
@@ -777,7 +760,11 @@ jobs:
         with:
           key: fuchsia-aarch64
       - name: Install QEMU (Linux)
+        if: runner.os == 'Linux'
         run: .github/scripts/ci-apt.sh qemu-system-arm
+      - name: Install QEMU (macOS)
+        if: runner.os == 'macOS'
+        run: brew install qemu
       - name: Verify Fuchsia aarch64 prebuilt
         run: test -f prebuilt/fuchsia/aarch64/fuchsia.zbi && test -f prebuilt/fuchsia/aarch64/userboot.elf && test -f prebuilt/fuchsia/aarch64/vdso.elf
       - name: Build Fuchsia aarch64 lane

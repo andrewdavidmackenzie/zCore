@@ -5,7 +5,6 @@
 // #![feature(core_intrinsics)]
 #![allow(clippy::uninit_vec)]
 #![allow(static_mut_refs)]
-#![deny(warnings)]
 // JUST FOR DEBUG
 #![allow(dead_code)]
 

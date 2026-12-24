@@ -8,3 +8,6 @@ edition = "2018"
 zcore-fs = { path = "../zcore-fs" }
 spin = "0.9"
 log = "0.4"
+
+[lints]
+workspace = true

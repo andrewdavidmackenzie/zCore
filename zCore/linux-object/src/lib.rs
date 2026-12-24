@@ -1,7 +1,6 @@
 //! Linux kernel objects
 
 #![no_std]
-#![deny(warnings)]
 // #![deny(missing_docs)] // effectively unenforced
 #![allow(clippy::upper_case_acronyms)]
 #![allow(clippy::uninit_vec)]
