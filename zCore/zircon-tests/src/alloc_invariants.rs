@@ -62,7 +62,7 @@ fn contiguous_alloc_freed_per_page() {
 
     for pages in [2usize, 3, 4, 5] {
         // Allocate n contiguous pages, write a pattern, free per-page.
-        let mut frames = PhysFrame::new_contiguous(pages, 0);
+        let frames = PhysFrame::new_contiguous(pages, 0);
         assert!(!frames.is_empty(), "contiguous alloc of {pages} pages");
         // Contiguity contract.
         for w in frames.windows(2) {
