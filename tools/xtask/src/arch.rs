@@ -119,7 +119,7 @@ impl Arch {
         dir::rm(&dir).unwrap();
 
         wget(asset, &tgz);
-        Tar::xf(&tgz, Some(target)).invoke();
+        Tar::xf(&tgz, Some(target.clone())).invoke();
 
         // Native archive extracts to a different directory name; the
         // Makefile expects $(ARCH)-linux-musl-cross/bin on PATH.
