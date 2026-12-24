@@ -30,7 +30,7 @@ jobs:
     name: Bare-metal ${{ matrix.arch }} (macOS)
     # Fork PRs use a hosted-only label; other macOS runs can use any
     # runner with the macos-latest label (hosted or self-hosted).
-    runs-on: ${{ (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository) && 'macos-26' || 'zCore' }}
+    runs-on: ${{ (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository) && 'macos-26' || 'macos-latest' }}
     # Ubuntu bare-metal builds are covered by boot/zircon tests in test.yml.
     # Keep macOS to validate cross-compilation on a different toolchain.
     strategy:
