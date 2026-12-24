@@ -36,7 +36,7 @@ jobs:
     # Runs the same `make host-tests` as pre-push: xtask, zircon-abi,
     # executor, the vfs crates, drivers, zircon-object, hal-impl and
     # zircon-tests.
-    timeout-minutes: 20
+    timeout-minutes: 45  # hosted-macOS-healthy + margin (was 20, sized for the mini)
     strategy:
       fail-fast: false
       matrix:
@@ -109,7 +109,7 @@ jobs:
     # #1082: hard backstop — a wedged QEMU boot or stuck build
     # step must not hold the (sole self-hosted macOS) runner
     # indefinitely; a healthy run is well under this bound.
-    timeout-minutes: 25
+    timeout-minutes: 60  # hosted-macOS-healthy + margin (was 25, sized for the mini)
     steps:
       # The ubuntu:24.04 image is minimal; the toolchain actions and
       # build scripts need these. Containerized (Linux) leg only.
@@ -240,7 +240,7 @@ jobs:
     # #1082: hard backstop — a wedged QEMU boot or stuck build
     # step must not hold the (sole self-hosted macOS) runner
     # indefinitely; a healthy run is well under this bound.
-    timeout-minutes: 25
+    timeout-minutes: 60  # hosted-macOS-healthy + margin (was 25, sized for the mini)
     steps:
       - name: Install container tooling
         run: |
@@ -310,7 +310,7 @@ jobs:
     # #1082: hard backstop — a wedged QEMU boot or stuck build
     # step must not hold the (sole self-hosted macOS) runner
     # indefinitely; a healthy run is well under this bound.
-    timeout-minutes: 25
+    timeout-minutes: 60  # hosted-macOS-healthy + margin (was 25, sized for the mini)
     steps:
       # The ubuntu:24.04 image is minimal: git for checkout/submodules,
       # curl/wget for the toolchain downloads, build-essential for
@@ -384,7 +384,7 @@ jobs:
     # #1082: hard backstop — a wedged QEMU boot or stuck build
     # step must not hold the (sole self-hosted macOS) runner
     # indefinitely; a healthy run is well under this bound.
-    timeout-minutes: 30
+    timeout-minutes: 75  # hosted-macOS-healthy + margin (was 30, sized for the mini)
     steps:
       # The ubuntu:24.04 image is minimal; the toolchain actions and
       # build scripts need these (git for checkout + the git_version!
@@ -460,7 +460,7 @@ jobs:
     # #1082: hard backstop — a wedged QEMU boot or stuck build
     # step must not hold the (sole self-hosted macOS) runner
     # indefinitely; a healthy run is well under this bound.
-    timeout-minutes: 30
+    timeout-minutes: 75  # hosted-macOS-healthy + margin (was 30, sized for the mini)
     steps:
       # The ubuntu:24.04 image is minimal: git for checkout/submodules,
       # curl/wget for the toolchain downloads, build-essential for
@@ -954,7 +954,7 @@ jobs:
     # #1082: hard backstop — a wedged QEMU boot or stuck build
     # step must not hold the (sole self-hosted macOS) runner
     # indefinitely; a healthy run is well under this bound.
-    timeout-minutes: 25
+    timeout-minutes: 60  # hosted-macOS-healthy + margin (was 25, sized for the mini)
     steps:
       - uses: actions/checkout@v4
         with:
@@ -1122,7 +1122,7 @@ jobs:
     # #1082: hard backstop — a wedged QEMU boot or stuck build
     # step must not hold the (sole self-hosted macOS) runner
     # indefinitely; a healthy run is well under this bound.
-    timeout-minutes: 25
+    timeout-minutes: 60  # hosted-macOS-healthy + margin (was 25, sized for the mini)
     steps:
       - name: Install container tooling
         run: |

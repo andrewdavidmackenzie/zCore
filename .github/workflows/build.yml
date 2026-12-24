@@ -40,7 +40,7 @@ jobs:
     # #1082: hard backstop — a wedged QEMU boot or stuck build
     # step must not hold the (sole self-hosted macOS) runner
     # indefinitely; a healthy run is well under this bound.
-    timeout-minutes: 45
+    timeout-minutes: 90  # hosted-macOS-healthy + margin (was 45, sized for the mini)
     steps:
       - uses: actions/checkout@v4
 
