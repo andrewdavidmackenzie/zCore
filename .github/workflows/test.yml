@@ -95,6 +95,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
+          submodules: true
 
       - uses: dtolnay/rust-toolchain@nightly
         with:
@@ -702,6 +703,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
+          submodules: true
 
       - uses: dtolnay/rust-toolchain@nightly
         with:
