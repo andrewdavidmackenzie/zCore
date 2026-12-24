@@ -733,7 +733,13 @@ jobs:
   zircon-core-tests-aarch64:
     name: Zircon Core Tests (aarch64)
     needs: [unit-test, rust-tests-qemu]
-    runs-on: ubuntu-24.04-arm
+    # #1082: hosted ubuntu-24.04-arm runners are too slow for this
+    # suite — two attempts timed out the full 12600 s budget mid-run
+    # (18:1 wall/guest ratio; the suite needs ~8700 s on a healthy
+    # runner). Pin to the self-hosted Linux box (idle, fast, proven
+    # with container lanes); fork PRs keep the hosted label since
+    # they cannot use self-hosted runners.
+    runs-on: ${{ (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository) && 'ubuntu-24.04-arm' || 'zCore-linux' }}
     # Same prebuilt C++ suite as x86_64, booted on zCore's
     # core-tests.qemu-aarch64 product with the aarch64 prebuilt
     # (prebuilt/zircon-test/aarch64). TCG on a native arm runner; allow
