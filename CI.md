@@ -107,16 +107,17 @@ Notes:
   A lane may therefore run Linux QEMU one run and macOS QEMU the
   next — availability is deliberately preferred over per-run OS
   determinism.
-- **musl-cross constraint** (boot-smoke and libc-test stay as
-  OS twins, NOT pool lanes): the busybox-rooted products need a
-  musl cross-toolchain that EXECUTES on the build host. On Linux the
-  xtask downloads prebuilt x86_64-hosted binaries
-  (musl-cache GitHub release) — these cannot run on ubuntu-24.04-arm,
-  and no aarch64-hosted archive is wired up. macOS is fine (Homebrew
-  musl-cross builds natively on Apple Silicon). Until an
-  aarch64-hosted musl toolchain is provided, busybox product lanes
-  run on `ubuntu-latest` (x86_64 TCG for the aarch64 guest) or
-  macOS, not the `arm64` pool.
+- **musl-cross constraint SOLVED (#1093)**: busybox-rooted products
+  need a musl cross-toolchain that EXECUTES on the build host. On
+  x86_64 hosts the xtask downloads the musl-cache GitHub-release
+  archives (i386-hosted binaries); on **aarch64 Linux hosts** it
+  fetches musl.cc's **aarch64-hosted NATIVE toolchain**
+  (`aarch64-linux-musl-native.tgz` — same prefixed binary names,
+  aarch64 ELF) and renames the extracted `*-native/` directory to
+  the `*-cross/` layout the Makefile's PATH entry expects. Boot-smoke
+  and libc-test aarch64 therefore run as single `ubuntu-24.04-arm`
+  lanes — no x86_64-host cross-arch TCG, no Homebrew musl-cross
+  source builds. macOS is out of the loop for these products.
 - **Bare-metal (macOS)** builds the busybox product for aarch64 with
   the Homebrew/musl-cross toolchain. riscv64 builds on ubuntu (same
   toolchain family as its test lanes); x86_64 builds natively on

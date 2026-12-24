@@ -90,17 +90,45 @@ impl Arch {
         let origin = self.origin();
         let target = self.target();
 
+        // #1093: the toolchain archive must match BOTH the target arch
+        // (which musl libc it builds) and the HOST arch (which binaries
+        // can execute on the build machine). The musl-cache assets are
+        // i386-hosted; on an aarch64 Linux host (ubuntu-24.04-arm
+        // runners) those binaries cannot run — fetch musl.cc's
+        // aarch64-hosted NATIVE toolchain instead (same prefixed
+        // aarch64-linux-musl-gcc binary names, host binaries are
+        // aarch64 ELF). It extracts to `*-native/`; rename to the
+        // `*-cross/` layout the Makefile's PATH entry expects.
+        let host = std::env::consts::ARCH; // "x86_64" | "aarch64" | ...
+        let (asset, extracted) = if host == "aarch64" {
+            (
+                "https://musl.cc/aarch64-linux-musl-native.tgz".to_string(),
+                "aarch64-linux-musl-native".to_string(),
+            )
+        } else {
+            (
+                format!("https://github.com/YdrMaster/zCore/releases/download/musl-cache/{name}.tgz"),
+                name.clone(),
+            )
+        };
+
         let tgz = origin.join(format!("{name}.tgz"));
         let dir = target.join(&name);
 
         dir::create_parent(&dir).unwrap();
         dir::rm(&dir).unwrap();
 
-        wget(
-            format!("https://github.com/YdrMaster/zCore/releases/download/musl-cache/{name}.tgz"),
-            &tgz,
-        );
+        wget(asset, &tgz);
         Tar::xf(&tgz, Some(target)).invoke();
+
+        // Native archive extracts to a different directory name; the
+        // Makefile expects $(ARCH)-linux-musl-cross/bin on PATH.
+        if extracted != name {
+            let extracted_dir = target.join(&extracted);
+            if extracted_dir.is_dir() {
+                let _ = std::fs::rename(&extracted_dir, &dir);
+            }
+        }
 
         dir
     }
