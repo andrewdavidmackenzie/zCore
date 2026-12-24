@@ -1,6 +1,5 @@
 #![cfg_attr(not(feature = "libos"), no_std)]
 #![cfg_attr(not(feature = "libos"), no_main)]
-#![deny(warnings)]
 #![allow(static_mut_refs)]
 
 #[cfg(test)]

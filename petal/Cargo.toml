@@ -307,3 +307,6 @@ path = "src/bin/object_wait_extra_test.rs"
 [[bin]]
 name = "test-runner"
 path = "src/bin/test_runner.rs"
+
+[lints]
+workspace = true

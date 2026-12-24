@@ -1,3 +1,5 @@
+//! Build script: generates syscall table code from the ABI definitions.
+
 use std::io::Write;
 
 fn main() {

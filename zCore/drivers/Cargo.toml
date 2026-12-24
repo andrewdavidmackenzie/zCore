@@ -64,3 +64,6 @@ x86_64 = { version = "0.15", optional = true }
 pc-keyboard = { version = "0.9", optional = true }
 riscv = { version = "0.9", optional = true }
 pci_types = { version = "0.10", optional = true }
+
+[lints]
+workspace = true

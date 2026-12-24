@@ -23,7 +23,6 @@
 //! a SAFETY comment naming which part of the signature it relies on.
 
 #![no_std]
-#![deny(warnings)]
 
 use core::sync::atomic::{AtomicPtr, Ordering};
 

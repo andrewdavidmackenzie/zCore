@@ -265,7 +265,7 @@ impl<T, L> Locked<T, L> {
         T::Target: LockFor<M>,
         L: LockBefore<M>,
     {
-        let t: &T::Target = &*self.0;
+        let t: &T::Target = &self.0;
         let guard = t.lock();
         (guard, Locked(t, PhantomData))
     }

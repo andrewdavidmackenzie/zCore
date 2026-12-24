@@ -96,3 +96,6 @@ raw-cpuid = "11"
 x2apic = "0.5"
 acpi = "4.1"
 bootloader_api = "0.11"
+
+[lints]
+workspace = true

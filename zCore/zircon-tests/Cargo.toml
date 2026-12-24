@@ -31,3 +31,6 @@ xmas-elf = "0.7"
 
 [package.metadata.cargo-all-features]
 skip_package = true
+
+[lints]
+workspace = true

@@ -1,7 +1,7 @@
 //! Zircon syscall implementations
 
 #![no_std]
-#![deny(warnings, unsafe_code, unreachable_patterns)]
+#![deny(unsafe_code, unreachable_patterns)]
 #![allow(unexpected_cfgs)]
 
 #[macro_use]

@@ -12,3 +12,6 @@ alloc = []
 userspace = []
 # Enable ZBI format support (requires alloc). Used by kernel, not userspace.
 zbi = ["alloc"]
+
+[lints]
+workspace = true

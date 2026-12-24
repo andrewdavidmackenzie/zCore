@@ -16,7 +16,6 @@
 //! kernel to verify ABI compatibility.
 
 #![no_std]
-#![deny(warnings)]
 
 #[cfg(any(feature = "zbi", feature = "alloc"))]
 extern crate alloc;

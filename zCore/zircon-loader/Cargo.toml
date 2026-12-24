@@ -26,3 +26,10 @@ libos = ["hal-impl/libos", "zircon-object/aspace-separate", "zircon-object/libos
 [package.metadata.cargo-all-features]
 # hal-impl needs libos to compile on the host.
 always_include_features = ["libos"]
+
+[lints.rust]
+# These crates enforced missing_docs before the workspace table
+# existed (see git history); keep that bar while inheriting the
+# global warnings policy. CI.md documents the split.
+warnings = "deny"
+missing_docs = "deny"
