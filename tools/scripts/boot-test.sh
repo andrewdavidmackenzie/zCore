@@ -26,6 +26,7 @@ CORES=$(get_target_cores "$BOARD")
 # Auto-detect KVM/HVF acceleration (falls back to TCG).
 QEMU_ACCEL_CPU=""
 source "$(dirname "$0")/qemu-accel.sh" "$ARCH"
+accel_banner
 
 # Resolve the rootfs image for the selection's product manifest.
 ROOTFS_IMG=$(cargo xtask rootfs-image -m "$CONFIG" --print-path)
