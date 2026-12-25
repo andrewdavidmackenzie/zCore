@@ -4,12 +4,30 @@ use {
     alloc::sync::{Arc, Weak},
     alloc::vec::Vec,
     core::convert::TryInto,
-    core::sync::atomic::{AtomicU32, Ordering},
+    core::sync::atomic::{AtomicU32, AtomicUsize, Ordering},
     futures::channel::oneshot::{self, Sender},
     hashbrown::HashMap,
     lock::KernelMutex,
     spin::RwLock,
 };
+
+/// #1096: per-endpoint pending-message budget, matching Fuchsia's
+/// `kMaxPendingMessageCount`. Overridable at boot via the kernel
+/// cmdline key `channel.max_pending_msgs=N` for slow-emulation test
+/// lanes; production keeps the default. See `Channel::max_pending_msgs`.
+static MAX_PENDING_MSG_COUNT: AtomicUsize = AtomicUsize::new(63_488);
+
+/// Set the per-endpoint pending-message budget. Called once at boot
+/// from the kernel cmdline parse (`channel.max_pending_msgs=N`),
+/// before any userspace exists. A value of 0 is rejected (the
+/// accessor would make every write SHOULD_WAIT).
+pub fn set_max_pending_msgs(n: usize) -> Result<(), &'static str> {
+    if n == 0 {
+        return Err("channel.max_pending_msgs must be > 0");
+    }
+    MAX_PENDING_MSG_COUNT.store(n, Ordering::Relaxed);
+    Ok(())
+}
 
 /// Bidirectional interprocess communication
 ///
@@ -112,7 +130,7 @@ impl Channel {
     pub fn check_write_capacity(&self) -> ZxResult {
         let peer = self.peer.read().0.upgrade().ok_or(ZxError::PEER_CLOSED)?;
         let queue = peer.recv_queue.lock();
-        if queue.len() >= Self::MAX_PENDING_MSG_COUNT {
+        if queue.len() >= Self::max_pending_msgs() {
             return Err(ZxError::SHOULD_WAIT);
         }
         Ok(())
@@ -217,11 +235,20 @@ impl Channel {
     }
 
     /// Maximum number of pending messages per channel endpoint.
-    /// Matches Fuchsia's `kMaxPendingMessageCount` (reduced for QEMU TCG:
-    /// ChannelFullException fills 63488 msgs synchronously on single poll,
-    /// causing wake-storm; 8k retains correctness for Rust 2000-msg test
-    /// while keeping Fuchsia poll ~8x shorter).
-    const MAX_PENDING_MSG_COUNT: usize = 8192;
+    /// Matches Fuchsia's `kMaxPendingMessageCount`.
+    ///
+    /// #1096: runtime-configurable via the `channel.max_pending_msgs=N`
+    /// kernel cmdline key (parsed at boot, before userspace). Default
+    /// is Fuchsia's production value; slow-emulation test lanes
+    /// (QEMU TCG) may lower it to bound the ChannelFullException fill
+    /// cost — the fill is one poll writing 63k messages, each of which
+    /// fires a peer wake (the #1049 wake-storm family). Production
+    /// boots must NOT lower it: a userspace burst that Fuchsia queues
+    /// (63,488 messages) must not trigger our policy-exception kill
+    /// path (#1096).
+    fn max_pending_msgs() -> usize {
+        MAX_PENDING_MSG_COUNT.load(core::sync::atomic::Ordering::Relaxed)
+    }
 
     /// Push a message to general queue, called from peer.
     /// Returns `SHOULD_WAIT` if the queue is full.
@@ -229,15 +256,15 @@ impl Channel {
         let mut msg = Some(msg);
         let queued = {
             let mut send_queue = self.recv_queue.lock();
-            if send_queue.len() < Self::MAX_PENDING_MSG_COUNT {
+            if send_queue.len() < Self::max_pending_msgs() {
                 send_queue.push_back(msg.take().unwrap());
                 // INV-CHANNEL-1: the queue never exceeds the pending-message
                 // budget.
                 inv!(
-                    send_queue.len() <= Self::MAX_PENDING_MSG_COUNT,
+                    send_queue.len() <= Self::max_pending_msgs(),
                     "INV-CHANNEL-1: queue over budget ({} > {})",
                     send_queue.len(),
-                    Self::MAX_PENDING_MSG_COUNT
+                    Self::max_pending_msgs()
                 );
                 // Always signal READABLE, matching Fuchsia's WriteSelf which
                 // calls RaiseSignalsLocked(ZX_CHANNEL_READABLE) on every push.

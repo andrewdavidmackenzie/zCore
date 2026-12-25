@@ -10,7 +10,11 @@ flavour = ""
 root-proc = "/bin/core-tests-standalone?--gtest_shuffle=false"
 log = "warn"
 rootfs-contents = "core-tests"
-extra-cmdline = ["kernel.enable-debugging-syscalls=true"]
+# #1096: the ChannelFullException fill (63,488 synchronous writes,
+# each firing a peer wake) is ~8x its budget under QEMU TCG. The
+# pending-message budget is runtime-configurable; lower it on this
+# TEST lane only — production products keep Fuchsia's default.
+extra-cmdline = ["kernel.enable-debugging-syscalls=true", "channel.max_pending_msgs=8192"]
 
 # Prebuilt test binaries live in prebuilt/zircon-test/<arch>/.
 supported-boards = ["qemu-x86_64", "qemu-aarch64"]
