@@ -950,6 +950,15 @@ pub fn abandon_current_poll() -> bool {
         runtime.current_executor.as_ref().unwrap().mark_abandoned();
         let runtime_cx = runtime.get_context();
         drop(runtime);
+        // CodeRabbit review (#1102): clear the current-thread slot.
+        // Normal poll completion clears it (thread.rs) and normal
+        // suspension saves it (runtime.rs) — the abandoned poll does
+        // neither, so kernel-private work after the switch inherits
+        // the crashed thread's identity (the logger reads the slot
+        // for its thread/process ids; the reaper runs as a directly
+        // spawned future). The slot is never restored: the abandoned
+        // thread's identity must not leak past its death.
+        crate::take_thread_slot();
         // SAFETY: `runtime_cx` is this CPU's saved runtime-loop
         // context (saved by the switch that entered the abandoned
         // poll). The current (faulted) context is discarded — it must
