@@ -96,3 +96,65 @@ switch:
         msr     fpsr, x4
 
         ret
+
+# Context switch without saving the current context.
+#
+#   void switch_no_save(struct ContextData *new);
+#
+# Loads the context at `new` and resumes it; the current context is
+# discarded. Used by the kernel-trap fatal path
+# (executor::abandon_current_poll): a faulted poll must never be
+# resumed, so its context is simply not saved. Mirrors the restore
+# half of `switch` above; `new` arrives in x0 (the first argument).
+    .text
+    .globl switch_no_save
+    .balign 4
+switch_no_save:
+        # Restore TTBR0 and flush TLB if changed
+        ldr     x9, [x0, #104]
+        cbz     x9, 1f
+        lsr     x10, x9, #12
+        msr     ttbr0_el1, x9
+        dsb     ishst
+        tlbi    vaae1is, x10
+        dsb     ish
+        isb
+1:
+        # Restore GP registers (x1 = cursor over ContextData)
+        mov     x1, x0
+        ldp     x19, x20, [x1], #16
+        ldp     x21, x22, [x1], #16
+        ldp     x23, x24, [x1], #16
+        ldp     x25, x26, [x1], #16
+        ldp     x27, x28, [x1], #16
+        ldp     x29, x30, [x1], #16
+        ldr     x0, [x1], #8
+        mov     sp, x0
+
+        # x1 is at offset 104 (after sp load); skip ttbr0 to reach
+        # fpu_regs at 112
+        add     x1, x1, #8
+        ldp     q0,  q1,  [x1, #0]
+        ldp     q2,  q3,  [x1, #32]
+        ldp     q4,  q5,  [x1, #64]
+        ldp     q6,  q7,  [x1, #96]
+        ldp     q8,  q9,  [x1, #128]
+        ldp     q10, q11, [x1, #160]
+        ldp     q12, q13, [x1, #192]
+        ldp     q14, q15, [x1, #224]
+        ldp     q16, q17, [x1, #256]
+        ldp     q18, q19, [x1, #288]
+        ldp     q20, q21, [x1, #320]
+        ldp     q22, q23, [x1, #352]
+        ldp     q24, q25, [x1, #384]
+        ldp     q26, q27, [x1, #416]
+        ldp     q28, q29, [x1, #448]
+        ldp     q30, q31, [x1, #480]
+        # Restore FPCR and FPSR
+        add     x2, x1, #512
+        ldr     w3, [x2]
+        ldr     w4, [x2, #4]
+        msr     fpcr, x3
+        msr     fpsr, x4
+
+        ret

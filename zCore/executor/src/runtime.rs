@@ -917,7 +917,13 @@ pub fn abandon_current_poll() -> bool {
     if crate::arch::intr_get() {
         return false; // must run with interrupts disabled
     }
-    #[cfg(target_arch = "x86_64")]
+    // #1082/#909 port: also aarch64. The body is arch-neutral given
+    // `switch_no_save` exists in the arch module (x86_64 since #909;
+    // aarch64 for the #1082 boot-death fix — the aarch64 trap handler
+    // used to just panic, and the panic spin-loop with IRQs
+    // re-enabled created borrowed zombie executors that bounced in
+    // the weak loop, re-executing stale code through stale pointers).
+    #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
     {
         let Some(runtime) = get_runtime(crate::arch::cpu_id()).try_lock() else {
             return false;
@@ -944,10 +950,14 @@ pub fn abandon_current_poll() -> bool {
         runtime.current_executor.as_ref().unwrap().mark_abandoned();
         let runtime_cx = runtime.get_context();
         drop(runtime);
-        switch_no_save(runtime_cx as _);
+        // SAFETY: `runtime_cx` is this CPU's saved runtime-loop
+        // context (saved by the switch that entered the abandoned
+        // poll). The current (faulted) context is discarded — it must
+        // never be resumed.
+        unsafe { crate::arch::switch_no_save(runtime_cx as _) };
         unreachable!()
     }
-    #[cfg(not(target_arch = "x86_64"))]
+    #[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
     {
         false
     }
@@ -956,15 +966,6 @@ pub fn abandon_current_poll() -> bool {
 pub(crate) fn switch(from_ctx: usize, to_ctx: usize) {
     unsafe {
         crate::arch::switch(from_ctx as _, to_ctx as _);
-    }
-}
-
-/// Load the context at `to_ctx` and resume it, discarding the current
-/// context. x86_64 only (declared in arch/x86_64/mod.rs).
-#[cfg(target_arch = "x86_64")]
-pub(crate) fn switch_no_save(to_ctx: usize) {
-    unsafe {
-        crate::arch::switch_no_save(to_ctx as _);
     }
 }
 

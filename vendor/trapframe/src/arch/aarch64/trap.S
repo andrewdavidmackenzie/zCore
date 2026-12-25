@@ -187,6 +187,19 @@ __vectors:
 .global run_user
 run_user:
     # x0 points to TrapFrame
+    # #1082: mask interrupts for the ENTIRE user-state restore
+    # sequence. SP_EL1 enters the UserContext Box (a kernel-heap
+    # allocation) at `mov sp, x0` below and stays inside it until
+    # trap_return's own daifset. An IRQ taken in that window entered
+    # the current-EL vector and pushed its frame + the 528-byte FPU
+    # save + the ENTIRE Rust handler call stack BELOW the Box —
+    # into the kernel heap, corrupting buddy free-list nodes and
+    # live objects (x86_64's equivalent swapgs/trap dance is
+    # cli-bracketed; aarch64 was missing it). eret restores the
+    # user's DAIF from SPSR, so user mode runs unmasked exactly as
+    # before; the "back from user" path is already auto-masked at
+    # exception entry.
+    msr     daifset, #0xf
     # save callee-saved registers x19-x29
     stp     x29, x30, [sp, #-16]!
     stp     x27, x28, [sp, #-16]!

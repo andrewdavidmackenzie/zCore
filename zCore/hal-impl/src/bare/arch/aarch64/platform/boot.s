@@ -311,7 +311,19 @@ _secondary_entry:
     isb
 
     /* Configure MAIR_EL1 (same as primary) */
-    ldr     x0, =0x00000000004404FF
+    /* #1082: the secondary's old constant 0x004404FF had the
+     * attributes REVERSED — attr1 (the index the boot descriptors
+     * use for ALL of RAM) was 0x04 = Device-nGnRE instead of the
+     * primary's 0xFF = Normal Write-Back. Every secondary CPU ran
+     * its whole life with RAM uncached AND Device-typed: unaligned
+     * accesses (legal on Normal memory) faulted with Synchronous
+     * External Abort — the deterministic ~1.59s multi-CPU fault
+     * cluster right after SMP bring-up, and the original seed of
+     * the #1082 boot-death family (pre-abandon machinery: SEA →
+     * terminal panic → preemption mid-panic → zombie executor →
+     * heap corruption cascade → ~30-50% TCG boot deaths). Match the
+     * BSP exactly: attr0=Device(0x04), attr1=Normal WB(0xFF). */
+    mov     x0, #0xFF04
     msr     mair_el1, x0
     isb
 
