@@ -701,17 +701,21 @@ impl VmAddressRegion {
             self.page_table.clone(),
             fault_beyond_stream_size,
         );
-        // #1083: defer the pager-backed stale-PTE clear OUTSIDE the
-        // VmarInnerLock. The old inline `page_table.lock().unmap_cont`
-        // was the cited blocking site for the VmarInnerLock →
-        // PageTableLock graph edge: a spinlock→KernelMutex nesting
-        // window (PT holder preempted mid-op → VMAR holder blocks on
-        // the PT spinlock → the #829/#862 tripwire family). The clear
-        // is belt-and-suspenders — cut's collect-then-act unmap already
-        // removed the old mapping's PTEs; this catches allocator-placed
-        // ranges covered by a SIBLING's eager PTEs. Collected here,
-        // applied after the guard drops.
-        let mut deferred_pt_unmap: Option<(usize, usize)> = None;
+        // #1083 (CodeRabbit review reverts this part of the original
+        // deferral): the stale-PTE clear STAYS INLINE under the
+        // VmarInnerLock. The deferred variant (collect under the
+        // guard, unmap_cont after dropping it) created an ownership
+        // window: a SPECIFIC_OVERWRITE at the same range between the
+        // guard-drop and the deferred clear removes this mapping,
+        // eagerly maps a replacement, and the clear then wipes the
+        // REPLACEMENT's fresh PTEs — a worse bug than the
+        // microsecond spinlock→KernelMutex nesting window the
+        // deferral avoided. The map path is a syscall (task
+        // context): blocking on the PT spinlock while holding the
+        // preemptible VMAR KernelMutex is the legal KernelMutex
+        // discipline — the #829/#862 tripwire only fires when the
+        // CONTENDER cannot yield (IRQs off), which this path does
+        // not create.
         if map_range {
             if mapping.vmo.is_pager_backed() || mapping.vmo.is_in_pager_tree() {
                 // Pager-backed VMOs must be lazy — pages come from the
@@ -721,20 +725,12 @@ impl VmAddressRegion {
                 // path. The VMAR allocator may place the mapping at an
                 // address covered by a sibling's eagerly-committed PTEs
                 // (e.g., within the ELF binary's code segment).
-                deferred_pt_unmap = Some((addr, len));
+                let _ = self.page_table.lock().unmap_cont(addr, len).ignore();
             } else {
                 mapping.map()?;
             }
         }
         inner.mappings.push(mapping);
-        drop(guard);
-        // `locked` is a compile-time lockgraph context (no Drop, no
-        // runtime lock — clippy::drop_non_drop) — nothing to release.
-        // The deferred unmap below runs OUTSIDE the VmarInnerLock:
-        // `guard` is already dropped above.
-        if let Some((a, l)) = deferred_pt_unmap {
-            let _ = self.page_table.lock().unmap_cont(a, l).ignore();
-        }
         Ok(addr)
     }
 
