@@ -38,10 +38,7 @@ pub fn trap_reason_from(esr: usize) -> TrapReason {
     // (stage death + abandon the poll) was unreachable. Preserving
     // USER for lower-EL keeps the loader-level exception delivery
     // (FatalPageFault through the exception channel) intact.
-    let from_user = matches!(
-        info.source,
-        Source::LowerAArch64 | Source::LowerAArch32
-    );
+    let from_user = matches!(info.source, Source::LowerAArch64 | Source::LowerAArch32);
     // Guest hardware watchpoint exceptions: EC 0x34 (lower EL) /
     // 0x35 (same EL). Deliver them as HardwareBreakpoint (the FAR is
     // the watched address, preserved for the report).
