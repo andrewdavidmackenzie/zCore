@@ -701,6 +701,17 @@ impl VmAddressRegion {
             self.page_table.clone(),
             fault_beyond_stream_size,
         );
+        // #1083: defer the pager-backed stale-PTE clear OUTSIDE the
+        // VmarInnerLock. The old inline `page_table.lock().unmap_cont`
+        // was the cited blocking site for the VmarInnerLock →
+        // PageTableLock graph edge: a spinlock→KernelMutex nesting
+        // window (PT holder preempted mid-op → VMAR holder blocks on
+        // the PT spinlock → the #829/#862 tripwire family). The clear
+        // is belt-and-suspenders — cut's collect-then-act unmap already
+        // removed the old mapping's PTEs; this catches allocator-placed
+        // ranges covered by a SIBLING's eager PTEs. Collected here,
+        // applied after the guard drops.
+        let mut deferred_pt_unmap: Option<(usize, usize)> = None;
         if map_range {
             if mapping.vmo.is_pager_backed() || mapping.vmo.is_in_pager_tree() {
                 // Pager-backed VMOs must be lazy — pages come from the
@@ -710,12 +721,17 @@ impl VmAddressRegion {
                 // path. The VMAR allocator may place the mapping at an
                 // address covered by a sibling's eagerly-committed PTEs
                 // (e.g., within the ELF binary's code segment).
-                let _ = self.page_table.lock().unmap_cont(addr, len).ignore();
+                deferred_pt_unmap = Some((addr, len));
             } else {
                 mapping.map()?;
             }
         }
         inner.mappings.push(mapping);
+        drop(guard);
+        drop(locked);
+        if let Some((a, l)) = deferred_pt_unmap {
+            let _ = self.page_table.lock().unmap_cont(a, l).ignore();
+        }
         Ok(addr)
     }
 
@@ -1655,7 +1671,17 @@ impl VmAddressRegion {
     /// Handle page fault happened on this VMAR.
     ///
     /// The fault virtual address is `vaddr` and the reason is in `flags`.
-    pub fn handle_page_fault(&self, vaddr: VirtAddr, flags: MMUFlags) -> ZxResult {
+    ///
+    /// #1083: takes `self: &Arc<Self>` so every recursion level pins
+    /// its parent VMAR for the duration of the child's fault handling.
+    /// The old `&self` form cloned the child Arc but held no reference
+    /// to the PARENT — once the guard dropped and the child fault was
+    /// in flight, a concurrent destroy on another CPU could free the
+    /// parent's mutex storage (its last Arc in the grandparent's
+    /// children list removed under the grandparent's lock), leaving
+    /// the recursion frame borrowing freed memory — the garbled-holder
+    /// `VmarInnerLock contended` panic (holder `1074274236`, cpu 0).
+    pub fn handle_page_fault(self: &Arc<Self>, vaddr: VirtAddr, flags: MMUFlags) -> ZxResult {
         // Find the child VMAR or mapping containing the faulting address.
         // Drop the VMAR lock before calling into the mapping's fault
         // handler to avoid deadlocks when the COW copy triggers
@@ -1674,6 +1700,8 @@ impl VmAddressRegion {
         if let Some(child) = inner.children.iter().find(|ch| ch.contains(vaddr)) {
             let child = child.clone();
             drop(guard);
+            // `self: &Arc<Self>` keeps THIS level's VMAR alive across
+            // the child's fault handling (see the signature doc).
             return child.handle_page_fault(vaddr, flags);
         }
         if let Some(mapping) = inner.mappings.iter().find(|map| map.contains(vaddr)) {

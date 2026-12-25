@@ -21,8 +21,6 @@
 //!   VMAR inner across `map.cut()` (which takes the mapping inner).
 //! - `VmarInnerLock → VmObjectInnerLock`: destroy/split calls
 //!   `new.vmo.append_mapping(..)` under the VMAR inner.
-//! - `VmarInnerLock → PageTableLock`: allocation clears stale PTEs
-//!   with `page_table.lock().unmap_cont(..)` under the VMAR inner.
 //! - `VmObjectInnerLock → VmMappingInnerLock`: the eager-map path —
 //!   `VmMapping::map` runs its callback under
 //!   `vmo.commit_pages_with(..)`, which holds the VMO lock while the
@@ -119,9 +117,13 @@ impl LockAfter<VmarInnerLock> for VmMappingInnerLock {}
 impl LockAfter<VmObjectInnerLock> for VmMappingInnerLock {}
 
 // Page table: the terminal lock in every chain — reachable from
-// Unlocked and after every other VM level.
+// Unlocked and after the VMO/mapping/stream levels.
+// #1083: `LockAfter<VmarInnerLock> for PageTableLock` is REMOVED —
+// its only cited site (allocation's stale-PTE clear under the VMAR
+// inner) is now deferred collect-then-act in map_ext. A PT
+// acquisition under the VMAR inner is a compile error again, which
+// is the protection this issue asked for.
 impl LockAfter<Unlocked> for PageTableLock {}
-impl LockAfter<VmarInnerLock> for PageTableLock {}
 impl LockAfter<VmObjectInnerLock> for PageTableLock {}
 impl LockAfter<VmMappingInnerLock> for PageTableLock {}
 impl LockAfter<StreamInnerLock> for PageTableLock {}
@@ -227,6 +229,26 @@ impl LockFor<StreamInnerLock> for Stream {
 /// let (_map_guard, map_ctx) = locked.lock_and::<VmMappingInnerLock>();
 /// let _vmar_guard = map_ctx.lock::<VmarInnerLock>();
 /// ```
+///
+/// #1083: the VMAR → page-table pattern — a blocking PageTable
+/// (spinlock) acquisition under the VMAR inner was the
+/// spinlock→KernelMutex nesting window behind the historical
+/// `VmarInnerLock contended while IrqLock held` tripwire (the
+/// allocation stale-PTE clear was its only site; now deferred
+/// collect-then-act in `map_ext`). The edge is removed from the
+/// graph, and this test keeps it removed.
+///
+/// ```compile_fail
+/// use lock::lockgraph::{LockFor, Locked};
+/// use zircon_object::vm::lock_order::{
+///     PageTableLock, VmFixture as Vm, VmarInnerLock,
+/// };
+///
+/// let v = Vm::new();
+/// let mut locked = Locked::new(&v);
+/// let (_vmar_guard, vmar_ctx) = locked.lock_and::<VmarInnerLock>();
+/// let _pt_guard = vmar_ctx.lock::<PageTableLock>();
+/// ```
 #[cfg(test)]
 #[allow(dead_code)] // constructed by the compile-fail doc tests above
 pub(crate) struct VmFixture {
@@ -331,14 +353,11 @@ mod tests {
         let _o = ctx.lock::<VmObjectInnerLock>();
     }
 
-    #[test]
-    fn legal_transitive_vmar_straight_to_page_table() {
-        let v = VmFixture::new();
-        let mut locked = Locked::new(&v);
-        let (_v, mut ctx) = locked.lock_and::<VmarInnerLock>();
-        // Transitivity: VMAR → (mapping → VMO →) page table.
-        let _pt = ctx.lock::<PageTableLock>();
-    }
+    // #1083: `legal_transitive_vmar_straight_to_page_table` was
+    // REMOVED with the VmarInnerLock → PageTableLock edge (its only
+    // code site — map_ext's stale-PTE clear — is now deferred
+    // collect-then-act). The shape is preserved as the compile-fail
+    // doc test in the module docs above.
 
     #[test]
     fn legal_unlocked_entry_at_any_level() {
