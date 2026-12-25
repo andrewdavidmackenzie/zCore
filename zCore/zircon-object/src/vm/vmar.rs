@@ -728,7 +728,10 @@ impl VmAddressRegion {
         }
         inner.mappings.push(mapping);
         drop(guard);
-        drop(locked);
+        // `locked` is a compile-time lockgraph context (no Drop, no
+        // runtime lock — clippy::drop_non_drop) — nothing to release.
+        // The deferred unmap below runs OUTSIDE the VmarInnerLock:
+        // `guard` is already dropped above.
         if let Some((a, l)) = deferred_pt_unmap {
             let _ = self.page_table.lock().unmap_cont(a, l).ignore();
         }
