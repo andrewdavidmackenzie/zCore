@@ -28,6 +28,7 @@ pub fn spawn_port_diag_task() {
                 hal_impl::timer::timer_now() + core::time::Duration::from_secs(30),
             )
             .await;
+            executor::lost_wake_sweep_once();
             let mut registry = PORT_REGISTRY.lock();
             registry.retain(|w| w.upgrade().is_some());
             for w in registry.iter() {

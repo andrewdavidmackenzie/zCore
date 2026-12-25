@@ -682,6 +682,9 @@ impl TaskCollection {
                     for subpage_idx in BitIter::from(notified) {
                         let key = pack_key(priority, page_idx, subpage_idx);
                         crate::sched::on_task_notified(&mut sched, key);
+                        // #1062: mark the wake as received.
+                        crate::waker_page::WAKE_AUDIT
+                            .take_receipt(page as *const _ as usize, subpage_idx);
                     }
                 }
                 if dropped != 0 {
@@ -899,6 +902,28 @@ impl TaskCollection {
             }
             _ => false,
         }
+    }
+
+    /// #1062: this collection's owning CPU (for the sweeper log).
+    pub fn cpu(&self) -> u8 {
+        self.cpu_id
+    }
+
+    /// #1062: find the task occupying a waker-page slot, for the
+    /// lost-wake sweeper. Returns (task_id, label, wait_kind).
+    pub fn find_task_by_slot(&self, page_ptr: usize, slot: usize) -> Option<(usize, usize, u16)> {
+        for priority in 0..MAX_PRIORITY {
+            let inner = self.get_mut_inner(priority);
+            for (page_idx, page) in inner.pages.iter().enumerate() {
+                if page as *const _ as usize != page_ptr {
+                    continue;
+                }
+                let slab_key = (page_idx << PAGE_INDEX_SHIFT) | slot;
+                let t = inner.slab.get(slab_key)?;
+                return Some((t.id(), t.label(), t.wait()));
+            }
+        }
+        None
     }
 
     /// #1062: record the waited-object KoID on a task.

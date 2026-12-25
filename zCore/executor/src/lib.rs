@@ -185,9 +185,9 @@ pub fn take_preempt_pending() -> bool {
 
 pub use runtime::{
     abandon_current_poll, change_task_priority, force_wake_task, handle_timeout, init_runtimes,
-    mark_cpu_online, note_task_retry, request_shutdown, run_until_idle, sched_yield,
-    set_deferred_drain_fn, set_task_label, set_task_wait, set_task_wait_obj, shutdown_requested,
-    spawn, spawn_with_priority, touch_task_progress, watchdog_tick,
+    lost_wake_sweep_once, mark_cpu_online, note_task_retry, request_shutdown, run_until_idle,
+    sched_yield, set_deferred_drain_fn, set_task_label, set_task_wait, set_task_wait_obj,
+    shutdown_requested, spawn, spawn_with_priority, touch_task_progress, watchdog_tick,
 };
 
 /// Save the kernel page table address for executor context creation.

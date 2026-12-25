@@ -152,6 +152,11 @@ impl WakerPage {
         #[cfg(not(target_arch = "x86_64"))]
         let now = crate::task_collection::FOUND_COUNT.load(Ordering::Relaxed);
         self.wake_last[offset].store(now, Ordering::Relaxed);
+        crate::waker_page::WAKE_AUDIT.push(
+            self as *const _ as usize,
+            offset,
+            crate::waker_page::SWEEP_GEN.load(Ordering::Relaxed),
+        );
         self.notified.fetch_or(1 << offset);
         count
     }
@@ -254,6 +259,46 @@ impl WakerPage {
             target,
             dropped: dropped.clone(),
         }
+    }
+}
+
+/// #1062 lost-wake audit: a bounded ring of (page_addr, slot, tsc)
+/// for every fired wake. The executor's scan records a receipt when
+/// it dispatches the slot; a sweeper task names any entry that
+/// survives unreceived for seconds — the silent lost wake, caught in
+/// the act instead of inferred from the frozen end state.
+pub(crate) struct WakeAuditRing {
+    inner: spin::Mutex<alloc::collections::VecDeque<(usize, usize, u64)>>,
+}
+
+/// Sweeper generation: bumped every sweep. Entries pushed before
+/// (current - 1) that still lack a receipt are lost wakes.
+pub(crate) static SWEEP_GEN: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(1);
+
+pub(crate) static WAKE_AUDIT: WakeAuditRing = WakeAuditRing {
+    inner: spin::Mutex::new(alloc::collections::VecDeque::new()),
+};
+
+impl WakeAuditRing {
+    pub fn push(&self, page: usize, slot: usize, gen: u64) {
+        let mut q = self.inner.lock();
+        if q.len() >= 8192 {
+            q.pop_front();
+        }
+        q.push_back((page, slot, gen));
+    }
+
+    /// Remove the oldest unreceived entry for (page, slot).
+    pub fn take_receipt(&self, page: usize, slot: usize) {
+        let mut q = self.inner.lock();
+        if let Some(idx) = q.iter().position(|&(p, s, _)| p == page && s == slot) {
+            q.remove(idx);
+        }
+    }
+
+    /// All unreceived entries (for the sweeper).
+    pub fn snapshot(&self) -> alloc::collections::VecDeque<(usize, usize, u64)> {
+        self.inner.lock().clone()
     }
 }
 
