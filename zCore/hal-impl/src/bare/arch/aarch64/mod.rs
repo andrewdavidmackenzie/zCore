@@ -259,6 +259,18 @@ pub fn primary_init() {
     // On aarch64, CPU IDs are contiguous 0..N.
     let num = crate::config::MAX_CORE_NUM.min(255);
     let cpu_ids: alloc::vec::Vec<u8> = (0..num as u8).collect();
+    // #1082: register the stack hooks BEFORE init_runtimes — each
+    // runtime constructs its initial strong executor (runtime.rs),
+    // and those stack allocations must come from the dedicated arena
+    // carved at heap init (which has already run), not the global
+    // heap. The arena alloc is defensive (unregistered/exhausted →
+    // 0 → heap fallback), so early registration is always safe.
+    // (CodeRabbit review: registering after init_runtimes left the
+    // initial executors outside the isolation boundary.)
+    executor::set_stack_hooks(
+        crate::imp::memory::stack_arena_alloc,
+        crate::imp::memory::stack_arena_dealloc,
+    );
     executor::init_runtimes(&cpu_ids);
     // Register the executor's context switch as the KernelMutex yield
     // function so contending tasks yield to the lock holder instead of

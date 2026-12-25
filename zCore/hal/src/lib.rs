@@ -15,7 +15,6 @@
 //! are in the `hal-impl` crate (Cargo package name: `hal-impl`).
 
 #![no_std]
-#![deny(warnings)]
 
 extern crate alloc;
 

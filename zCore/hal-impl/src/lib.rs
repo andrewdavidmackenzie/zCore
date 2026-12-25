@@ -5,7 +5,6 @@
 // #![feature(core_intrinsics)]
 #![allow(clippy::uninit_vec)]
 #![allow(static_mut_refs)]
-#![deny(warnings)]
 // JUST FOR DEBUG
 #![allow(dead_code)]
 
@@ -25,6 +24,7 @@ mod kernel_handler;
 mod utils;
 
 pub mod device_registry;
+pub mod heap;
 
 cfg_if! {
     if #[cfg(feature = "libos")] {

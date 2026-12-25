@@ -571,6 +571,11 @@ core-tests: core-tests-build
 		[ "$$pid" = "$$$$" ] || kill "$$pid" 2>/dev/null || true; \
 	done
 	@sleep 1
+	@# #1093: print KVM vs TCG clearly — a lane's wall time is dominated
+	@# by which acceleration QEMU got, and CI runners differ.
+	@if [ -f tools/scripts/qemu-accel.sh ]; then \
+		ARCH=$(CORE_TESTS_ARCH) bash -c 'source tools/scripts/qemu-accel.sh "$$ARCH" 2>/dev/null; accel_banner' 2>/dev/null || true; \
+	fi
 	@echo "==> Running $(CORE_TESTS_ARCH) core-tests in QEMU (timeout=$(CORE_TESTS_TIMEOUT)s, log=$(CORE_TESTS_LOG))..."
 	# Brace-group the launch so $$! is QEMU's PID, not a subshell's.
 	@if [ "$(CORE_TESTS_ARCH)" = aarch64 ]; then \
@@ -615,7 +620,7 @@ core-tests: core-tests-build
 	tr -d '\000' < $(CORE_TESTS_LOG) | sed 's/\x1b\[[0-9;]*m//g' > $$CLEAN; \
 	echo "=== Core-tests results ($$ELAPSED s) ==="; \
 	P=$$(grep -c '\[       OK \]' $$CLEAN || true); \
-	F=$$(grep -c '\[  FAILED  \]' $$CLEAN || true); \
+	F=$$(grep -cE '\[  FAILED  \] .* \([0-9]+ ms\)$$' $$CLEAN || true); \
 	R=$$(grep '\[==========\]' $$CLEAN | tail -1 | sed -n 's/.*\] \([0-9]*\) test.*/\1/p'); \
 	if [ -z "$$R" ]; then R=$$(($$P + $$F)); PARTIAL=" (no summary — partial run)"; else PARTIAL=""; fi; \
 	echo "Passed: $$P  Failed: $$F  Ran: $$R$$PARTIAL"; \

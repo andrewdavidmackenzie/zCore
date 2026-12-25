@@ -29,9 +29,8 @@ executor = { path = "../executor" }
 spin = "0.9"
 xmas-elf = "0.7"
 
-[dev-dependencies]
-async-std = { version = "1.10", features = ["attributes"] }
-buddy_system_allocator = { path = "../../vendor/buddy_system_allocator" }
-
 [package.metadata.cargo-all-features]
 skip_package = true
+
+[lints]
+workspace = true

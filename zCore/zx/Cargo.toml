@@ -11,3 +11,6 @@ skip_package = true
 
 [dependencies]
 zircon-abi = { path = "../zircon-abi", features = ["userspace"] }
+
+[lints]
+workspace = true

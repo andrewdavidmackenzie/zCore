@@ -73,6 +73,20 @@ pub extern "C" fn trap_handler(tf: &mut TrapFrame) {
     trace!("Exception from {:?}", info.source);
     match info.kind {
         Kind::Synchronous => {
+            // #829/#862 (mirror of the x86_64 trap handler): if
+            // interrupts were ENABLED at exception entry, re-enable
+            // them before dispatching the fault handler. Exception
+            // entry masks DAIF; running the whole fault path (VMAR
+            // lookups, VMO locks, page commits) with interrupts off
+            // turns any KernelMutex contention into the
+            // spinlock→KernelMutex nesting panic — the tripwire that
+            // froze the aarch64 core-tests run mid-suite (vmar.rs
+            // handle_page_fault's inner.lock()). SPSR bit 7 is the
+            // saved I mask; eret restores the full PSTATE on return.
+            let irq_masked_at_entry = (tf.spsr >> 7) & 1 == 1;
+            if !irq_masked_at_entry {
+                crate::interrupt::intr_on();
+            }
             sync_handler(tf);
         }
         Kind::Irq | Kind::Fiq => {

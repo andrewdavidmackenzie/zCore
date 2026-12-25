@@ -15,10 +15,16 @@ concurrency:
 
 jobs:
   check-all-features:
-    name: Check feature combinations
-    # Fork PRs use a hosted-only label (ubuntu-24.04); other runs can
-    # use any runner with the ubuntu-latest label (hosted or self-hosted).
-    runs-on: ${{ (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository) && 'ubuntu-24.04' || 'ubuntu-latest' }}
+    name: Check feature combinations (${{ matrix.arch }})
+    # Host-arch matrix: feature-gated code can be arch-dependent, so
+    # both x86_64 and arm64 hosts check every combination.
+    # Fork PRs use hosted-only labels (ubuntu-24.04); other runs can
+    # use any runner with the matching label (hosted or self-hosted).
+    runs-on: ${{ (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository) && (matrix.arch == 'arm64' && 'ubuntu-24.04-arm' || 'ubuntu-24.04') || (matrix.arch == 'arm64' && 'ubuntu-24.04-arm' || 'ubuntu-latest') }}
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: [x86_64, arm64]
     # Hermetic environment: the ubuntu:24.04 image is identical on
     # hosted and self-hosted runners (the host only provides a
     # container runtime), so PR results never depend on a machine's

@@ -3,6 +3,26 @@
 #![feature(get_mut_unchecked)]
 // some interfaces is still under developing
 #![allow(dead_code)]
+// #1093: the workspace lint policy (warnings = deny, CI.md) surfaced
+// ~20 pre-existing clippy::all lints in this crate. They are style
+// debt, not bugs — waived here so the policy can land without
+// touching scheduler internals; cleanup tracked separately.
+// - upper_case_acronyms: STRONG/WEAK/KILLED/UNUSED signal bits are
+//   named after the Zircon signal definitions they implement.
+// - borrow_interior_mutable_const: the declare_count_helper statics
+//   and Lazy-style per-CPU slots are intentional interior mutability.
+// - needless_range_loop: several sched scans index multiple
+//   collections in lockstep; the indexed form is the clear one.
+#![allow(
+    clippy::upper_case_acronyms,
+    clippy::borrow_interior_mutable_const,
+    clippy::declare_interior_mutable_const,
+    clippy::needless_range_loop,
+    clippy::crate_in_macro_def,
+    clippy::unnecessary_unwrap,
+    clippy::manual_is_multiple_of,
+    clippy::option_map_or_none
+)]
 
 cfg_if::cfg_if! {
   if #[cfg(target_arch = "x86_64")] {
@@ -241,6 +261,47 @@ static SET_THREAD_SLOT_FN: spin::Once<fn(ThreadSlotVal)> = spin::Once::new();
 pub fn set_thread_slot_hooks(take: fn() -> ThreadSlotVal, set: fn(ThreadSlotVal)) {
     TAKE_THREAD_SLOT_FN.call_once(|| take);
     SET_THREAD_SLOT_FN.call_once(|| set);
+}
+
+// #1082: executor stack hooks. Registered by the HAL when a dedicated
+// stack arena exists (see hal-impl bitmap::stack_arena_alloc). When
+// unregistered (libos, or arches without the arena), executors keep
+// allocating stacks from the global heap — behavior unchanged.
+static STACK_ALLOC_FN: core::sync::atomic::AtomicUsize = core::sync::atomic::AtomicUsize::new(0);
+static STACK_DEALLOC_FN: core::sync::atomic::AtomicUsize = core::sync::atomic::AtomicUsize::new(0);
+
+/// Register the stack hooks (HAL init). `alloc(size)` returns a base
+/// pointer or 0 (fall back to the heap); `dealloc(ptr, size)` returns
+/// the slot (arena allocations only — heap-fallback frees go through
+/// the global allocator at the call site).
+pub fn set_stack_hooks(alloc: fn(usize) -> usize, dealloc: fn(usize, usize)) {
+    STACK_ALLOC_FN.store(alloc as usize, core::sync::atomic::Ordering::Release);
+    STACK_DEALLOC_FN.store(dealloc as usize, core::sync::atomic::Ordering::Release);
+}
+
+/// Try the stack arena first; 0 = caller should use the heap.
+pub(crate) fn stack_alloc(size: usize) -> usize {
+    let ptr = STACK_ALLOC_FN.load(core::sync::atomic::Ordering::Acquire);
+    if ptr == 0 {
+        return 0;
+    }
+    // SAFETY: registered by the HAL at boot from a valid `fn(usize)
+    // -> usize` that lives for the kernel's lifetime.
+    let f: fn(usize) -> usize = unsafe { core::mem::transmute(ptr) };
+    f(size)
+}
+
+/// Return an arena stack slot (no-op for heap-fallback pointers).
+pub(crate) fn stack_dealloc(base: usize, size: usize) -> bool {
+    let ptr = STACK_DEALLOC_FN.load(core::sync::atomic::Ordering::Acquire);
+    if ptr == 0 {
+        return false;
+    }
+    // SAFETY: registered by the HAL at boot from a valid `fn(usize,
+    // usize)` that lives for the kernel's lifetime.
+    let f: fn(usize, usize) = unsafe { core::mem::transmute(ptr) };
+    f(base, size);
+    true
 }
 
 #[inline]
