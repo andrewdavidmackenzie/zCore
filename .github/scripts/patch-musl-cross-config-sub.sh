@@ -25,12 +25,19 @@ brew reinstall ca-certificates >/dev/null 2>&1 || true
 # Retry the tap: the clone flakes on GitHub's hosted macOS runners,
 # and the old `|| true` silenced the error so cold runners died 50s
 # into the lane with "formula not found". Visible errors + backoff.
+# The tap's layout has varied over time: the formula lived at the
+# tap root, then moved under Formula/. Probe both on every attempt.
 FORMULA=""
 for attempt in 1 2 3 4 5; do
     if brew tap FiloSottile/musl-cross; then
-        candidate="$(brew --repo FiloSottile/musl-cross)/musl-cross.rb"
-        if [ -f "$candidate" ]; then
-            FORMULA="$candidate"
+        TAP_DIR="$(brew --repo FiloSottile/musl-cross)"
+        for cand in "$TAP_DIR/musl-cross.rb" "$TAP_DIR/Formula/musl-cross.rb"; do
+            if [ -f "$cand" ]; then
+                FORMULA="$cand"
+                break
+            fi
+        done
+        if [ -n "$FORMULA" ]; then
             break
         fi
         echo "patch-musl-cross: tap present but formula missing (attempt ${attempt})" >&2

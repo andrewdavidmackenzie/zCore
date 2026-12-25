@@ -16,6 +16,15 @@ concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
+# #1082: force rustup to resolve the pinned toolchain in EVERY
+# subprocess (make → xtask → cargo). The dtolnay action only sets
+# up the top-level invocation; self-hosted runner environments
+# (a stable default / brew rust on PATH) leaked stable cargo into
+# sub-builds (petal/userstart "-Z rejected on stable", tock-registers
+# E0554). RUSTUP_TOOLCHAIN binds all rustup shims unconditionally.
+env:
+  RUSTUP_TOOLCHAIN: nightly-2026-09-19
+
 jobs:
   unit-test:
     name: Unit Test
@@ -58,8 +67,14 @@ jobs:
         with:
           persist-credentials: false
 
+      # #1082: pin to the repo's exact toolchain (rust-toolchain.toml)
+      # so runner-environment defaults (a self-hosted runner resolving
+      # stable) cannot override it — the mini's service env defeated
+      # both the toml and the floating @nightly install (tock-registers
+      # E0554 on stable, petal build -Z rejection).
       - uses: dtolnay/rust-toolchain@nightly
         with:
+          toolchain: nightly-2026-09-19
           components: rust-src, llvm-tools-preview
 
       - uses: Swatinem/rust-cache@v2
@@ -97,6 +112,11 @@ jobs:
           persist-credentials: false
           submodules: true
 
+      # #1082: pin to the repo's exact toolchain (rust-toolchain.toml)
+      # so runner-environment defaults (a self-hosted runner resolving
+      # stable) cannot override it — the mini's service env defeated
+      # both the toml and the floating @nightly install (tock-registers
+      # E0554 on stable, petal build -Z rejection).
       - uses: dtolnay/rust-toolchain@nightly
         with:
           toolchain: nightly-2026-09-19
@@ -133,6 +153,10 @@ jobs:
     container:
       image: ubuntu:24.04
       options: --security-opt label=disable
+    # #1082: hard backstop — a wedged QEMU boot or stuck build
+    # step must not hold the (sole self-hosted macOS) runner
+    # indefinitely; a healthy run is well under this bound.
+    timeout-minutes: 60  # hosted-macOS-healthy + margin (was 25, sized for the mini)
     steps:
       - name: Install container tooling
         run: |
@@ -149,8 +173,14 @@ jobs:
         with:
           persist-credentials: false
 
+      # #1082: pin to the repo's exact toolchain (rust-toolchain.toml)
+      # so runner-environment defaults (a self-hosted runner resolving
+      # stable) cannot override it — the mini's service env defeated
+      # both the toml and the floating @nightly install (tock-registers
+      # E0554 on stable, petal build -Z rejection).
       - uses: dtolnay/rust-toolchain@nightly
         with:
+          toolchain: nightly-2026-09-19
           components: rust-src, llvm-tools-preview
 
       - name: Cache busybox source
@@ -193,6 +223,10 @@ jobs:
     defaults:
       run:
         shell: bash
+    # #1082: hard backstop — a wedged QEMU boot or stuck build
+    # step must not hold the (sole self-hosted macOS) runner
+    # indefinitely; a healthy run is well under this bound.
+    timeout-minutes: 60  # hosted-macOS-healthy + margin (was 25, sized for the mini)
     steps:
       # The ubuntu:24.04 image is minimal: git for checkout/submodules,
       # curl/wget for the toolchain downloads, build-essential for
@@ -212,8 +246,14 @@ jobs:
         with:
           persist-credentials: false
 
+      # #1082: pin to the repo's exact toolchain (rust-toolchain.toml)
+      # so runner-environment defaults (a self-hosted runner resolving
+      # stable) cannot override it — the mini's service env defeated
+      # both the toml and the floating @nightly install (tock-registers
+      # E0554 on stable, petal build -Z rejection).
       - uses: dtolnay/rust-toolchain@nightly
         with:
+          toolchain: nightly-2026-09-19
           components: rust-src, llvm-tools-preview
 
       - name: Cache busybox source
@@ -269,6 +309,11 @@ jobs:
         with:
           persist-credentials: false
 
+      # #1082: pin to the repo's exact toolchain (rust-toolchain.toml)
+      # so runner-environment defaults (a self-hosted runner resolving
+      # stable) cannot override it — the mini's service env defeated
+      # both the toml and the floating @nightly install (tock-registers
+      # E0554 on stable, petal build -Z rejection).
       - uses: dtolnay/rust-toolchain@nightly
         with:
           toolchain: nightly-2026-09-19
@@ -316,6 +361,10 @@ jobs:
     defaults:
       run:
         shell: bash
+    # #1082: hard backstop — a wedged QEMU boot or stuck build
+    # step must not hold the (sole self-hosted macOS) runner
+    # indefinitely; a healthy run is well under this bound.
+    timeout-minutes: 75  # hosted-macOS-healthy + margin (was 30, sized for the mini)
     steps:
       # The ubuntu:24.04 image is minimal: git for checkout/submodules,
       # curl/wget for the toolchain downloads, build-essential for
@@ -335,6 +384,11 @@ jobs:
         with:
           persist-credentials: false
 
+      # #1082: pin to the repo's exact toolchain (rust-toolchain.toml)
+      # so runner-environment defaults (a self-hosted runner resolving
+      # stable) cannot override it — the mini's service env defeated
+      # both the toml and the floating @nightly install (tock-registers
+      # E0554 on stable, petal build -Z rejection).
       - uses: dtolnay/rust-toolchain@nightly
         with:
           toolchain: nightly-2026-09-19
@@ -398,6 +452,11 @@ jobs:
         with:
           persist-credentials: false
 
+      # #1082: pin to the repo's exact toolchain (rust-toolchain.toml)
+      # so runner-environment defaults (a self-hosted runner resolving
+      # stable) cannot override it — the mini's service env defeated
+      # both the toml and the floating @nightly install (tock-registers
+      # E0554 on stable, petal build -Z rejection).
       - uses: dtolnay/rust-toolchain@nightly
         with:
           toolchain: nightly-2026-09-19
@@ -462,6 +521,11 @@ jobs:
         with:
           persist-credentials: false
 
+      # #1082: pin to the repo's exact toolchain (rust-toolchain.toml)
+      # so runner-environment defaults (a self-hosted runner resolving
+      # stable) cannot override it — the mini's service env defeated
+      # both the toml and the floating @nightly install (tock-registers
+      # E0554 on stable, petal build -Z rejection).
       - uses: dtolnay/rust-toolchain@nightly
         with:
           toolchain: nightly-2026-09-19
@@ -538,6 +602,11 @@ jobs:
         with:
           persist-credentials: false
 
+      # #1082: pin to the repo's exact toolchain (rust-toolchain.toml)
+      # so runner-environment defaults (a self-hosted runner resolving
+      # stable) cannot override it — the mini's service env defeated
+      # both the toml and the floating @nightly install (tock-registers
+      # E0554 on stable, petal build -Z rejection).
       - uses: dtolnay/rust-toolchain@nightly
         with:
           toolchain: nightly-2026-09-19
@@ -606,8 +675,14 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
+      # #1082: pin to the repo's exact toolchain (rust-toolchain.toml)
+      # so runner-environment defaults (a self-hosted runner resolving
+      # stable) cannot override it — the mini's service env defeated
+      # both the toml and the floating @nightly install (tock-registers
+      # E0554 on stable, petal build -Z rejection).
       - uses: dtolnay/rust-toolchain@nightly
         with:
+          toolchain: nightly-2026-09-19
           components: rust-src, llvm-tools-preview
           targets: aarch64-unknown-none-softfloat
       - uses: Swatinem/rust-cache@v2
@@ -667,8 +742,14 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
+      # #1082: pin to the repo's exact toolchain (rust-toolchain.toml)
+      # so runner-environment defaults (a self-hosted runner resolving
+      # stable) cannot override it — the mini's service env defeated
+      # both the toml and the floating @nightly install (tock-registers
+      # E0554 on stable, petal build -Z rejection).
       - uses: dtolnay/rust-toolchain@nightly
         with:
+          toolchain: nightly-2026-09-19
           components: rust-src, llvm-tools-preview
           targets: x86_64-unknown-none
       - uses: Swatinem/rust-cache@v2
@@ -705,6 +786,11 @@ jobs:
           persist-credentials: false
           submodules: true
 
+      # #1082: pin to the repo's exact toolchain (rust-toolchain.toml)
+      # so runner-environment defaults (a self-hosted runner resolving
+      # stable) cannot override it — the mini's service env defeated
+      # both the toml and the floating @nightly install (tock-registers
+      # E0554 on stable, petal build -Z rejection).
       - uses: dtolnay/rust-toolchain@nightly
         with:
           toolchain: nightly-2026-09-19
@@ -739,6 +825,10 @@ jobs:
     container:
       image: ubuntu:24.04
       options: --security-opt label=disable
+    # #1082: hard backstop — a wedged QEMU boot or stuck build
+    # step must not hold the (sole self-hosted macOS) runner
+    # indefinitely; a healthy run is well under this bound.
+    timeout-minutes: 60  # hosted-macOS-healthy + margin (was 25, sized for the mini)
     steps:
       - name: Install container tooling
         run: |
@@ -756,8 +846,14 @@ jobs:
           persist-credentials: false
           submodules: true
 
+      # #1082: pin to the repo's exact toolchain (rust-toolchain.toml)
+      # so runner-environment defaults (a self-hosted runner resolving
+      # stable) cannot override it — the mini's service env defeated
+      # both the toml and the floating @nightly install (tock-registers
+      # E0554 on stable, petal build -Z rejection).
       - uses: dtolnay/rust-toolchain@nightly
         with:
+          toolchain: nightly-2026-09-19
           components: rust-src, llvm-tools-preview
 
       - name: Cache busybox source

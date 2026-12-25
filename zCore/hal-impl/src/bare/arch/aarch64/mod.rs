@@ -264,6 +264,13 @@ pub fn primary_init() {
     // function so contending tasks yield to the lock holder instead of
     // spinning (see #829). Must run after the runtimes exist.
     lock::set_yield_fn(executor::sched_yield);
+    // #1082: route executor stacks to the dedicated arena carved at
+    // heap init — stacks and heap objects can never alias. Other
+    // arches (and libos) stay unregistered → heap fallback.
+    executor::set_stack_hooks(
+        crate::imp::memory::stack_arena_alloc,
+        crate::imp::memory::stack_arena_dealloc,
+    );
     // The current-thread slot must follow the coroutine. A sched_yield
     // freezes the whole kernel stack; without save/restore the slot is
     // empty (or another task's) when the stack resumes, so

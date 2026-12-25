@@ -515,7 +515,7 @@ pub fn watchdog_tick() {
             };
             let idx = (cpu as usize).min(63);
             let n = FROZEN_DUMP_COUNT[idx].fetch_add(1, AtOrd::Relaxed);
-            if n % 20 == 0 {
+            if n.is_multiple_of(20) {
                 tc.force_dump_stuck_state_irqsafe();
             }
         }
