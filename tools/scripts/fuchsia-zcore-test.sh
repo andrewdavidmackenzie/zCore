@@ -154,8 +154,19 @@ fi
 
 echo "fuchsia-zcore-test: arch=$ARCH boot=$DISPLAY_ARTIFACT timeout=${TIMEOUT}s"
 
+# #1093 convention: QEMU_ACCEL=none forces TCG (timing-sensitive
+# reproduction); default lets QEMU pick (KVM when available).
+ACCEL_ARGS=()
+if [ "${QEMU_ACCEL:-}" = "none" ]; then
+    ACCEL_ARGS+=(-accel tcg)
+    echo "fuchsia-zcore-test: ACCELERATION: TCG (forced by QEMU_ACCEL=none)"
+else
+    echo "fuchsia-zcore-test: ACCELERATION: $( [ -e /dev/kvm ] && echo KVM || echo TCG ) (QEMU default)"
+fi
+
 "$QEMU" \
     -m 2G -no-reboot -display none -smp "$CORES" \
+    "${ACCEL_ARGS[@]}" \
     "${QEMU_ARCH_ARGS[@]}" \
     -drive if=none,id=hd0,file="$DISK",format=raw \
     -device virtio-blk-pci,drive=hd0 \
