@@ -30,6 +30,15 @@ pub fn trap_reason_from(esr: usize) -> TrapReason {
         kind: Kind::from((esr >> 16) & 0xffff),
     };
     let esr = ESR_EL1.get() as u32;
+    // #1102 (CodeRabbit review): only classify the fault as USER for
+    // LOWER-EL (user-mode) traps. The old unconditional USER made the
+    // kernel handler return "handled" for unresolvable CURRENT-EL
+    // (kernel-mode) faults during a thread poll — eret retried the
+    // faulting instruction forever and the kernel-trap-fatal path
+    // (stage death + abandon the poll) was unreachable. Preserving
+    // USER for lower-EL keeps the loader-level exception delivery
+    // (FatalPageFault through the exception channel) intact.
+    let from_user = matches!(info.source, Source::LowerAArch64 | Source::LowerAArch32);
     // Guest hardware watchpoint exceptions: EC 0x34 (lower EL) /
     // 0x35 (same EL). Deliver them as HardwareBreakpoint (the FAR is
     // the watched address, preserved for the report).
@@ -45,7 +54,10 @@ pub fn trap_reason_from(esr: usize) -> TrapReason {
                 level: _,
                 is_write,
             } => {
-                let mut flags = MMUFlags::READ | MMUFlags::USER;
+                let mut flags = MMUFlags::READ;
+                if from_user {
+                    flags |= MMUFlags::USER;
+                }
                 if is_write {
                     flags |= MMUFlags::WRITE;
                 }
@@ -54,7 +66,13 @@ pub fn trap_reason_from(esr: usize) -> TrapReason {
             Syndrome::InstructionAbort {
                 kind: Fault::Translation | Fault::AccessFlag | Fault::Permission,
                 level: _,
-            } => TrapReason::PageFault(FAR_EL1.get() as _, MMUFlags::EXECUTE | MMUFlags::USER),
+            } => {
+                let mut flags = MMUFlags::EXECUTE;
+                if from_user {
+                    flags |= MMUFlags::USER;
+                }
+                TrapReason::PageFault(FAR_EL1.get() as _, flags)
+            }
             Syndrome::InstructionAbort { .. } => TrapReason::GeneralFault(esr as usize),
             Syndrome::PCAlignmentFault | Syndrome::SpAlignmentFault => TrapReason::UnalignedAccess,
             _ => TrapReason::GeneralFault(esr as usize),
@@ -126,24 +144,71 @@ fn sync_handler(tf: &mut TrapFrame) {
                 }
                 return;
             }
-            // #943: unresolvable kernel-mode fault — this arch has no
-            // abandon machinery yet; keep the terminal panic (the
-            // dispatcher contract still requires handling the false).
+            // #1082/#909 port: unresolvable kernel-mode fault. This
+            // arch previously had NO abandon machinery — the terminal
+            // panic spun with IRQs RE-ENABLED (the #829 trap-entry fix
+            // re-arms them), so the timer preempted the panicking
+            // executor MID-PANIC: it was demoted to a weak executor,
+            // suspended holding its locks, its task left borrowed=1
+            // forever — then the weak loop resumed it at its pre-fault
+            // yield point, re-executing stale code through stale
+            // pointers (a task executing with SP ~30 MB below its
+            // executor stack — inside the general heap — its frame
+            // writes corrupting free-list nodes and live objects:
+            // the multi-CPU allocator faults and the ~30-50% TCG
+            // boot-death rate). Instead: stage the current thread's
+            // death via the arch-neutral kernel-trap machinery
+            // (handle_kernel_trap_fatal → queue_reap → the reaper
+            // task), then ABANDON the faulted poll so the CPU returns
+            // to the runtime loop and keeps scheduling.
             if !crate::KHANDLER.handle_page_fault(vaddr, flags) {
                 // #1058: print the faulting PC + ESR so the fault site
                 // is symbolizable from the serial log alone (FAR only
-                // names the data address, not the instruction). This
-                // is what cracked the boot-stack overflow: the fault
-                // ELR pointed into log's GlobalLogger::log while FAR
-                // was 0x3c — a NULL-ish deref through a corrupted
-                // vtable, not a bad FAR.
+                // names the data address, not the instruction). Lock-free
+                // early sink — survives multi-CPU UART interleaving.
                 use cortex_a::registers::{ELR_EL1, ESR_EL1};
-                panic!(
-                    "unresolvable kernel page fault at {:#x} (elr={:#x} esr={:#x})",
-                    vaddr,
+                lock::early_error_fmt(format_args!(
+                    "[kfault] cpu={} elr={:#x} far={:#x} esr={:#x}\n",
+                    super::cpu::cpu_index(),
                     ELR_EL1.get(),
+                    vaddr,
                     ESR_EL1.get()
-                );
+                ));
+                // Let the kernel stage the current thread's death so
+                // the rest of the system observes it (waiters woken,
+                // crashsvc runs). Lock-free — safe in interrupt
+                // context.
+                use hal::kernel_handler::{KernelTrapInfo, KernelTrapOutcome};
+                let outcome = crate::KHANDLER.handle_kernel_trap_fatal(&KernelTrapInfo {
+                    trap_num: ESR_EL1.get() as usize,
+                    error_code: 0,
+                    rip: ELR_EL1.get() as usize,
+                    rsp: tf.sp,
+                    cpu: super::cpu::cpu_index(),
+                    reason: "unresolvable kernel page fault",
+                });
+                match outcome {
+                    KernelTrapOutcome::Redirect => {
+                        // abandon_current_poll requires interrupts
+                        // disabled (the runtime-lock discipline); trap
+                        // entry may have re-enabled them above.
+                        crate::interrupt::intr_off();
+                        if executor::abandon_current_poll() {
+                            unreachable!()
+                        }
+                        // Could not abandon (runtime lock held by the
+                        // faulted code, no running poll) — halt below.
+                    }
+                    KernelTrapOutcome::Halt => {}
+                }
+                // Terminal state for THIS CPU only: interrupts on
+                // (IPIs still serviced), sleep forever. Every other
+                // CPU keeps running and the reaper completes the
+                // staged death.
+                crate::interrupt::intr_on();
+                loop {
+                    cortex_a::asm::wfi();
+                }
             }
         }
         TrapReason::SoftwareBreakpoint => breakpoint(&mut tf.elr),

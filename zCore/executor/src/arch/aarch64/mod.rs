@@ -32,6 +32,10 @@ pub unsafe extern "C" fn executor_entry() {
 
 extern "C" {
     pub fn switch(old: *const ContextData, new: *const ContextData);
+    // #1082/#909: restore-only switch for the kernel-trap fatal
+    // path (abandon_current_poll). Defined in both switch.S (bare)
+    // and switch_libos.S.
+    pub fn switch_no_save(new: *const ContextData);
     #[cfg(not(feature = "libos"))]
     pub fn executor_entry();
 }
