@@ -45,6 +45,19 @@ pub struct PageTableImpl<L: PageTableLevel, PTE: GenericPTE> {
     root: PhysFrame,
     /// Intermediate level table frames.
     intrm_tables: Vec<PhysFrame>,
+    /// #1090 (CodeRabbit): true when this wrapper OWNS its root frame
+    /// (allocated by `new()`). False for borrowed wrappers
+    /// (`from_root`/`from_current`), which wrap a page table that
+    /// stays in use by its real owner. Only an owning wrapper's Drop
+    /// frees the root, so only an owning wrapper may run the
+    /// release protocol: a borrowed wrapper dropping inside e.g.
+    /// `VmAddressRegion::new_root` (`from_current().clone_kernel()`,
+    /// reached from `sys_process_create` mid-syscall) would otherwise
+    /// clear the CURRENT CPU's active-table tracking (leaving it
+    /// untracked while it keeps running that table — the #1086
+    /// stale-TLB corruption) or, with a CR3 switch there, break the
+    /// in-flight syscall outright.
+    owns_root: bool,
     /// Phantom data.
     _phantom: PhantomData<(L, PTE)>,
 }
@@ -56,11 +69,13 @@ pub struct PageTableImpl<L: PageTableLevel, PTE: GenericPTE> {
 impl<L: PageTableLevel, PTE: GenericPTE> Drop for PageTableImpl<L, PTE> {
     fn drop(&mut self) {
         let table_phys = self.root.paddr();
-        if table_phys.0 != 0 {
+        if self.owns_root && table_phys.0 != 0 {
             crate::common::vm::wait_for_page_table_release(table_phys);
         }
         // Fields (root, intrm_tables) are dropped after this,
         // which frees the physical frames via PhysFrame::drop.
+        // (For a borrowed wrapper the root has `allocated: false`,
+        // so its drop is a no-op — the real owner keeps the frame.)
     }
 }
 
@@ -70,6 +85,7 @@ impl<L: PageTableLevel, PTE: GenericPTE> PageTableImpl<L, PTE> {
         Self {
             root: PhysFrame::from_paddr(root_paddr),
             intrm_tables: Vec::new(),
+            owns_root: false,
             _phantom: PhantomData,
         }
     }
@@ -197,6 +213,7 @@ impl<L: PageTableLevel, PTE: GenericPTE> PageTableImpl<L, PTE> {
         Self {
             root,
             intrm_tables: Vec::new(),
+            owns_root: true,
             _phantom: PhantomData,
         }
     }

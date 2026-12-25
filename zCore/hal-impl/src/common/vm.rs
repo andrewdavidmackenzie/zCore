@@ -66,12 +66,17 @@ pub fn wait_for_page_table_release(table_phys: PhysAddr) {
     // Switch THIS CPU away first if it has the table loaded.
     let my_cpu = crate::cpu::cpu_index();
     if ACTIVE_PAGE_TABLE[my_cpu].load(Ordering::Acquire) == table_phys.0 {
-        // Switch to the kernel page table.
-        // On x86_64, the kernel shares the upper half of every page
-        // table, so we can use any valid page table. Use the boot
-        // page table (CR3 at boot) or just reload the current one.
-        // For safety, just clear our tracking — the next
-        // ThreadSwitchFuture::poll will set the correct CR3.
+        // #1086/#1090: clear the tracking only. A CR3 switch to the
+        // kernel table here was tried and reverted: with borrowed
+        // wrappers now gated out by `owns_root` this path only runs
+        // for genuine address-space teardown, but a kill path can
+        // still retire a VMAR while its thread is mid-syscall on the
+        // table — the switch then leaves the syscall running on the
+        // kernel table and every guarded copy_to_user fault-loops
+        // (try_handle_page_fault resolves the page into the
+        // process's table, which the CPU's CR3 never sees). The
+        // freed-table divergence this leaves behind is a pre-existing
+        // teardown-order bug tracked in #1091.
         ACTIVE_PAGE_TABLE[my_cpu].store(0, Ordering::Release);
     }
 
