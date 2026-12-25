@@ -109,6 +109,7 @@ pub extern "Rust" fn primary_core_init(config: hal_impl::KernelConfig) -> ! {
         handler::spawn_interrupt_drain();
         let options = boot_options();
         info!("Boot options: {:#?}", options);
+        apply_channel_cmdline(&options.cmdline);
         let (proc, fuchsia_userboot) = boot_init(options);
         STARTED.store(true, Ordering::SeqCst);
         wait_for_exit(Some(proc), fuchsia_userboot)
@@ -445,4 +446,26 @@ fn parse_cmdline_value<'a>(cmdline: &'a str, key: &str) -> Option<&'a str> {
         }
     }
     None
+}
+
+/// #1096: apply the `channel.max_pending_msgs=N` kernel cmdline key.
+/// Slow-emulation test lanes (QEMU TCG) lower the per-endpoint
+/// pending-message budget to bound the ChannelFullException fill
+/// cost; production boots keep Fuchsia's 63,488 default so userspace
+/// bursts that Fuchsia queues never hit our policy-exception kill
+/// path.
+#[cfg(not(feature = "baremetal-test"))]
+fn apply_channel_cmdline(cmdline: &str) {
+    if let Some(v) = parse_cmdline_value(cmdline, "channel.max_pending_msgs") {
+        match v.parse::<usize>() {
+            Ok(n) => match zircon_object::ipc::set_max_pending_msgs(n) {
+                // warn (not info): test lanes run LOG=warn, and this
+                // override's presence/absence must be visible in the
+                // boot log to verify the knob took effect.
+                Ok(()) => warn!("channel.max_pending_msgs={n}"),
+                Err(e) => warn!("channel.max_pending_msgs: {e} (ignoring)"),
+            },
+            Err(_) => warn!("channel.max_pending_msgs: invalid value {v:?} (ignoring)"),
+        }
+    }
 }
