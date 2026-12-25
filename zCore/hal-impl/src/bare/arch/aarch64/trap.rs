@@ -30,6 +30,18 @@ pub fn trap_reason_from(esr: usize) -> TrapReason {
         kind: Kind::from((esr >> 16) & 0xffff),
     };
     let esr = ESR_EL1.get() as u32;
+    // #1102 (CodeRabbit review): only classify the fault as USER for
+    // LOWER-EL (user-mode) traps. The old unconditional USER made the
+    // kernel handler return "handled" for unresolvable CURRENT-EL
+    // (kernel-mode) faults during a thread poll — eret retried the
+    // faulting instruction forever and the kernel-trap-fatal path
+    // (stage death + abandon the poll) was unreachable. Preserving
+    // USER for lower-EL keeps the loader-level exception delivery
+    // (FatalPageFault through the exception channel) intact.
+    let from_user = matches!(
+        info.source,
+        Source::LowerAArch64 | Source::LowerAArch32
+    );
     // Guest hardware watchpoint exceptions: EC 0x34 (lower EL) /
     // 0x35 (same EL). Deliver them as HardwareBreakpoint (the FAR is
     // the watched address, preserved for the report).
@@ -45,7 +57,10 @@ pub fn trap_reason_from(esr: usize) -> TrapReason {
                 level: _,
                 is_write,
             } => {
-                let mut flags = MMUFlags::READ | MMUFlags::USER;
+                let mut flags = MMUFlags::READ;
+                if from_user {
+                    flags |= MMUFlags::USER;
+                }
                 if is_write {
                     flags |= MMUFlags::WRITE;
                 }
@@ -54,7 +69,13 @@ pub fn trap_reason_from(esr: usize) -> TrapReason {
             Syndrome::InstructionAbort {
                 kind: Fault::Translation | Fault::AccessFlag | Fault::Permission,
                 level: _,
-            } => TrapReason::PageFault(FAR_EL1.get() as _, MMUFlags::EXECUTE | MMUFlags::USER),
+            } => {
+                let mut flags = MMUFlags::EXECUTE;
+                if from_user {
+                    flags |= MMUFlags::USER;
+                }
+                TrapReason::PageFault(FAR_EL1.get() as _, flags)
+            }
             Syndrome::InstructionAbort { .. } => TrapReason::GeneralFault(esr as usize),
             Syndrome::PCAlignmentFault | Syndrome::SpAlignmentFault => TrapReason::UnalignedAccess,
             _ => TrapReason::GeneralFault(esr as usize),
