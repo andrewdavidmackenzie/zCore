@@ -2,6 +2,10 @@
 #![cfg_attr(not(feature = "libos"), no_main)]
 #![allow(static_mut_refs)]
 
+#[cfg(test)]
+#[macro_use]
+extern crate std;
+
 // Zircon is always the base flavour. Linux is additive.
 
 use alloc::sync::Arc;

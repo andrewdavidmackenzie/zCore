@@ -620,7 +620,7 @@ core-tests: core-tests-build
 	tr -d '\000' < $(CORE_TESTS_LOG) | sed 's/\x1b\[[0-9;]*m//g' > $$CLEAN; \
 	echo "=== Core-tests results ($$ELAPSED s) ==="; \
 	P=$$(grep -c '\[       OK \]' $$CLEAN || true); \
-	F=$$(grep -c '\[  FAILED  \]' $$CLEAN || true); \
+	F=$$(grep -cE '\[  FAILED  \] .* \([0-9]+ ms\)$$' $$CLEAN || true); \
 	R=$$(grep '\[==========\]' $$CLEAN | tail -1 | sed -n 's/.*\] \([0-9]*\) test.*/\1/p'); \
 	if [ -z "$$R" ]; then R=$$(($$P + $$F)); PARTIAL=" (no summary — partial run)"; else PARTIAL=""; fi; \
 	echo "Passed: $$P  Failed: $$F  Ran: $$R$$PARTIAL"; \

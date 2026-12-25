@@ -67,7 +67,6 @@ bitmap-allocator = { version = "0.4", optional = true }
 naive-timer = "0.2.0"
 # Frame/heap allocators (moved from kernel)
 bitmap-allocator = "0.4"
-buddy_system_allocator = { path = "../../vendor/buddy_system_allocator" }
 
 # For riscv
 [target.'cfg(any(target_arch = "riscv32", target_arch = "riscv64"))'.dependencies]
