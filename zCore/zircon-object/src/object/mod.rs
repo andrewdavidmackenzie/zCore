@@ -393,6 +393,22 @@ impl KObjectBase {
     /// panics on OOM.
     const MAX_SIGNAL_CALLBACKS: usize = 16384;
 
+    /// #1062 diagnostics: rate-limited log for observer-cap
+    /// rejections. A rejected registration means the waiter will
+    /// never wake — this line in a boot log identifies both the
+    /// leaking object (by KoID) and the moment the cap was hit.
+    fn log_observer_overflow(koid: KoID, count: usize) {
+        static REJECTIONS: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
+        let n = REJECTIONS.fetch_add(1, core::sync::atomic::Ordering::Relaxed) + 1;
+        if n <= 3 || n % 10_000 == 0 {
+            warn!(
+                "[sigcb-full] koid={} callbacks={} — observer registration dropped;                  waiters on this object will never wake (leak?)",
+                koid,
+                count
+            );
+        }
+    }
+
     /// Add `callback` for signal status changes.
     ///
     /// The handler's predicate is checked against the current signal
@@ -439,6 +455,12 @@ impl KObjectBase {
                 Observe::No => {
                     if inner.signal_callbacks.len() < Self::MAX_SIGNAL_CALLBACKS {
                         inner.signal_callbacks.push(callback);
+                    } else {
+                        // #1062: the observer cap silently dropped this
+                        // registration — the waiter parks forever
+                        // without a wake. Name the object loudly (rate
+                        // limited: hot pollers re-arm constantly).
+                        Self::log_observer_overflow(self.id, inner.signal_callbacks.len());
                     }
                     None
                 }
@@ -459,6 +481,9 @@ impl KObjectBase {
         let mut inner = self.inner.lock();
         if inner.signal_callbacks.len() < Self::MAX_SIGNAL_CALLBACKS {
             inner.signal_callbacks.push(callback);
+        } else {
+            // #1062: see add_signal_callback.
+            Self::log_observer_overflow(self.id, inner.signal_callbacks.len());
         }
     }
 
