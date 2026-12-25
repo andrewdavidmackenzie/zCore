@@ -239,6 +239,10 @@ hal_fn_def! {
         /// in libos.
         pub fn note_task_retry(_cpu_id: u8, _task_key: usize, _task_id: usize) {}
 
+        /// #1062: record the waited-object KoID on the task. No-op in
+        /// libos.
+        pub fn set_task_wait_obj(_cpu_id: u8, _task_key: usize, _task_id: usize, _koid: u64) {}
+
         /// Set tid and pid of current task.
         pub fn set_current_thread(thread: Option<Arc<dyn Any + Send + Sync>>) {}
 

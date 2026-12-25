@@ -49,6 +49,10 @@ pub struct Task {
     /// Climbing on a frozen task = a suspend/kill signal spam loop
     /// restarting its syscall forever.
     intr_restarts: AtomicU64,
+    /// #1062: KoID of the object this task's current blocking wait is
+    /// on (0 = none/not a wait on an object). Lets the stranded-task
+    /// dump name the exact port/channel a frozen thread waits on.
+    debug_wait_obj: AtomicU64,
     /// Shared waker target for this task. All `WakerRef` clones
     /// (including those captured by the future's internals) share
     /// this target. During migration, the target is redirected to
@@ -95,6 +99,7 @@ impl Task {
             poll_count: AtomicU64::new(0),
             last_user_tsc: AtomicU64::new(0),
             intr_restarts: AtomicU64::new(0),
+            debug_wait_obj: AtomicU64::new(0),
             waker_target: Mutex::new(None),
         }
     }
@@ -151,6 +156,11 @@ impl Task {
     /// #1062: one more INTERNAL_INTR_RETRY abort.
     pub fn note_retry(&self) {
         self.intr_restarts.fetch_add(1, Ordering::Relaxed);
+    }
+
+    /// #1062: the object this task's wait is on.
+    pub fn set_wait_obj(&self, koid: u64) {
+        self.debug_wait_obj.store(koid, Ordering::Relaxed);
     }
 
     pub fn set_wait(&self, kind: u16) {
@@ -476,7 +486,7 @@ impl TaskCollection {
                     None => 0,
                 };
                 error!(
-                    "[stuck] key={:#x} id={} label={} wait={} state={:?} prio={} polls={} notified={} dropped={} borrowed={} wake_count={} wake_last={} last_user={} retries={} finish={} waker_target={:?}",
+                    "[stuck] key={:#x} id={} label={} wait={} state={:?} prio={} polls={} notified={} dropped={} borrowed={} wake_count={} wake_last={} last_user={} retries={} wait_obj={} finish={} waker_target={:?}",
                     full_key,
                     task.id,
                     task.label(),
@@ -491,6 +501,7 @@ impl TaskCollection {
                     wlast,
                     task.last_user_tsc.load(Ordering::Relaxed),
                     task.intr_restarts.load(Ordering::Relaxed),
+                    task.debug_wait_obj.load(Ordering::Relaxed),
                     task.finish.load(Ordering::Relaxed),
                     target
                 );
@@ -884,6 +895,22 @@ impl TaskCollection {
         match inner.slab.get(unmask_priority(key)) {
             Some(t) if t.id() == task_id => {
                 t.touch_progress();
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// #1062: record the waited-object KoID on a task.
+    pub fn set_wait_obj_verified(&self, key: Key, task_id: usize, koid: u64) -> bool {
+        let (priority, _, _) = unpack_key(key);
+        if priority >= MAX_PRIORITY {
+            return false;
+        }
+        let inner = self.get_mut_inner(priority);
+        match inner.slab.get(unmask_priority(key)) {
+            Some(t) if t.id() == task_id => {
+                t.set_wait_obj(koid);
                 true
             }
             _ => false,

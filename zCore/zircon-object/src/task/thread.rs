@@ -1587,6 +1587,15 @@ impl CurrentThread {
         ret
     }
 
+    /// #1062 diag: record the object this thread's blocking wait is
+    /// on, for the stranded-task dump.
+    pub fn set_wait_object(&self, koid: u64) {
+        let sched = self.inner.lock().task_sched;
+        if let Some((k, c, id)) = sched {
+            hal_impl::thread::set_task_wait_obj(c, k, id, koid);
+        }
+    }
+
     /// #1062 diag: stamp a syscall completion on this thread's
     /// executor task (for the stranded-task dump). Called from the
     /// loader after each syscall body returns.

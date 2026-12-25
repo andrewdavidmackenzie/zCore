@@ -28,6 +28,8 @@ impl Syscall<'_> {
         assert_eq!(core::mem::size_of::<PortPacket>(), 48);
         let proc = self.thread.proc();
         let port = proc.get_object_with_rights::<Port>(handle_value, Rights::READ)?;
+        // #1062: name this port in the stranded-task dump.
+        self.thread.set_wait_object(port.id());
         let future = port.wait();
         pin_mut!(future);
         self.thread.set_blocking_state(ThreadState::BlockedPort);

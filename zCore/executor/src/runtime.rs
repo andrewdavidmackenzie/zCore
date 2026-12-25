@@ -342,6 +342,23 @@ pub fn touch_task_progress(cpu_id: u8, key: usize, task_id: usize) {
     }
 }
 
+/// #1062: record the waited-object KoID on a task.
+pub fn set_task_wait_obj(cpu_id: u8, key: usize, task_id: usize, koid: u64) {
+    let Some(map) = CPU_TASK_COLLECTIONS.get() else {
+        return;
+    };
+    if let Some(tc) = map.get(&cpu_id) {
+        if tc.set_wait_obj_verified(key, task_id, koid) {
+            return;
+        }
+    }
+    for (_, other) in map.iter() {
+        if other.set_wait_obj_verified(key, task_id, koid) {
+            return;
+        }
+    }
+}
+
 /// #1062: count an INTERNAL_INTR_RETRY abort on a task.
 pub fn note_task_retry(cpu_id: u8, key: usize, task_id: usize) {
     let Some(map) = CPU_TASK_COLLECTIONS.get() else {

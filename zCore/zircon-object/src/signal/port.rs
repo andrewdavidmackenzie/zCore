@@ -8,7 +8,44 @@ use core::sync::atomic::{AtomicU64, Ordering as AtomicOrdering};
 /// waiter taking them; if both stall, producers froze first.
 pub(crate) static PORT_PACKETS_QUEUED: AtomicU64 = AtomicU64::new(0);
 pub(crate) static PORT_PACKETS_DEQUEUED: AtomicU64 = AtomicU64::new(0);
-const PORT_COUNTER_LOG_INTERVAL: u64 = 1_000_000;
+const PORT_COUNTER_LOG_INTERVAL: u64 = 100_000;
+
+/// #1062 diagnostics: registry of all live Ports, for the periodic
+/// port-state dump. Weak refs — dead ports drop out naturally.
+static PORT_REGISTRY: IrqLock<alloc::vec::Vec<alloc::sync::Weak<Port>>> =
+    IrqLock::new(alloc::vec::Vec::new());
+
+/// #1062 diagnostics: spawn the periodic port dumper. Call once at
+/// boot. Every 30 s, logs every port that has queued packets or many
+/// signal callbacks: koid, queue depth, READABLE state, callback
+/// count. Cross-referenced with the stranded-task dump's wait_obj,
+/// this answers for each victim port: packets queued but unconsumed?
+/// signal asserted but no wake? callbacks piled up (leak)?
+pub fn spawn_port_diag_task() {
+    hal_impl::thread::spawn(async move {
+        loop {
+            hal_impl::thread::sleep_until(
+                hal_impl::timer::timer_now() + core::time::Duration::from_secs(30),
+            )
+            .await;
+            let mut registry = PORT_REGISTRY.lock();
+            registry.retain(|w| w.upgrade().is_some());
+            for w in registry.iter() {
+                let Some(port) = w.upgrade() else { continue };
+                let q = port.inner.lock().queue.len();
+                let cbs = port.base.signal_callback_count();
+                if q == 0 && cbs < 20 {
+                    continue;
+                }
+                let readable = port.base.signal().contains(crate::object::Signal::READABLE);
+                warn!(
+                    "[portdiag] koid={} queue={} readable={} callbacks={}",
+                    port.base.id, q, readable, cbs
+                );
+            }
+        }
+    });
+}
 // port.push is called from signal callbacks which fire in timer
 // interrupt context via signal_set → callback chain.
 use crate::object::*;
@@ -84,11 +121,16 @@ impl From<PortInterruptPacket> for PacketInterrupt {
 impl Port {
     /// Create a new `Port`.
     pub fn new(options: u32) -> ZxResult<Arc<Self>> {
-        Ok(Arc::new(Port {
+        let port = Arc::new(Port {
             base: KObjectBase::default(),
             options: PortOptions::from_bits(options).ok_or(ZxError::INVALID_ARGS)?,
             inner: IrqLock::default(),
-        }))
+        });
+        // #1062: register for the periodic port-state dump.
+        PORT_REGISTRY
+            .lock()
+            .push(alloc::sync::Arc::downgrade(&port));
+        Ok(port)
     }
 
     /// Register an async signal subscription for cancellation tracking.
