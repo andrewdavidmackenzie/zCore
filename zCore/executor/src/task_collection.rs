@@ -447,8 +447,12 @@ impl TaskCollection {
                 let ti = task.inner.lock();
                 let wt = task.waker_target.lock();
                 let target = wt.as_ref().map(|t| t.debug_target());
+                let wlast = match inner.pages.get(page_idx) {
+                    Some(p) => p.wake_last(subpage),
+                    None => 0,
+                };
                 error!(
-                    "[stuck] key={:#x} id={} label={} wait={} state={:?} prio={} polls={} notified={} dropped={} borrowed={} wake_count={} finish={} waker_target={:?}",
+                    "[stuck] key={:#x} id={} label={} wait={} state={:?} prio={} polls={} notified={} dropped={} borrowed={} wake_count={} wake_last={} finish={} waker_target={:?}",
                     full_key,
                     task.id,
                     task.label(),
@@ -460,9 +464,40 @@ impl TaskCollection {
                     d,
                     b,
                     wc,
+                    wlast,
                     task.finish.load(Ordering::Relaxed),
                     target
                 );
+            }
+        }
+        // #1062 orphan-slot census: enumerate every set notified bit
+        // across all pages and mark whether a live slab task occupies
+        // the slot. Bits without a task are wakes firing into
+        // empty/recycled slots — the storm-detector's persistent bits.
+        for priority in 0..MAX_PRIORITY {
+            let inner = self.get_mut_inner(priority);
+            for (page_idx, page) in inner.pages.iter().enumerate() {
+                let bits = page.peek_notified();
+                if bits == 0 {
+                    continue;
+                }
+                for subpage in 0..64 {
+                    if bits & (1 << subpage) == 0 {
+                        continue;
+                    }
+                    let slab_key = (page_idx << PAGE_INDEX_SHIFT) | subpage;
+                    let occupied = inner.slab.get(slab_key).is_some();
+                    error!(
+                        "[stuck] orphan-bit prio={} page={} slot={} occupied={} borrowed={} dropped={} wake_count={}",
+                        priority,
+                        page_idx,
+                        subpage,
+                        occupied,
+                        (page.peek_borrowed() >> subpage) & 1,
+                        (page.peek_dropped() >> subpage) & 1,
+                        page.wake_count(subpage)
+                    );
+                }
             }
         }
     }
@@ -529,6 +564,12 @@ impl TaskCollection {
                     "scan: cpu={} scan#{} found={} tasks={} pages={} notified_bits={:#x} borrowed_bits={:#x}",
                     self.cpu_id, scan_num, found, task_num, total_pages, notified_bits, borrowed_bits
                 );
+                // #1062: force a periodic dump so wake_last deltas can
+                // be compared across snapshots of a wedged boot (the
+                // detector-triggered dumps alone fire too rarely).
+                if scan_num.is_multiple_of(100_000) {
+                    self.dump_stuck_state(false);
+                }
                 // #523/#862 hang-hunt: the quiescent/storm detectors
                 // only fire on a CPU whose local view looks stuck; a
                 // slow wake storm anywhere keeps the GLOBAL found

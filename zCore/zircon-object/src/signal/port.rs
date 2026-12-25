@@ -1,5 +1,14 @@
 pub use self::port_packet::*;
 // Port::inner uses InterruptSpinLock (not KernelMutex) because
+use core::sync::atomic::{AtomicU64, Ordering as AtomicOrdering};
+
+/// #1062 diagnostics: global port packet counters. queued/dequeued
+/// deltas over time separate a frozen producer from lost delivery:
+/// if queued advances but dequeued stalls, packets pile up with no
+/// waiter taking them; if both stall, producers froze first.
+pub(crate) static PORT_PACKETS_QUEUED: AtomicU64 = AtomicU64::new(0);
+pub(crate) static PORT_PACKETS_DEQUEUED: AtomicU64 = AtomicU64::new(0);
+const PORT_COUNTER_LOG_INTERVAL: u64 = 1_000_000;
 // port.push is called from signal callbacks which fire in timer
 // interrupt context via signal_set → callback chain.
 use crate::object::*;
@@ -235,6 +244,11 @@ impl Port {
             packet: packet.into(),
             source_koid,
         });
+        let n = PORT_PACKETS_QUEUED.fetch_add(1, AtomicOrdering::Relaxed) + 1;
+        if n % PORT_COUNTER_LOG_INTERVAL == 0 {
+            let d = PORT_PACKETS_DEQUEUED.load(AtomicOrdering::Relaxed);
+            warn!("[port#] queued={n} dequeued={d} inflight={}", n - d);
+        }
         // INV-PORT-1: kernel-sourced packets count against the same
         // per-port budget (our push path does not enforce the limit
         // itself — the assert documents the spec; firing means a
@@ -277,6 +291,7 @@ impl Port {
             packet: packet.into(),
             source_koid,
         });
+        PORT_PACKETS_QUEUED.fetch_add(1, AtomicOrdering::Relaxed);
         self.base.signal_set(Signal::READABLE);
         drop(inner);
         true
@@ -390,6 +405,7 @@ impl Port {
                 }
             }
             if let Some(qp) = inner.queue.pop_front() {
+                PORT_PACKETS_DEQUEUED.fetch_add(1, AtomicOrdering::Relaxed);
                 let remaining = inner.queue.len();
                 if inner.queue.is_empty()
                     && (inner.interrupt_queue.is_empty() || !self.can_bind_to_interrupt())

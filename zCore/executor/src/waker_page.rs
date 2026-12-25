@@ -72,6 +72,10 @@ pub struct WakerPage {
     /// the stuck-task dumper distinguish a storm of wakes from a
     /// single lost wake.
     wake_counts: [AtomicU64SC; 64],
+    /// #1062 diagnostics: TSC (x86_64) or a global progress counter
+    /// at the LAST wake per slot. Two dumps compared over time show
+    /// whether wakes are still arriving for stranded tasks.
+    wake_last: [AtomicU64; 64],
     // completed: AtomicU64SC,
     dropped: AtomicU64SC,
     borrowed: AtomicU64SC,
@@ -84,6 +88,7 @@ impl WakerPage {
         WakerPage {
             notified: AtomicU64SC::new(0),
             wake_counts: core::array::from_fn(|_| AtomicU64SC::new(0)),
+            wake_last: core::array::from_fn(|_| AtomicU64::new(0)),
             // completed: AtomicU64SC::new(0),
             dropped: AtomicU64SC::new(0),
             borrowed: AtomicU64SC::new(0),
@@ -139,8 +144,22 @@ impl WakerPage {
     pub fn notify(&self, offset: usize) -> u64 {
         debug_assert!(offset < 64);
         let count = self.wake_counts[offset].fetch_add(1) + 1;
+        // #1062: record the wake time (TSC ticks on x86_64; a global
+        // progress counter elsewhere) so periodic stuck dumps show
+        // whether wakes still arrive per slot.
+        #[cfg(target_arch = "x86_64")]
+        let now = unsafe { core::arch::x86_64::_rdtsc() };
+        #[cfg(not(target_arch = "x86_64"))]
+        let now = crate::task_collection::FOUND_COUNT.load(Ordering::Relaxed);
+        self.wake_last[offset].store(now, Ordering::Relaxed);
         self.notified.fetch_or(1 << offset);
         count
+    }
+
+    /// #1062 diagnostics: TSC/counter timestamp of the last wake on a
+    /// slot.
+    pub fn wake_last(&self, idx: usize) -> u64 {
+        self.wake_last[idx].load(Ordering::Relaxed)
     }
 
     pub fn mark_borrowed(&self, offset: usize, borrowed: bool) {
