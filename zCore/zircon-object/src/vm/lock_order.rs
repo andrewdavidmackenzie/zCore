@@ -22,7 +22,9 @@
 //! - `VmarInnerLock → VmObjectInnerLock`: destroy/split calls
 //!   `new.vmo.append_mapping(..)` under the VMAR inner.
 //! - `VmarInnerLock → PageTableLock`: allocation clears stale PTEs
-//!   with `page_table.lock().unmap_cont(..)` under the VMAR inner.
+//!   with `page_table.lock().unmap_cont(..)` under the VMAR inner
+//!   (task context — legal KernelMutex discipline; the deferral
+//!   alternative opened an ownership window, CodeRabbit #1105).
 //! - `VmObjectInnerLock → VmMappingInnerLock`: the eager-map path —
 //!   `VmMapping::map` runs its callback under
 //!   `vmo.commit_pages_with(..)`, which holds the VMO lock while the
@@ -119,7 +121,12 @@ impl LockAfter<VmarInnerLock> for VmMappingInnerLock {}
 impl LockAfter<VmObjectInnerLock> for VmMappingInnerLock {}
 
 // Page table: the terminal lock in every chain — reachable from
-// Unlocked and after every other VM level.
+// Unlocked and after every other VM level. The VmarInnerLock →
+// PageTableLock edge stays: map_ext's pager-backed stale-PTE clear
+// runs inline under the VMAR guard (the deferral alternative opened
+// an ownership window — see the map_ext comment; CodeRabbit #1105).
+// The map path is task context, so the blocking acquisition is the
+// legal KernelMutex discipline, not the #829/#862 tripwire shape.
 impl LockAfter<Unlocked> for PageTableLock {}
 impl LockAfter<VmarInnerLock> for PageTableLock {}
 impl LockAfter<VmObjectInnerLock> for PageTableLock {}
@@ -227,6 +234,19 @@ impl LockFor<StreamInnerLock> for Stream {
 /// let (_map_guard, map_ctx) = locked.lock_and::<VmMappingInnerLock>();
 /// let _vmar_guard = map_ctx.lock::<VmarInnerLock>();
 /// ```
+///
+/// #1083: the VMAR → page-table pattern — a blocking PageTable
+/// (spinlock) acquisition under the VMAR inner was the
+/// spinlock→KernelMutex nesting window behind the historical
+/// `VmarInnerLock contended while IrqLock held` tripwire. That edge
+/// is legal (task context, KernelMutex discipline) and stays — the
+/// deferral alternative opened an ownership window (CodeRabbit
+/// #1105: a SPECIFIC_OVERWRITE between the guard-drop and the
+/// deferred clear would have its fresh PTEs wiped). See the
+/// `VmarInnerLock → PageTableLock` edge comment in the module docs.
+///
+/// The compile-fail test that briefly guarded the removed edge was
+/// itself removed with the restoration.
 #[cfg(test)]
 #[allow(dead_code)] // constructed by the compile-fail doc tests above
 pub(crate) struct VmFixture {
@@ -336,7 +356,9 @@ mod tests {
         let v = VmFixture::new();
         let mut locked = Locked::new(&v);
         let (_v, mut ctx) = locked.lock_and::<VmarInnerLock>();
-        // Transitivity: VMAR → (mapping → VMO →) page table.
+        // Transitivity: VMAR → (mapping → VMO →) page table. The edge
+        // is legal (task-context KernelMutex discipline — see the map_ext
+        // comment; the deferral alternative opened an ownership window).
         let _pt = ctx.lock::<PageTableLock>();
     }
 
