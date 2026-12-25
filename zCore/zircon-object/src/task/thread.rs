@@ -1558,6 +1558,11 @@ impl CurrentThread {
                 _ = hal_impl::thread::sleep_until(deadline).fuse() => Err(ZxError::TIMED_OUT),
             }
         };
+        if matches!(ret, Err(ZxError::INTERNAL_INTR_RETRY)) {
+            if let Some((k, c, id)) = sched {
+                hal_impl::thread::note_task_retry(c, k, id);
+            }
+        }
         if let Some((k, c, id)) = sched {
             hal_impl::thread::set_task_wait(c, k, id, 0);
         }
@@ -1580,6 +1585,16 @@ impl CurrentThread {
         assert_eq!(inner.state, state);
         inner.change_state(old_state, &self.base);
         ret
+    }
+
+    /// #1062 diag: stamp a syscall completion on this thread's
+    /// executor task (for the stranded-task dump). Called from the
+    /// loader after each syscall body returns.
+    pub fn touch_task_progress(&self) {
+        let sched = self.inner.lock().task_sched;
+        if let Some((k, c, id)) = sched {
+            hal_impl::thread::touch_task_progress(c, k, id);
+        }
     }
 
     /// Run a future while blocking — interruptible by kill, deadline

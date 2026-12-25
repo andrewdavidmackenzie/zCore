@@ -41,6 +41,14 @@ pub struct Task {
     /// count despite a set notified bit — dispatch chain broken) from
     /// "wake storm" (racing count — the wake source is spurious).
     poll_count: AtomicU64,
+    /// #1062: TSC of the last syscall COMPLETION (the future returned
+    /// to the syscall layer). Frozen while polls advance = the task
+    /// is spinning inside the kernel without ever completing.
+    last_user_tsc: AtomicU64,
+    /// #1062: count of INTERNAL_INTR_RETRY aborts from blocking_run.
+    /// Climbing on a frozen task = a suspend/kill signal spam loop
+    /// restarting its syscall forever.
+    intr_restarts: AtomicU64,
     /// Shared waker target for this task. All `WakerRef` clones
     /// (including those captured by the future's internals) share
     /// this target. During migration, the target is redirected to
@@ -85,6 +93,8 @@ impl Task {
             debug_label: AtomicUsize::new(0),
             debug_wait: AtomicU16::new(0),
             poll_count: AtomicU64::new(0),
+            last_user_tsc: AtomicU64::new(0),
+            intr_restarts: AtomicU64::new(0),
             waker_target: Mutex::new(None),
         }
     }
@@ -127,6 +137,20 @@ impl Task {
 
     pub fn wait(&self) -> u16 {
         self.debug_wait.load(Ordering::Relaxed)
+    }
+
+    /// #1062: syscall completed — stamp the TSC.
+    pub fn touch_progress(&self) {
+        #[cfg(target_arch = "x86_64")]
+        let now = unsafe { core::arch::x86_64::_rdtsc() };
+        #[cfg(not(target_arch = "x86_64"))]
+        let now = FOUND_COUNT.load(Ordering::Relaxed);
+        self.last_user_tsc.store(now, Ordering::Relaxed);
+    }
+
+    /// #1062: one more INTERNAL_INTR_RETRY abort.
+    pub fn note_retry(&self) {
+        self.intr_restarts.fetch_add(1, Ordering::Relaxed);
     }
 
     pub fn set_wait(&self, kind: u16) {
@@ -452,7 +476,7 @@ impl TaskCollection {
                     None => 0,
                 };
                 error!(
-                    "[stuck] key={:#x} id={} label={} wait={} state={:?} prio={} polls={} notified={} dropped={} borrowed={} wake_count={} wake_last={} finish={} waker_target={:?}",
+                    "[stuck] key={:#x} id={} label={} wait={} state={:?} prio={} polls={} notified={} dropped={} borrowed={} wake_count={} wake_last={} last_user={} retries={} finish={} waker_target={:?}",
                     full_key,
                     task.id,
                     task.label(),
@@ -465,6 +489,8 @@ impl TaskCollection {
                     b,
                     wc,
                     wlast,
+                    task.last_user_tsc.load(Ordering::Relaxed),
+                    task.intr_restarts.load(Ordering::Relaxed),
                     task.finish.load(Ordering::Relaxed),
                     target
                 );
@@ -845,6 +871,38 @@ impl TaskCollection {
             true
         } else {
             false
+        }
+    }
+
+    /// #1062: record a syscall completion (TSC) on a task.
+    pub fn touch_progress_verified(&self, key: Key, task_id: usize) -> bool {
+        let (priority, _, _) = unpack_key(key);
+        if priority >= MAX_PRIORITY {
+            return false;
+        }
+        let inner = self.get_mut_inner(priority);
+        match inner.slab.get(unmask_priority(key)) {
+            Some(t) if t.id() == task_id => {
+                t.touch_progress();
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// #1062: record an INTERNAL_INTR_RETRY abort on a task.
+    pub fn note_retry_verified(&self, key: Key, task_id: usize) -> bool {
+        let (priority, _, _) = unpack_key(key);
+        if priority >= MAX_PRIORITY {
+            return false;
+        }
+        let inner = self.get_mut_inner(priority);
+        match inner.slab.get(unmask_priority(key)) {
+            Some(t) if t.id() == task_id => {
+                t.note_retry();
+                true
+            }
+            _ => false,
         }
     }
 

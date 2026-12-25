@@ -324,6 +324,41 @@ pub fn set_task_wait(cpu_id: u8, key: usize, task_id: usize, kind: u16) {
     }
 }
 
+/// #1062: stamp a syscall completion on a task (found by key+id,
+/// migration-robust like set_task_wait).
+pub fn touch_task_progress(cpu_id: u8, key: usize, task_id: usize) {
+    let Some(map) = CPU_TASK_COLLECTIONS.get() else {
+        return;
+    };
+    if let Some(tc) = map.get(&cpu_id) {
+        if tc.touch_progress_verified(key, task_id) {
+            return;
+        }
+    }
+    for (_, other) in map.iter() {
+        if other.touch_progress_verified(key, task_id) {
+            return;
+        }
+    }
+}
+
+/// #1062: count an INTERNAL_INTR_RETRY abort on a task.
+pub fn note_task_retry(cpu_id: u8, key: usize, task_id: usize) {
+    let Some(map) = CPU_TASK_COLLECTIONS.get() else {
+        return;
+    };
+    if let Some(tc) = map.get(&cpu_id) {
+        if tc.note_retry_verified(key, task_id) {
+            return;
+        }
+    }
+    for (_, other) in map.iter() {
+        if other.note_retry_verified(key, task_id) {
+            return;
+        }
+    }
+}
+
 /// #862: attach an opaque debug label (the Zircon thread KoID) to a
 /// spawned task so the `[stuck]` dump names the stranded thread
 /// instead of only an internal task id. Migration-robust (falls back
