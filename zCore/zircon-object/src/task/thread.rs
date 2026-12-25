@@ -1599,10 +1599,10 @@ impl CurrentThread {
     /// #1062 diag: stamp a syscall completion on this thread's
     /// executor task (for the stranded-task dump). Called from the
     /// loader after each syscall body returns.
-    pub fn touch_task_progress(&self) {
+    pub fn touch_task_progress(&self, syscall_num: usize) {
         let sched = self.inner.lock().task_sched;
         if let Some((k, c, id)) = sched {
-            hal_impl::thread::touch_task_progress(c, k, id);
+            hal_impl::thread::touch_task_progress(c, k, id, syscall_num);
         }
     }
 

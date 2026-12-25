@@ -40,8 +40,12 @@ pub fn spawn_port_diag_task() {
                 }
                 let readable = port.base.signal().contains(crate::object::Signal::READABLE);
                 warn!(
-                    "[portdiag] koid={} queue={} readable={} callbacks={}",
-                    port.base.id, q, readable, cbs
+                    "[portdiag] koid={} queue={} readable={} callbacks={} pushes={}",
+                    port.base.id,
+                    q,
+                    readable,
+                    cbs,
+                    port.push_count.load(core::sync::atomic::Ordering::Relaxed)
                 );
             }
         }
@@ -76,6 +80,10 @@ pub struct Port {
     base: KObjectBase,
     options: PortOptions,
     inner: IrqLock<PortInner>,
+    /// #1062 diagnostics: total packets ever pushed to this port.
+    /// [portdiag] prints it so push deltas across the freeze show
+    /// which ports still receive packets and which producers died.
+    push_count: AtomicU64,
 }
 
 impl_kobject!(Port);
@@ -126,6 +134,7 @@ impl Port {
             base: KObjectBase::default(),
             options: PortOptions::from_bits(options).ok_or(ZxError::INVALID_ARGS)?,
             inner: IrqLock::default(),
+            push_count: AtomicU64::new(0),
         });
         // #1062: register for the periodic port-state dump.
         PORT_REGISTRY
@@ -287,6 +296,7 @@ impl Port {
             packet: packet.into(),
             source_koid,
         });
+        self.push_count.fetch_add(1, AtomicOrdering::Relaxed);
         let n = PORT_PACKETS_QUEUED.fetch_add(1, AtomicOrdering::Relaxed) + 1;
         if n % PORT_COUNTER_LOG_INTERVAL == 0 {
             let d = PORT_PACKETS_DEQUEUED.load(AtomicOrdering::Relaxed);
@@ -334,6 +344,7 @@ impl Port {
             packet: packet.into(),
             source_koid,
         });
+        self.push_count.fetch_add(1, AtomicOrdering::Relaxed);
         PORT_PACKETS_QUEUED.fetch_add(1, AtomicOrdering::Relaxed);
         self.base.signal_set(Signal::READABLE);
         drop(inner);

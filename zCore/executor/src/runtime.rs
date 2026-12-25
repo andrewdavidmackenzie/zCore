@@ -326,17 +326,17 @@ pub fn set_task_wait(cpu_id: u8, key: usize, task_id: usize, kind: u16) {
 
 /// #1062: stamp a syscall completion on a task (found by key+id,
 /// migration-robust like set_task_wait).
-pub fn touch_task_progress(cpu_id: u8, key: usize, task_id: usize) {
+pub fn touch_task_progress(cpu_id: u8, key: usize, task_id: usize, syscall_num: usize) {
     let Some(map) = CPU_TASK_COLLECTIONS.get() else {
         return;
     };
     if let Some(tc) = map.get(&cpu_id) {
-        if tc.touch_progress_verified(key, task_id) {
+        if tc.touch_progress_verified(key, task_id, syscall_num) {
             return;
         }
     }
     for (_, other) in map.iter() {
-        if other.touch_progress_verified(key, task_id) {
+        if other.touch_progress_verified(key, task_id, syscall_num) {
             return;
         }
     }

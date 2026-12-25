@@ -231,9 +231,10 @@ hal_fn_def! {
         /// discriminant) for the stranded-task dump. No-op in libos.
         pub fn set_task_wait(_cpu_id: u8, _task_key: usize, _task_id: usize, _kind: u16) {}
 
-        /// #1062: stamp a syscall completion (TSC) on the task for the
-        /// stranded-task dump. No-op in libos.
-        pub fn touch_task_progress(_cpu_id: u8, _task_key: usize, _task_id: usize) {}
+        /// #1062: stamp a syscall completion (TSC + number) on the
+        /// task for the stranded-task dump. No-op in libos.
+        pub fn touch_task_progress(_cpu_id: u8, _task_key: usize, _task_id: usize, _syscall_num: usize) {
+        }
 
         /// #1062: count an INTERNAL_INTR_RETRY abort on the task. No-op
         /// in libos.

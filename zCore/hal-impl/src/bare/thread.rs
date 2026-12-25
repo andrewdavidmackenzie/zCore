@@ -163,8 +163,8 @@ hal_fn_impl! {
             executor::set_task_wait(cpu_id, task_key, task_id, kind);
         }
 
-        fn touch_task_progress(cpu_id: u8, task_key: usize, task_id: usize) {
-            executor::touch_task_progress(cpu_id, task_key, task_id);
+        fn touch_task_progress(cpu_id: u8, task_key: usize, task_id: usize, syscall_num: usize) {
+            executor::touch_task_progress(cpu_id, task_key, task_id, syscall_num);
         }
 
         fn note_task_retry(cpu_id: u8, task_key: usize, task_id: usize) {

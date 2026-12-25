@@ -53,6 +53,11 @@ pub struct Task {
     /// on (0 = none/not a wait on an object). Lets the stranded-task
     /// dump name the exact port/channel a frozen thread waits on.
     debug_wait_obj: AtomicU64,
+    /// #1062: syscall number of the last syscall this task completed,
+    /// and the total count. Busy-loopers spinning on one syscall show
+    /// a frozen last_syscall with a racing count.
+    last_syscall: AtomicU64,
+    syscall_count: AtomicU64,
     /// Shared waker target for this task. All `WakerRef` clones
     /// (including those captured by the future's internals) share
     /// this target. During migration, the target is redirected to
@@ -100,6 +105,8 @@ impl Task {
             last_user_tsc: AtomicU64::new(0),
             intr_restarts: AtomicU64::new(0),
             debug_wait_obj: AtomicU64::new(0),
+            last_syscall: AtomicU64::new(0),
+            syscall_count: AtomicU64::new(0),
             waker_target: Mutex::new(None),
         }
     }
@@ -144,13 +151,16 @@ impl Task {
         self.debug_wait.load(Ordering::Relaxed)
     }
 
-    /// #1062: syscall completed — stamp the TSC.
-    pub fn touch_progress(&self) {
+    /// #1062: syscall completed — stamp the TSC and the syscall number.
+    pub fn touch_progress(&self, syscall_num: usize) {
         #[cfg(target_arch = "x86_64")]
         let now = unsafe { core::arch::x86_64::_rdtsc() };
         #[cfg(not(target_arch = "x86_64"))]
         let now = FOUND_COUNT.load(Ordering::Relaxed);
         self.last_user_tsc.store(now, Ordering::Relaxed);
+        self.last_syscall
+            .store(syscall_num as u64, Ordering::Relaxed);
+        self.syscall_count.fetch_add(1, Ordering::Relaxed);
     }
 
     /// #1062: one more INTERNAL_INTR_RETRY abort.
@@ -486,7 +496,7 @@ impl TaskCollection {
                     None => 0,
                 };
                 error!(
-                    "[stuck] key={:#x} id={} label={} wait={} state={:?} prio={} polls={} notified={} dropped={} borrowed={} wake_count={} wake_last={} last_user={} retries={} wait_obj={} finish={} waker_target={:?}",
+                    "[stuck] key={:#x} id={} label={} wait={} state={:?} prio={} polls={} notified={} dropped={} borrowed={} wake_count={} wake_last={} last_user={} retries={} wait_obj={} syscall={:#x} syscount={} finish={} waker_target={:?}",
                     full_key,
                     task.id,
                     task.label(),
@@ -502,6 +512,8 @@ impl TaskCollection {
                     task.last_user_tsc.load(Ordering::Relaxed),
                     task.intr_restarts.load(Ordering::Relaxed),
                     task.debug_wait_obj.load(Ordering::Relaxed),
+                    task.last_syscall.load(Ordering::Relaxed),
+                    task.syscall_count.load(Ordering::Relaxed),
                     task.finish.load(Ordering::Relaxed),
                     target
                 );
@@ -888,8 +900,8 @@ impl TaskCollection {
         }
     }
 
-    /// #1062: record a syscall completion (TSC) on a task.
-    pub fn touch_progress_verified(&self, key: Key, task_id: usize) -> bool {
+    /// #1062: record a syscall completion (TSC + number) on a task.
+    pub fn touch_progress_verified(&self, key: Key, task_id: usize, syscall_num: usize) -> bool {
         let (priority, _, _) = unpack_key(key);
         if priority >= MAX_PRIORITY {
             return false;
@@ -897,7 +909,7 @@ impl TaskCollection {
         let inner = self.get_mut_inner(priority);
         match inner.slab.get(unmask_priority(key)) {
             Some(t) if t.id() == task_id => {
-                t.touch_progress();
+                t.touch_progress(syscall_num);
                 true
             }
             _ => false,
