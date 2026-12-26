@@ -324,6 +324,94 @@ pub fn set_task_wait(cpu_id: u8, key: usize, task_id: usize, kind: u16) {
     }
 }
 
+/// #1062: stamp a syscall completion on a task (found by key+id,
+/// migration-robust like set_task_wait).
+pub fn touch_task_progress(cpu_id: u8, key: usize, task_id: usize, syscall_num: usize) {
+    let Some(map) = CPU_TASK_COLLECTIONS.get() else {
+        return;
+    };
+    if let Some(tc) = map.get(&cpu_id) {
+        if tc.touch_progress_verified(key, task_id, syscall_num) {
+            return;
+        }
+    }
+    for (_, other) in map.iter() {
+        if other.touch_progress_verified(key, task_id, syscall_num) {
+            return;
+        }
+    }
+}
+
+/// #1062: one lost-wake sweep. Called by the port diag task (which
+/// owns the sleep loop — the executor crate cannot spawn or sleep).
+/// Each call bumps the sweep generation and reports wakes that fired
+/// two or more sweeps ago and were never dispatched — the silent
+/// lost wake, named live with its slot's task identity.
+pub fn lost_wake_sweep_once() {
+    use core::sync::atomic::Ordering;
+    let gen = crate::waker_page::SWEEP_GEN.fetch_add(1, Ordering::Relaxed);
+    let entries = crate::waker_page::WAKE_AUDIT.snapshot();
+    for (page, slot, pushed_gen) in entries {
+        if pushed_gen >= gen.saturating_sub(1) {
+            continue; // too young
+        }
+        // Lost wake: never dispatched across >= 2 sweeps.
+        let mut ident = None;
+        if let Some(map) = CPU_TASK_COLLECTIONS.get() {
+            for tc in map.values() {
+                if let Some(x) = tc.find_task_by_slot(page, slot) {
+                    ident = Some((x, tc.cpu()));
+                    break;
+                }
+            }
+        }
+        match ident {
+            Some(((id, label, wait), cpu)) => log::warn!(
+                "[lost-wake] cpu={} slot={} task_id={} koid={} wait={} — wake fired, never dispatched",
+                cpu, slot, id, label, wait
+            ),
+            None => log::warn!(
+                "[lost-wake] page={:#x} slot={} — no task at slot (orphan wake)",
+                page, slot
+            ),
+        }
+    }
+}
+
+/// #1062: record the waited-object KoID on a task.
+pub fn set_task_wait_obj(cpu_id: u8, key: usize, task_id: usize, koid: u64) {
+    let Some(map) = CPU_TASK_COLLECTIONS.get() else {
+        return;
+    };
+    if let Some(tc) = map.get(&cpu_id) {
+        if tc.set_wait_obj_verified(key, task_id, koid) {
+            return;
+        }
+    }
+    for (_, other) in map.iter() {
+        if other.set_wait_obj_verified(key, task_id, koid) {
+            return;
+        }
+    }
+}
+
+/// #1062: count an INTERNAL_INTR_RETRY abort on a task.
+pub fn note_task_retry(cpu_id: u8, key: usize, task_id: usize) {
+    let Some(map) = CPU_TASK_COLLECTIONS.get() else {
+        return;
+    };
+    if let Some(tc) = map.get(&cpu_id) {
+        if tc.note_retry_verified(key, task_id) {
+            return;
+        }
+    }
+    for (_, other) in map.iter() {
+        if other.note_retry_verified(key, task_id) {
+            return;
+        }
+    }
+}
+
 /// #862: attach an opaque debug label (the Zircon thread KoID) to a
 /// spawned task so the `[stuck]` dump names the stranded thread
 /// instead of only an internal task id. Migration-robust (falls back

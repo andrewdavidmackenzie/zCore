@@ -1023,6 +1023,7 @@ async fn run_syscall(
     // as invalid syscall numbers instead of being truncated to
     // a valid 32-bit syscall number.
     let ret = syscall.syscall(num, args).await as usize;
+    thread.touch_task_progress(num);
     // A thread that died during the syscall (zx_thread_exit, or a
     // kill that landed mid-syscall) must never execute another user
     // instruction: Fuchsia kills at the kernel entry, and the vDSO's

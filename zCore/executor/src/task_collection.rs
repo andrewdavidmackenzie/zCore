@@ -41,6 +41,23 @@ pub struct Task {
     /// count despite a set notified bit — dispatch chain broken) from
     /// "wake storm" (racing count — the wake source is spurious).
     poll_count: AtomicU64,
+    /// #1062: TSC of the last syscall COMPLETION (the future returned
+    /// to the syscall layer). Frozen while polls advance = the task
+    /// is spinning inside the kernel without ever completing.
+    last_user_tsc: AtomicU64,
+    /// #1062: count of INTERNAL_INTR_RETRY aborts from blocking_run.
+    /// Climbing on a frozen task = a suspend/kill signal spam loop
+    /// restarting its syscall forever.
+    intr_restarts: AtomicU64,
+    /// #1062: KoID of the object this task's current blocking wait is
+    /// on (0 = none/not a wait on an object). Lets the stranded-task
+    /// dump name the exact port/channel a frozen thread waits on.
+    debug_wait_obj: AtomicU64,
+    /// #1062: syscall number of the last syscall this task completed,
+    /// and the total count. Busy-loopers spinning on one syscall show
+    /// a frozen last_syscall with a racing count.
+    last_syscall: AtomicU64,
+    syscall_count: AtomicU64,
     /// Shared waker target for this task. All `WakerRef` clones
     /// (including those captured by the future's internals) share
     /// this target. During migration, the target is redirected to
@@ -85,6 +102,11 @@ impl Task {
             debug_label: AtomicUsize::new(0),
             debug_wait: AtomicU16::new(0),
             poll_count: AtomicU64::new(0),
+            last_user_tsc: AtomicU64::new(0),
+            intr_restarts: AtomicU64::new(0),
+            debug_wait_obj: AtomicU64::new(0),
+            last_syscall: AtomicU64::new(0),
+            syscall_count: AtomicU64::new(0),
             waker_target: Mutex::new(None),
         }
     }
@@ -127,6 +149,28 @@ impl Task {
 
     pub fn wait(&self) -> u16 {
         self.debug_wait.load(Ordering::Relaxed)
+    }
+
+    /// #1062: syscall completed — stamp the TSC and the syscall number.
+    pub fn touch_progress(&self, syscall_num: usize) {
+        #[cfg(target_arch = "x86_64")]
+        let now = unsafe { core::arch::x86_64::_rdtsc() };
+        #[cfg(not(target_arch = "x86_64"))]
+        let now = FOUND_COUNT.load(Ordering::Relaxed);
+        self.last_user_tsc.store(now, Ordering::Relaxed);
+        self.last_syscall
+            .store(syscall_num as u64, Ordering::Relaxed);
+        self.syscall_count.fetch_add(1, Ordering::Relaxed);
+    }
+
+    /// #1062: one more INTERNAL_INTR_RETRY abort.
+    pub fn note_retry(&self) {
+        self.intr_restarts.fetch_add(1, Ordering::Relaxed);
+    }
+
+    /// #1062: the object this task's wait is on.
+    pub fn set_wait_obj(&self, koid: u64) {
+        self.debug_wait_obj.store(koid, Ordering::Relaxed);
     }
 
     pub fn set_wait(&self, kind: u16) {
@@ -447,8 +491,12 @@ impl TaskCollection {
                 let ti = task.inner.lock();
                 let wt = task.waker_target.lock();
                 let target = wt.as_ref().map(|t| t.debug_target());
+                let wlast = match inner.pages.get(page_idx) {
+                    Some(p) => p.wake_last(subpage),
+                    None => 0,
+                };
                 error!(
-                    "[stuck] key={:#x} id={} label={} wait={} state={:?} prio={} polls={} notified={} dropped={} borrowed={} wake_count={} finish={} waker_target={:?}",
+                    "[stuck] key={:#x} id={} label={} wait={} state={:?} prio={} polls={} notified={} dropped={} borrowed={} wake_count={} wake_last={} last_user={} retries={} wait_obj={} syscall={:#x} syscount={} finish={} waker_target={:?}",
                     full_key,
                     task.id,
                     task.label(),
@@ -460,9 +508,45 @@ impl TaskCollection {
                     d,
                     b,
                     wc,
+                    wlast,
+                    task.last_user_tsc.load(Ordering::Relaxed),
+                    task.intr_restarts.load(Ordering::Relaxed),
+                    task.debug_wait_obj.load(Ordering::Relaxed),
+                    task.last_syscall.load(Ordering::Relaxed),
+                    task.syscall_count.load(Ordering::Relaxed),
                     task.finish.load(Ordering::Relaxed),
                     target
                 );
+            }
+        }
+        // #1062 orphan-slot census: enumerate every set notified bit
+        // across all pages and mark whether a live slab task occupies
+        // the slot. Bits without a task are wakes firing into
+        // empty/recycled slots — the storm-detector's persistent bits.
+        for priority in 0..MAX_PRIORITY {
+            let inner = self.get_mut_inner(priority);
+            for (page_idx, page) in inner.pages.iter().enumerate() {
+                let bits = page.peek_notified();
+                if bits == 0 {
+                    continue;
+                }
+                for subpage in 0..64 {
+                    if bits & (1 << subpage) == 0 {
+                        continue;
+                    }
+                    let slab_key = (page_idx << PAGE_INDEX_SHIFT) | subpage;
+                    let occupied = inner.slab.get(slab_key).is_some();
+                    error!(
+                        "[stuck] orphan-bit prio={} page={} slot={} occupied={} borrowed={} dropped={} wake_count={}",
+                        priority,
+                        page_idx,
+                        subpage,
+                        occupied,
+                        (page.peek_borrowed() >> subpage) & 1,
+                        (page.peek_dropped() >> subpage) & 1,
+                        page.wake_count(subpage)
+                    );
+                }
             }
         }
     }
@@ -529,6 +613,12 @@ impl TaskCollection {
                     "scan: cpu={} scan#{} found={} tasks={} pages={} notified_bits={:#x} borrowed_bits={:#x}",
                     self.cpu_id, scan_num, found, task_num, total_pages, notified_bits, borrowed_bits
                 );
+                // #1062: force a periodic dump so wake_last deltas can
+                // be compared across snapshots of a wedged boot (the
+                // detector-triggered dumps alone fire too rarely).
+                if scan_num.is_multiple_of(100_000) {
+                    self.dump_stuck_state(false);
+                }
                 // #523/#862 hang-hunt: the quiescent/storm detectors
                 // only fire on a CPU whose local view looks stuck; a
                 // slow wake storm anywhere keeps the GLOBAL found
@@ -604,6 +694,9 @@ impl TaskCollection {
                     for subpage_idx in BitIter::from(notified) {
                         let key = pack_key(priority, page_idx, subpage_idx);
                         crate::sched::on_task_notified(&mut sched, key);
+                        // #1062: mark the wake as received.
+                        crate::waker_page::WAKE_AUDIT
+                            .take_receipt(page as *const _ as usize, subpage_idx);
                     }
                 }
                 if dropped != 0 {
@@ -804,6 +897,76 @@ impl TaskCollection {
             true
         } else {
             false
+        }
+    }
+
+    /// #1062: record a syscall completion (TSC + number) on a task.
+    pub fn touch_progress_verified(&self, key: Key, task_id: usize, syscall_num: usize) -> bool {
+        let (priority, _, _) = unpack_key(key);
+        if priority >= MAX_PRIORITY {
+            return false;
+        }
+        let inner = self.get_mut_inner(priority);
+        match inner.slab.get(unmask_priority(key)) {
+            Some(t) if t.id() == task_id => {
+                t.touch_progress(syscall_num);
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// #1062: this collection's owning CPU (for the sweeper log).
+    pub fn cpu(&self) -> u8 {
+        self.cpu_id
+    }
+
+    /// #1062: find the task occupying a waker-page slot, for the
+    /// lost-wake sweeper. Returns (task_id, label, wait_kind).
+    pub fn find_task_by_slot(&self, page_ptr: usize, slot: usize) -> Option<(usize, usize, u16)> {
+        for priority in 0..MAX_PRIORITY {
+            let inner = self.get_mut_inner(priority);
+            for (page_idx, page) in inner.pages.iter().enumerate() {
+                if page as *const _ as usize != page_ptr {
+                    continue;
+                }
+                let slab_key = (page_idx << PAGE_INDEX_SHIFT) | slot;
+                let t = inner.slab.get(slab_key)?;
+                return Some((t.id(), t.label(), t.wait()));
+            }
+        }
+        None
+    }
+
+    /// #1062: record the waited-object KoID on a task.
+    pub fn set_wait_obj_verified(&self, key: Key, task_id: usize, koid: u64) -> bool {
+        let (priority, _, _) = unpack_key(key);
+        if priority >= MAX_PRIORITY {
+            return false;
+        }
+        let inner = self.get_mut_inner(priority);
+        match inner.slab.get(unmask_priority(key)) {
+            Some(t) if t.id() == task_id => {
+                t.set_wait_obj(koid);
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// #1062: record an INTERNAL_INTR_RETRY abort on a task.
+    pub fn note_retry_verified(&self, key: Key, task_id: usize) -> bool {
+        let (priority, _, _) = unpack_key(key);
+        if priority >= MAX_PRIORITY {
+            return false;
+        }
+        let inner = self.get_mut_inner(priority);
+        match inner.slab.get(unmask_priority(key)) {
+            Some(t) if t.id() == task_id => {
+                t.note_retry();
+                true
+            }
+            _ => false,
         }
     }
 

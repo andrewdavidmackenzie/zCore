@@ -157,8 +157,10 @@ pub trait KernelObject: DowncastSync + Debug {
     /// Returns the registration id, for [`Self::remove_signal_callback`].
     fn add_signal_callback(&self, callback: SignalHandler) -> u64;
     /// Add a signal callback without immediate invocation (for edge-triggered).
-    fn add_signal_callback_deferred(&self, callback: SignalHandler) {
-        self.add_signal_callback(callback);
+    /// Returns the registration id (#1062: cancellation must be able to
+    /// withdraw the callback directly).
+    fn add_signal_callback_deferred(&self, callback: SignalHandler) -> u64 {
+        self.add_signal_callback(callback)
     }
     /// Remove a previously registered callback by id (idempotent).
     /// A cancelled waiter must withdraw its observer: leaked observers
@@ -351,6 +353,13 @@ impl KObjectBase {
             }
             let mut to_fire = Vec::new();
             let mut i = inner.signal_callbacks.len();
+            // #1062: track inline removals (fired one-shots and
+            // RemoveOnly) so the live-observer counters reflect
+            // reality — registrations minus ALL removals, not just
+            // explicit withdrawals. The old counters missed these
+            // paths entirely, mistaking normal fire-churn for a leak.
+            let mut removed_inline: u64 = 0;
+            let mut removed_koids: alloc::vec::Vec<u64> = alloc::vec::Vec::new();
             while i > 0 {
                 i -= 1;
                 match inner.signal_callbacks[i].check(new_signal) {
@@ -358,13 +367,25 @@ impl KObjectBase {
                         let action = inner.signal_callbacks[i].fire_action_clone();
                         if inner.signal_callbacks[i].is_oneshot() {
                             inner.signal_callbacks.remove(i);
+                            removed_inline += 1;
+                            removed_koids.push(self.id);
                         }
                         to_fire.push(action);
                     }
                     Observe::RemoveOnly => {
                         inner.signal_callbacks.remove(i);
+                        removed_inline += 1;
+                        removed_koids.push(self.id);
                     }
                     Observe::No => {}
+                }
+            }
+            if removed_inline > 0 {
+                crate::object::GLOBAL_SIGNAL_CALLBACKS
+                    .fetch_sub(removed_inline, core::sync::atomic::Ordering::Relaxed);
+                let census = &crate::object::CALLBACK_CENSUS;
+                for koid in removed_koids {
+                    census.unbump(koid);
                 }
             }
             (new_signal, to_fire)
@@ -392,6 +413,22 @@ impl KObjectBase {
     /// OOM gracefully; we use a fixed limit since our allocator
     /// panics on OOM.
     const MAX_SIGNAL_CALLBACKS: usize = 16384;
+
+    /// #1062 diagnostics: rate-limited log for observer-cap
+    /// rejections. A rejected registration means the waiter will
+    /// never wake — this line in a boot log identifies both the
+    /// leaking object (by KoID) and the moment the cap was hit.
+    fn log_observer_overflow(koid: KoID, count: usize) {
+        static REJECTIONS: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
+        let n = REJECTIONS.fetch_add(1, core::sync::atomic::Ordering::Relaxed) + 1;
+        if n <= 3 || n.is_multiple_of(10_000) {
+            warn!(
+                "[sigcb-full] koid={} callbacks={} — observer registration dropped;                  waiters on this object will never wake (leak?)",
+                koid,
+                count
+            );
+        }
+    }
 
     /// Add `callback` for signal status changes.
     ///
@@ -426,6 +463,9 @@ impl KObjectBase {
                     if !callback.is_oneshot() {
                         if inner.signal_callbacks.len() < Self::MAX_SIGNAL_CALLBACKS {
                             inner.signal_callbacks.push(callback);
+                            crate::object::GLOBAL_SIGNAL_CALLBACKS
+                                .fetch_add(1, core::sync::atomic::Ordering::Relaxed);
+                            crate::object::CALLBACK_CENSUS.bump(self.id);
                         }
                         // Permanent: deliver under the lock (see above).
                         action(signal);
@@ -439,6 +479,15 @@ impl KObjectBase {
                 Observe::No => {
                     if inner.signal_callbacks.len() < Self::MAX_SIGNAL_CALLBACKS {
                         inner.signal_callbacks.push(callback);
+                        crate::object::GLOBAL_SIGNAL_CALLBACKS
+                            .fetch_add(1, core::sync::atomic::Ordering::Relaxed);
+                        crate::object::CALLBACK_CENSUS.bump(self.id);
+                    } else {
+                        // #1062: the observer cap silently dropped this
+                        // registration — the waiter parks forever
+                        // without a wake. Name the object loudly (rate
+                        // limited: hot pollers re-arm constantly).
+                        Self::log_observer_overflow(self.id, inner.signal_callbacks.len());
                     }
                     None
                 }
@@ -455,11 +504,19 @@ impl KObjectBase {
     /// Unlike `add_signal_callback`, this does NOT check the current signal
     /// state. The callback will only fire on future signal changes.
     /// Used for edge-triggered wait_async. Enforces the callback limit.
-    pub fn add_signal_callback_deferred(&self, callback: SignalHandler) {
+    pub fn add_signal_callback_deferred(&self, callback: SignalHandler) -> u64 {
+        let id = callback.id();
         let mut inner = self.inner.lock();
         if inner.signal_callbacks.len() < Self::MAX_SIGNAL_CALLBACKS {
             inner.signal_callbacks.push(callback);
+            crate::object::GLOBAL_SIGNAL_CALLBACKS
+                .fetch_add(1, core::sync::atomic::Ordering::Relaxed);
+            crate::object::CALLBACK_CENSUS.bump(self.id);
+        } else {
+            // #1062: see add_signal_callback.
+            Self::log_observer_overflow(self.id, inner.signal_callbacks.len());
         }
+        id
     }
 
     /// Return the current number of registered signal callbacks.
@@ -486,6 +543,9 @@ impl KObjectBase {
                             return Err(ZxError::NO_MEMORY);
                         }
                         inner.signal_callbacks.push(callback);
+                        crate::object::GLOBAL_SIGNAL_CALLBACKS
+                            .fetch_add(1, core::sync::atomic::Ordering::Relaxed);
+                        crate::object::CALLBACK_CENSUS.bump(self.id);
                         // Permanent: deliver under the lock.
                         action(signal);
                         None
@@ -500,6 +560,9 @@ impl KObjectBase {
                         return Err(ZxError::NO_MEMORY);
                     }
                     inner.signal_callbacks.push(callback);
+                    crate::object::GLOBAL_SIGNAL_CALLBACKS
+                        .fetch_add(1, core::sync::atomic::Ordering::Relaxed);
+                    crate::object::CALLBACK_CENSUS.bump(self.id);
                     None
                 }
             }
@@ -518,7 +581,88 @@ impl KObjectBase {
     /// callback that already fired or was removed is a no-op.
     pub fn remove_signal_callback(&self, id: u64) {
         let mut inner = self.inner.lock();
+        let before = inner.signal_callbacks.len();
         inner.signal_callbacks.retain(|c| c.id != id);
+        let removed = before - inner.signal_callbacks.len();
+        if removed > 0 {
+            crate::object::GLOBAL_SIGNAL_CALLBACKS
+                .fetch_sub(removed as u64, core::sync::atomic::Ordering::Relaxed);
+            for _ in 0..removed {
+                crate::object::CALLBACK_CENSUS.unbump(self.id);
+            }
+        }
+    }
+}
+
+/// #1062 diagnostics: global live signal-callback count. A
+/// monotonically GROWING value across the boot = observers leak
+/// (never withdrawn) — each leaked observer may hold a stale
+/// waker/oneshot that later fires orphan wakes.
+pub(crate) static GLOBAL_SIGNAL_CALLBACKS: core::sync::atomic::AtomicU64 =
+    core::sync::atomic::AtomicU64::new(0);
+
+/// #1062: live signal callbacks across all kernel objects.
+pub fn global_signal_callback_count() -> u64 {
+    GLOBAL_SIGNAL_CALLBACKS.load(core::sync::atomic::Ordering::Relaxed)
+}
+
+/// #1062: per-object callback-count census (fixed 256 slots; the
+/// periodic diag dumps the top-5 — a growing entry names the
+/// leaking object).
+pub struct CallbackCensus {
+    slots: lock::IrqLock<[(u64, u64); 256]>,
+}
+
+pub(crate) static CALLBACK_CENSUS: CallbackCensus = CallbackCensus {
+    slots: lock::IrqLock::new([(0, 0); 256]),
+};
+
+impl CallbackCensus {
+    /// #1062 NOTE: no allocation here — this runs under the object's
+    /// inner IrqLock (see add_signal_callback); allocating or taking
+    /// any second lock risks the exact deadlock family under hunt.
+    pub fn bump(&self, koid: u64) {
+        let mut slots = self.slots.lock();
+        for slot in slots.iter_mut() {
+            if slot.0 == koid {
+                slot.1 += 1;
+                return;
+            }
+            if slot.0 == 0 {
+                *slot = (koid, 1);
+                return;
+            }
+        }
+        let mut min_idx = 0;
+        for (i, slot) in slots.iter().enumerate() {
+            if slot.1 < slots[min_idx].1 {
+                min_idx = i;
+            }
+        }
+        slots[min_idx] = (koid, 1);
+    }
+
+    pub fn unbump(&self, koid: u64) {
+        let mut slots = self.slots.lock();
+        for slot in slots.iter_mut() {
+            if slot.0 == koid {
+                slot.1 = slot.1.saturating_sub(1);
+                if slot.1 == 0 {
+                    *slot = (0, 0);
+                }
+                return;
+            }
+        }
+    }
+
+    /// Top-5 entries by count.
+    pub fn top5(&self) -> alloc::vec::Vec<(u64, u64)> {
+        let slots = self.slots.lock();
+        let mut v: alloc::vec::Vec<(u64, u64)> =
+            slots.iter().filter(|s| s.0 != 0).cloned().collect();
+        v.sort_by_key(|(_, c)| core::cmp::Reverse(*c));
+        v.truncate(5);
+        v
     }
 }
 
@@ -669,10 +813,31 @@ impl dyn KernelObject {
             return Err(ZxError::NO_MEMORY);
         }
 
+        // #1062: name the wait_async source (task context, no locks
+        // held — safe to log/allocate). Rate-limited: first 3 + every
+        // 10,000th per koid, so the boot log carries the koid->name
+        // mapping for the census's top-5.
+        {
+            static LOGGED: lock::IrqLock<alloc::collections::BTreeMap<u64, u64>> =
+                lock::IrqLock::new(alloc::collections::BTreeMap::new());
+            let mut logged = LOGGED.lock();
+            let n = logged.entry(self.id()).or_insert(0);
+            *n += 1;
+            if (*n).is_multiple_of(1_000_000) {
+                log::warn!(
+                    "[waitasync-src] koid={} name={} key={:#x} edge={} count={}",
+                    self.id(),
+                    self.name(),
+                    key,
+                    edge_triggered,
+                    *n
+                );
+            }
+        }
         // Register cancellation tracking BEFORE the immediate check,
         // so cancel_async can find it even for level-triggered waits
         // that fire immediately.
-        let cancelled = port.register_async(self.id(), key);
+        let cancelled = port.register_async(self.id(), key, self);
 
         // For level-triggered mode, fire immediately if signal already set.
         if !edge_triggered {
@@ -708,8 +873,27 @@ impl dyn KernelObject {
         // Register the callback. For edge mode, use deferred registration
         // (skip immediate signal check) so the callback only fires on
         // future signal transitions.
+        // #1062 trace: this arm registered (signal was clear). Log a
+        // sample with enough context to trace its fate.
+        {
+            static N: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
+            let _n = N.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
+            if false {
+                log::warn!(
+                    "[arm-trace] reg src={} key={:#x} want={:#x} cur={:#x} edge={}",
+                    self.id(),
+                    key,
+                    signal.bits(),
+                    self.signal().bits(),
+                    edge_triggered
+                );
+            }
+        }
         let cancelled_for_error = cancelled.clone();
         let source_koid = self.id();
+        // #1062: keep a reachable clone for the record_async_callback
+        // calls below (the closure below moves its own clone).
+        let port_for_record = port.clone();
         let port = port.clone();
         let callback = SignalHandler::oneshot(
             // Predicate (pure, runs under the object lock): a cancelled
@@ -735,6 +919,18 @@ impl dyn KernelObject {
             // preventing the TOCTOU race where cancel_by_key drains
             // the queue between the predicate check and the push.
             move |s| {
+                {
+                    static N: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
+                    let _n = N.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
+                    if false {
+                        log::warn!(
+                            "[arm-trace] fire src={} key={:#x} observed={:#x}",
+                            source_koid,
+                            key,
+                            s.bits()
+                        );
+                    }
+                }
                 let ts = if timestamp {
                     hal_impl::timer::timer_now().as_nanos() as u64
                 } else {
@@ -777,9 +973,13 @@ impl dyn KernelObject {
             return Err(ZxError::NO_MEMORY);
         }
         if edge_triggered {
-            self.add_signal_callback_deferred(callback);
+            let id = self.add_signal_callback_deferred(callback);
+            // #1062: record the registration so port cancellation can
+            // withdraw it (the observer-leak fix).
+            port_for_record.record_async_callback(self.id(), key, id);
         } else {
-            self.add_signal_callback(callback);
+            let id = self.add_signal_callback(callback);
+            port_for_record.record_async_callback(self.id(), key, id);
         }
         Ok(())
     }
@@ -907,8 +1107,8 @@ macro_rules! impl_kobject {
             fn signal_callback_count(&self) -> usize {
                 self.base.signal_callback_count()
             }
-            fn add_signal_callback_deferred(&self, callback: $crate::object::SignalHandler) {
-                self.base.add_signal_callback_deferred(callback);
+            fn add_signal_callback_deferred(&self, callback: $crate::object::SignalHandler) -> u64 {
+                self.base.add_signal_callback_deferred(callback)
             }
             fn handle_count(&self) -> u32 {
                 self.base.get_handle_count()

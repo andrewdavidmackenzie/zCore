@@ -7,7 +7,7 @@ mod eventpair;
 mod futex;
 pub mod lock_order;
 mod pager;
-mod port;
+pub mod port;
 mod timer;
 
 pub use self::{

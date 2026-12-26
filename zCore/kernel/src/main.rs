@@ -113,6 +113,7 @@ pub extern "Rust" fn primary_core_init(config: hal_impl::KernelConfig) -> ! {
         // froze the scheduler (the PortStressTest regression); a task
         // just parks and resumes.
         handler::spawn_interrupt_drain();
+        zircon_object::signal::port::spawn_port_diag_task();
         let options = boot_options();
         info!("Boot options: {:#?}", options);
         apply_channel_cmdline(&options.cmdline);

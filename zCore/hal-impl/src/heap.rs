@@ -152,12 +152,92 @@ impl<const ORDER: usize> Heap<ORDER> {
         while current_class < self.free_list.len() - 1 {
             let buddy = current_ptr ^ (1 << current_class);
             let mut flag = false;
-            for block in self.free_list[current_class].iter_mut() {
-                if block.value() as usize == buddy {
-                    block.pop();
-                    flag = true;
-                    break;
+            // #1062: the buddy search walks an intrusive free list
+            // stored IN heap memory. A stale write into a freed block
+            // can turn the list into a cycle — the walk then spins
+            // forever holding the heap IrqLock with IRQs off,
+            // wedging every CPU needing an allocation (the frozen
+            // boot family). Bound the walk; a list exceeding this
+            // many nodes is corrupt by construction (the heap is
+            // bounded by heap_size/min_class). On detection: dump
+            // the chain via the lock-free early console and skip the
+            // merge — the block stays on its class list, which is
+            // safe (a leak, not a wedge).
+            const MAX_LIST_SCAN: usize = 1 << 16;
+            let mut scanned: usize = 0;
+            let mut chain = [0usize; 16];
+            let mut chain_len = 0usize;
+            {
+                let mut prev: *mut *mut usize = &mut self.free_list[current_class].head;
+                let mut curr = self.free_list[current_class].head;
+                while !curr.is_null() {
+                    scanned += 1;
+                    if scanned <= chain.len() {
+                        chain[chain_len] = curr as usize;
+                        chain_len += 1;
+                    }
+                    if scanned > MAX_LIST_SCAN {
+                        // Cycle detected: dump and abort the merge.
+                        // No-alloc fmt into a stack buffer; the early
+                        // console is lock-free (IRQs are off here).
+                        let mut buf = [0u8; 512];
+                        let mut len = 0usize;
+                        struct W<'a> {
+                            buf: &'a mut [u8; 512],
+                            len: &'a mut usize,
+                        }
+                        impl core::fmt::Write for W<'_> {
+                            fn write_str(&mut self, s: &str) -> core::fmt::Result {
+                                for &c in s.as_bytes() {
+                                    if *self.len < self.buf.len() {
+                                        self.buf[*self.len] = c;
+                                        *self.len += 1;
+                                    }
+                                }
+                                Ok(())
+                            }
+                        }
+                        let mut ww = W {
+                            buf: &mut buf,
+                            len: &mut len,
+                        };
+                        let _ = core::fmt::write(
+                            &mut ww,
+                            format_args!(
+                                "[heap-corrupt] dealloc walk exceeded {MAX_LIST_SCAN} nodes: \
+                                 class={current_class} freed={:#x} buddy={:#x} chain:",
+                                ptr.as_ptr() as usize,
+                                buddy
+                            ),
+                        );
+                        for a in chain.iter().take(chain_len) {
+                            let _ = core::fmt::write(&mut ww, format_args!(" {a:#x}"));
+                        }
+                        let _ = core::fmt::write(&mut ww, format_args!(" ... (cycle)\n"));
+                        let msg = core::str::from_utf8(&buf[..len])
+                            .unwrap_or("[heap-corrupt] dump overflow\n");
+                        crate::hal_fn::console::console_write_early(msg);
+                        // Repair: leave the list intact (skip merge).
+                        // The block stays on its class list — a leak,
+                        // not a wedge; the dump carries the evidence.
+                        break;
+                    }
+                    if curr as usize == buddy {
+                        // Found: unlink curr (prev's next = curr's next).
+                        unsafe {
+                            *prev = *curr as *mut usize;
+                        }
+                        flag = true;
+                        break;
+                    }
+                    unsafe {
+                        prev = curr as *mut *mut usize;
+                        curr = *curr as *mut usize;
+                    }
                 }
+            }
+            if scanned > MAX_LIST_SCAN {
+                break; // corrupt list: do not attempt further merges
             }
 
             // Free buddy found

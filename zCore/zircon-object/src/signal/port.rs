@@ -1,10 +1,100 @@
 pub use self::port_packet::*;
 // Port::inner uses InterruptSpinLock (not KernelMutex) because
+use core::sync::atomic::{AtomicU64, Ordering as AtomicOrdering};
+
+/// #1062 diagnostics: global port packet counters. queued/dequeued
+/// deltas over time separate a frozen producer from lost delivery:
+/// if queued advances but dequeued stalls, packets pile up with no
+/// waiter taking them; if both stall, producers froze first.
+pub(crate) static PORT_PACKETS_QUEUED: AtomicU64 = AtomicU64::new(0);
+pub(crate) static PORT_PACKETS_DEQUEUED: AtomicU64 = AtomicU64::new(0);
+const PORT_COUNTER_LOG_INTERVAL: u64 = 100_000;
+
+/// #1062 diagnostics: registry of all live Ports, for the periodic
+/// port-state dump. Weak refs — dead ports drop out naturally.
+static PORT_REGISTRY: IrqLock<alloc::vec::Vec<alloc::sync::Weak<Port>>> =
+    IrqLock::new(alloc::vec::Vec::new());
+
+/// #1062 diagnostics: spawn the periodic port dumper. Call once at
+/// boot. Every 30 s, logs every port that has queued packets or many
+/// signal callbacks: koid, queue depth, READABLE state, callback
+/// count. Cross-referenced with the stranded-task dump's wait_obj,
+/// this answers for each victim port: packets queued but unconsumed?
+/// signal asserted but no wake? callbacks piled up (leak)?
+pub fn spawn_port_diag_task() {
+    hal_impl::thread::spawn(async move {
+        loop {
+            hal_impl::thread::sleep_until(
+                hal_impl::timer::timer_now() + core::time::Duration::from_secs(30),
+            )
+            .await;
+            executor::lost_wake_sweep_once();
+            let top = crate::object::CALLBACK_CENSUS.top5();
+            let mut top_str = alloc::string::String::new();
+            for (i, (koid, count)) in top.iter().enumerate() {
+                if i > 0 {
+                    top_str.push(' ');
+                }
+                use core::fmt::Write;
+                let _ = write!(top_str, "{koid}:{count}");
+            }
+            warn!(
+                "[leakdiag] signal_callbacks={} call_replies={} top=[{}]",
+                crate::object::global_signal_callback_count(),
+                crate::ipc::global_call_reply_count(),
+                top_str
+            );
+            let mut registry = PORT_REGISTRY.lock();
+            registry.retain(|w| w.upgrade().is_some());
+            for w in registry.iter() {
+                let Some(port) = w.upgrade() else { continue };
+                // #1062: packet source-koid census for queued packets —
+                // the zombie object feeding the dispatcher storm gets
+                // named by the dominant source. One lock covers count
+                // and census.
+                let (q, sources) = {
+                    let inner = port.inner.lock();
+                    let mut counts: alloc::collections::BTreeMap<KoID, usize> =
+                        alloc::collections::BTreeMap::new();
+                    for pkt in inner.queue.iter() {
+                        *counts.entry(pkt.source_koid).or_insert(0) += 1;
+                    }
+                    (inner.queue.len(), counts)
+                };
+                let cbs = port.base.signal_callback_count();
+                if q == 0 && cbs < 20 {
+                    continue;
+                }
+                let readable = port.base.signal().contains(crate::object::Signal::READABLE);
+                // Top-4 sources, compact.
+                let mut src_str = alloc::string::String::new();
+                let mut entries: alloc::vec::Vec<_> = sources.into_iter().collect();
+                entries.sort_by_key(|(_, c)| core::cmp::Reverse(*c));
+                for (i, (koid, count)) in entries.iter().take(4).enumerate() {
+                    if i > 0 {
+                        src_str.push(' ');
+                    }
+                    use core::fmt::Write;
+                    let _ = write!(src_str, "{koid}:{count}");
+                }
+                warn!(
+                    "[portdiag] koid={} queue={} readable={} callbacks={} pushes={} sources=[{}]",
+                    port.base.id,
+                    q,
+                    readable,
+                    cbs,
+                    port.push_count.load(core::sync::atomic::Ordering::Relaxed),
+                    src_str
+                );
+            }
+        }
+    });
+}
 // port.push is called from signal callbacks which fire in timer
 // interrupt context via signal_set → callback chain.
 use crate::object::*;
 use alloc::collections::{BTreeMap, BTreeSet, VecDeque};
-use alloc::sync::Arc;
+use alloc::sync::{Arc, Weak};
 use alloc::vec::Vec;
 use bitflags::bitflags;
 use core::sync::atomic::AtomicBool;
@@ -29,6 +119,10 @@ pub struct Port {
     base: KObjectBase,
     options: PortOptions,
     inner: IrqLock<PortInner>,
+    /// #1062 diagnostics: total packets ever pushed to this port.
+    /// [portdiag] prints it so push deltas across the freeze show
+    /// which ports still receive packets and which producers died.
+    push_count: AtomicU64,
 }
 
 impl_kobject!(Port);
@@ -51,7 +145,26 @@ struct PortInner {
     /// Cancellation flags for signal callbacks registered by wait_async.
     /// Keyed by (source_koid, key). When port_cancel is called, the flag
     /// is set to true and the callback will remove itself on next invocation.
-    async_subscriptions: BTreeMap<(KoID, u64), Vec<Arc<AtomicBool>>>,
+    /// #1062: the entry also carries the source object and the
+    /// registration ids of the callbacks on it, so cancellation can
+    /// WITHDRAW them directly — the old design left them registered
+    /// until a signal change polled the predicate, leaking one
+    /// observer per wait_async at dispatcher rates (~500/s observed:
+    /// 310k accumulated callbacks in a 600s KVM boot, holding stale
+    /// wakers that fire orphan wakes and starve the wake machinery).
+    async_subscriptions: BTreeMap<(KoID, u64), PortSubscriptionEntry>,
+}
+
+/// One wait_async binding's cancellation state.
+struct PortSubscriptionEntry {
+    /// Cancellation flags (one per registered callback generation).
+    flags: Vec<Arc<AtomicBool>>,
+    /// The source object (weak — the object outliving the port is
+    /// fine; the entry is inert when it's gone).
+    source: Weak<dyn crate::object::KernelObject>,
+    /// Registration ids of the callbacks this binding placed on the
+    /// source object.
+    callback_ids: Vec<u64>,
 }
 
 #[derive(Debug)]
@@ -75,26 +188,58 @@ impl From<PortInterruptPacket> for PacketInterrupt {
 impl Port {
     /// Create a new `Port`.
     pub fn new(options: u32) -> ZxResult<Arc<Self>> {
-        Ok(Arc::new(Port {
+        let port = Arc::new(Port {
             base: KObjectBase::default(),
             options: PortOptions::from_bits(options).ok_or(ZxError::INVALID_ARGS)?,
             inner: IrqLock::default(),
-        }))
+            push_count: AtomicU64::new(0),
+        });
+        // #1062: register for the periodic port-state dump.
+        PORT_REGISTRY
+            .lock()
+            .push(alloc::sync::Arc::downgrade(&port));
+        {
+            static N: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
+            let _n = N.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
+            if false {
+                log::warn!("[objtype] koid={} type=port", port.base.id);
+            }
+        }
+        Ok(port)
     }
 
     /// Register an async signal subscription for cancellation tracking.
     ///
     /// Returns a shared cancellation flag. When the flag is set to `true`,
     /// the signal callback will remove itself on its next invocation.
-    pub fn register_async(&self, source_koid: KoID, key: u64) -> Arc<AtomicBool> {
+    pub fn register_async(
+        &self,
+        source_koid: KoID,
+        key: u64,
+        source: &Arc<dyn crate::object::KernelObject>,
+    ) -> Arc<AtomicBool> {
         let flag = Arc::new(AtomicBool::new(false));
         let mut inner = self.inner.lock();
         inner
             .async_subscriptions
             .entry((source_koid, key))
-            .or_default()
+            .or_insert_with(|| PortSubscriptionEntry {
+                flags: Vec::new(),
+                source: Arc::downgrade(source),
+                callback_ids: Vec::new(),
+            })
+            .flags
             .push(flag.clone());
         flag
+    }
+
+    /// #1062: record the registration id of a callback this binding
+    /// placed on its source object, so cancellation can withdraw it.
+    pub fn record_async_callback(&self, source_koid: KoID, key: u64, callback_id: u64) {
+        let mut inner = self.inner.lock();
+        if let Some(entry) = inner.async_subscriptions.get_mut(&(source_koid, key)) {
+            entry.callback_ids.push(callback_id);
+        }
     }
 
     /// Cancel async signal subscriptions only (no queue drain).
@@ -105,8 +250,16 @@ impl Port {
         let mut inner = self.inner.lock();
         #[cfg(feature = "invariant-checks")]
         let had_entry = inner.async_subscriptions.contains_key(&(source_koid, key));
-        if let Some(flags) = inner.async_subscriptions.remove(&(source_koid, key)) {
-            for flag in flags {
+        if let Some(entry) = inner.async_subscriptions.remove(&(source_koid, key)) {
+            // #1062: withdraw our callbacks from the source object —
+            // they would otherwise sit registered until a signal
+            // change polled their predicate (the observer leak).
+            if let Some(source) = entry.source.upgrade() {
+                for id in &entry.callback_ids {
+                    source.remove_signal_callback(*id);
+                }
+            }
+            for flag in entry.flags {
                 flag.store(true, core::sync::atomic::Ordering::Relaxed);
             }
             // INV-PORT-2: a successful cancel removes the subscription
@@ -136,12 +289,22 @@ impl Port {
     pub fn retire_async(&self, source_koid: KoID, key: u64, token: &Arc<AtomicBool>) {
         let mut inner = self.inner.lock();
         let mut remove_entry = false;
-        if let Some(flags) = inner.async_subscriptions.get_mut(&(source_koid, key)) {
-            flags.retain(|f| !Arc::ptr_eq(f, token));
-            remove_entry = flags.is_empty();
+        if let Some(entry) = inner.async_subscriptions.get_mut(&(source_koid, key)) {
+            entry.flags.retain(|f| !Arc::ptr_eq(f, token));
+            remove_entry = entry.flags.is_empty();
         }
         if remove_entry {
-            inner.async_subscriptions.remove(&(source_koid, key));
+            if let Some(entry) = inner.async_subscriptions.remove(&(source_koid, key)) {
+                // #1062: the one-shot callback already fired (that's
+                // what retire means) so it was consumed from the
+                // object's list; withdrawing by id is a harmless
+                // no-op that also covers deferred/edge registrations.
+                if let Some(source) = entry.source.upgrade() {
+                    for id in &entry.callback_ids {
+                        source.remove_signal_callback(*id);
+                    }
+                }
+            }
         }
     }
 
@@ -154,9 +317,16 @@ impl Port {
     pub fn cancel_async_and_drain(&self, source_koid: KoID, key: u64) -> ZxResult {
         let mut inner = self.inner.lock();
         let mut found = false;
-        // Cancel pending subscription callbacks.
-        if let Some(flags) = inner.async_subscriptions.remove(&(source_koid, key)) {
-            for flag in flags {
+        // Cancel pending subscription callbacks. #1062: also withdraw
+        // the object-side callbacks (the observer leak — see
+        // PortSubscriptionEntry).
+        if let Some(entry) = inner.async_subscriptions.remove(&(source_koid, key)) {
+            if let Some(source) = entry.source.upgrade() {
+                for id in &entry.callback_ids {
+                    source.remove_signal_callback(*id);
+                }
+            }
+            for flag in entry.flags {
                 flag.store(true, core::sync::atomic::Ordering::Relaxed);
             }
             found = true;
@@ -197,8 +367,13 @@ impl Port {
             found = true;
         }
         for compound_key in matching {
-            if let Some(flags) = inner.async_subscriptions.remove(&compound_key) {
-                for flag in flags {
+            if let Some(entry) = inner.async_subscriptions.remove(&compound_key) {
+                if let Some(source) = entry.source.upgrade() {
+                    for id in &entry.callback_ids {
+                        source.remove_signal_callback(*id);
+                    }
+                }
+                for flag in entry.flags {
                     flag.store(true, core::sync::atomic::Ordering::Relaxed);
                 }
             }
@@ -235,6 +410,12 @@ impl Port {
             packet: packet.into(),
             source_koid,
         });
+        self.push_count.fetch_add(1, AtomicOrdering::Relaxed);
+        let n = PORT_PACKETS_QUEUED.fetch_add(1, AtomicOrdering::Relaxed) + 1;
+        if n.is_multiple_of(PORT_COUNTER_LOG_INTERVAL) {
+            let d = PORT_PACKETS_DEQUEUED.load(AtomicOrdering::Relaxed);
+            warn!("[port#] queued={n} dequeued={d} inflight={}", n - d);
+        }
         // INV-PORT-1: kernel-sourced packets count against the same
         // per-port budget (our push path does not enforce the limit
         // itself — the assert documents the spec; firing means a
@@ -277,6 +458,8 @@ impl Port {
             packet: packet.into(),
             source_koid,
         });
+        self.push_count.fetch_add(1, AtomicOrdering::Relaxed);
+        PORT_PACKETS_QUEUED.fetch_add(1, AtomicOrdering::Relaxed);
         self.base.signal_set(Signal::READABLE);
         drop(inner);
         true
@@ -390,6 +573,7 @@ impl Port {
                 }
             }
             if let Some(qp) = inner.queue.pop_front() {
+                PORT_PACKETS_DEQUEUED.fetch_add(1, AtomicOrdering::Relaxed);
                 let remaining = inner.queue.len();
                 if inner.queue.is_empty()
                     && (inner.interrupt_queue.is_empty() || !self.can_bind_to_interrupt())
@@ -478,7 +662,11 @@ mod tests {
         let key = 42u64;
 
         // Register an async subscription and get the cancel flag.
-        let cancel_flag = port.register_async(source_koid, key);
+        let cancel_flag = port.register_async(
+            source_koid,
+            key,
+            &(source.clone() as Arc<dyn crate::object::KernelObject>),
+        );
         assert!(!cancel_flag.load(core::sync::atomic::Ordering::Relaxed));
 
         // Cancelling a matching subscription should succeed and set the flag.
@@ -506,8 +694,16 @@ mod tests {
         let key = 7u64;
 
         // Register multiple subscriptions on the same (koid, key).
-        let flag1 = port.register_async(source_koid, key);
-        let flag2 = port.register_async(source_koid, key);
+        let flag1 = port.register_async(
+            source_koid,
+            key,
+            &(source.clone() as Arc<dyn crate::object::KernelObject>),
+        );
+        let flag2 = port.register_async(
+            source_koid,
+            key,
+            &(source.clone() as Arc<dyn crate::object::KernelObject>),
+        );
 
         // Both should start unset.
         assert!(!flag1.load(core::sync::atomic::Ordering::Relaxed));

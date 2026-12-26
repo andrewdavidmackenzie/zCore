@@ -163,6 +163,18 @@ hal_fn_impl! {
             executor::set_task_wait(cpu_id, task_key, task_id, kind);
         }
 
+        fn touch_task_progress(cpu_id: u8, task_key: usize, task_id: usize, syscall_num: usize) {
+            executor::touch_task_progress(cpu_id, task_key, task_id, syscall_num);
+        }
+
+        fn note_task_retry(cpu_id: u8, task_key: usize, task_id: usize) {
+            executor::note_task_retry(cpu_id, task_key, task_id);
+        }
+
+        fn set_task_wait_obj(cpu_id: u8, task_key: usize, task_id: usize, koid: u64) {
+            executor::set_task_wait_obj(cpu_id, task_key, task_id, koid);
+        }
+
         fn set_current_thread(thread: Option<Arc<dyn Any + Send + Sync>>) {
             let idx = super::cpu::cpu_index();
             *CURRENT_THREAD[idx].get_mut() = thread;
