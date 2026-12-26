@@ -50,6 +50,33 @@ pub use imp::{
     boot::{primary_init, primary_init_early, secondary_init},
     *,
 };
+
+/// #1107 (CodeRabbit): settle arch modes derivable from the raw
+/// (compile-time) cmdline BEFORE the first timestamped log line.
+///
+/// The logger reads `timer_now()` per message, and `memory::init()`
+/// logs immediately after `logging::init` — long before
+/// `primary_init_early` parses the DTB. On aarch64 the generic-timer
+/// counter mode (`timer=virtual`) determines WHICH counter
+/// `timer_now()` reads (CNTPCT vs CNTVCT — different clock domains
+/// under HVF, see `bare/arch/aarch64/timer.rs`); letting the mode flip
+/// at DTB-parse time would put early timestamps and later ones in
+/// different domains. The pre-scan here settles the mode up front from
+/// the compile-time cmdline; `parse_dtb` remains authoritative (its
+/// flag stores are idempotent) for DTB-provided tokens.
+pub fn early_cmdline_init(cmdline: &str) {
+    #[cfg(all(target_arch = "aarch64", target_os = "none"))]
+    {
+        if cmdline.split_whitespace().any(|t| t == "timer=virtual") {
+            imp::arch::timer::set_virtual_timer();
+        }
+        if cmdline.split_whitespace().any(|t| t == "gic=v3") {
+            imp::arch::drivers::set_gic_v3(true);
+        }
+    }
+    #[cfg(not(all(target_arch = "aarch64", target_os = "none")))]
+    let _ = cmdline;
+}
 pub use kernel_handler::KernelHandler;
 pub use kernel_handler::KernelTrapInfo;
 pub use kernel_handler::KernelTrapOutcome;

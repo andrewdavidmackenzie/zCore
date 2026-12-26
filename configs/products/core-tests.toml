@@ -17,4 +17,11 @@ rootfs-contents = "core-tests"
 extra-cmdline = ["kernel.enable-debugging-syscalls=true", "channel.max_pending_msgs=8192"]
 
 # Prebuilt test binaries live in prebuilt/zircon-test/<arch>/.
-supported-boards = ["qemu-x86_64", "qemu-aarch64"]
+# #1094: qemu-aarch64-gicv3 enables HVF acceleration (the gicv3
+# board uses timer=virtual; the physical-timer MSR traps under HVF
+# on the default GICv2 board — see tools/scripts/qemu-accel.sh).
+supported-boards = ["qemu-x86_64", "qemu-aarch64", "qemu-aarch64-gicv3"]
+
+# Board-specific cmdline (mirrors fuchsia-bringup.toml).
+[board-cmdline]
+qemu-aarch64-gicv3 = ["timer=virtual", "gic=v3"]

@@ -39,6 +39,12 @@ static STARTED: AtomicBool = AtomicBool::new(false);
 #[no_mangle]
 pub extern "Rust" fn primary_core_init(config: hal_impl::KernelConfig) -> ! {
     logging::init(logging::parse_log_level(config.cmdline));
+    // #1107 (CodeRabbit): settle the aarch64 timer/GIC counter mode
+    // from the compile-time cmdline BEFORE the first timestamped log
+    // line — memory::init() logs immediately after this, and a later
+    // mode flip (DTB parse) would put early and late timestamps in
+    // different clock-domain counters under HVF.
+    hal_impl::early_cmdline_init(config.cmdline);
     hal_impl::memory::init();
     hal_impl::primary_init_early(config, &handler::ZcoreKernelHandler);
 

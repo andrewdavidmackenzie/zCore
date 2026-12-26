@@ -459,6 +459,11 @@ CORE_TESTS_FILTER ?=
 # core-tests-standalone lives in prebuilt/zircon-test/$(CORE_TESTS_ARCH)/
 # and the kernel/rootfs are built for the matching qemu board.
 #   make core-tests CORE_TESTS_ARCH=aarch64
+# #1094: CORE_TESTS_BOARD selects the aarch64 board (default: the
+# GICv2 TCG board). The gicv3 board uses timer=virtual, which is the
+# only board that can run under HVF (the physical-timer MSR traps
+# under HVF — see tools/scripts/qemu-accel.sh).
+CORE_TESTS_BOARD ?= qemu-aarch64
 CORE_TESTS_ARCH ?= x86_64
 ifeq ($(CORE_TESTS_ARCH),aarch64)
   CORE_TESTS_TARGET := aarch64-unknown-none-softfloat
@@ -466,7 +471,11 @@ ifeq ($(CORE_TESTS_ARCH),aarch64)
   # Guest vCPUs come only from the board definition (the same max the
   # kernel is built with via ZCORE_MAX_CPUS); do not override it here or
   # in CI.
-  AARCH64_CORES     := $(shell grep '^cores' configs/boards/qemu-aarch64.toml 2>/dev/null | awk '{print $$NF}' || echo 4)
+  AARCH64_CORES     := $(shell grep '^cores' configs/boards/$(CORE_TESTS_BOARD).toml 2>/dev/null | awk '{print $$NF}' || echo 4)
+  # #1094: -machine follows the board (the gicv3 board needs
+  # gic-version=3; the GICv2 board must not get it).
+  AARCH64_MACHINE   := $(shell sed -n 's/^machine = "\(.*\)"/\1/p' configs/boards/$(CORE_TESTS_BOARD).toml 2>/dev/null | head -1)
+  AARCH64_MACHINE   := $(if $(AARCH64_MACHINE),$(AARCH64_MACHINE),virt,highmem-ecam=off)
   # Artifact path unique to this lane's QEMU, used to reap stale guests
   # without touching unrelated QEMU instances. Recursive assignment:
   # KERNEL_BIN/BOOT_IMG are defined below.
@@ -480,10 +489,14 @@ else
 endif
 
 USERSTART_ELF := $(CURDIR)/target/userstart/$(CORE_TESTS_TARGET)/release/userstart
-KERNEL_ELF    := target/core-tests.qemu-$(CORE_TESTS_ARCH)/release/kernel
-KERNEL_BIN    := target/core-tests.qemu-$(CORE_TESTS_ARCH)/release/kernel.bin
+# #1094: the kernel artifact path follows the board (the xtask keys
+# its output dir by the full product.board selection). x86_64 has one
+# board; aarch64 selects via CORE_TESTS_BOARD.
+CORE_TESTS_CONFIG := $(if $(filter aarch64,$(CORE_TESTS_ARCH)),core-tests.$(CORE_TESTS_BOARD),core-tests.qemu-x86_64)
+KERNEL_ELF    := target/$(CORE_TESTS_CONFIG)/release/kernel
+KERNEL_BIN    := target/$(CORE_TESTS_CONFIG)/release/kernel.bin
 ROOTFS_IMG    := target/rootfs/images/core-tests-$(CORE_TESTS_ARCH).img
-BOOT_IMG      := target/core-tests.qemu-$(CORE_TESTS_ARCH)/release/boot.img
+BOOT_IMG      := target/$(CORE_TESTS_CONFIG)/release/boot.img
 EXTRA_ARGS    := target/rootfs/core-tests/$(CORE_TESTS_ARCH)/etc/extra-args
 BOOTIMAGE_BIN := tools/x86-bootimage/target/release/x86-bootimage
 
@@ -499,7 +512,7 @@ core-tests-kernel:
 		--release --target-dir target/userstart -Z build-std=core,alloc
 ifeq ($(CORE_TESTS_ARCH),aarch64)
 	@USERSTART_ELF="$(USERSTART_ELF)" \
-		cargo xtask bin -m core-tests.qemu-aarch64
+		cargo xtask bin -m core-tests.$(CORE_TESTS_BOARD)
 else
 	@USERSTART_ELF="$(USERSTART_ELF)" \
 		cargo zcore-build -m core-tests.qemu-x86_64
@@ -571,16 +584,24 @@ core-tests: core-tests-build
 		[ "$$pid" = "$$$$" ] || kill "$$pid" 2>/dev/null || true; \
 	done
 	@sleep 1
-	@# #1093: print KVM vs TCG clearly — a lane's wall time is dominated
-	@# by which acceleration QEMU got, and CI runners differ.
-	@if [ -f tools/scripts/qemu-accel.sh ]; then \
-		ARCH=$(CORE_TESTS_ARCH) bash -c 'source tools/scripts/qemu-accel.sh "$$ARCH" 2>/dev/null; accel_banner' 2>/dev/null || true; \
-	fi
-	@echo "==> Running $(CORE_TESTS_ARCH) core-tests in QEMU (timeout=$(CORE_TESTS_TIMEOUT)s, log=$(CORE_TESTS_LOG))..."
-	# Brace-group the launch so $$! is QEMU's PID, not a subshell's.
-	@if [ "$(CORE_TESTS_ARCH)" = aarch64 ]; then \
-		( exec $(CORE_TESTS_QEMU) -m 2G -display none -no-reboot \
-			-machine virt,highmem-ecam=off -cpu cortex-a72 \
+	@# #1094 (incl. #1093): acceleration for the aarch64 lane — source qemu-accel.sh
+	@# and pick -cpu host + the accel flag when accelerating (the
+	@# boot-test.sh pattern). #1093: print KVM/HVF vs TCG clearly —
+	@# a lane's wall time is dominated by which acceleration QEMU got.
+	@ACCEL=""; ACCEL_CPU=""; \
+	if [ "$(CORE_TESTS_ARCH)" = aarch64 ] && [ -f tools/scripts/qemu-accel.sh ]; then \
+		ARCH=$(CORE_TESTS_ARCH) bash -c 'source tools/scripts/qemu-accel.sh "$$ARCH" "$(if $(filter qemu-aarch64-gicv3,$(CORE_TESTS_BOARD)),virtual-timer)" 2>/dev/null; accel_banner; echo "ACCEL=$${QEMU_ACCEL:-}"; echo "ACCEL_CPU=$${QEMU_ACCEL_CPU:-}"' > $(CORE_TESTS_LOG).accel 2>&1 || true; \
+		ACCEL=$$(sed -n 's/^ACCEL=//p' $(CORE_TESTS_LOG).accel | tail -1); \
+		ACCEL_CPU=$$(sed -n 's/^ACCEL_CPU=//p' $(CORE_TESTS_LOG).accel | tail -1); \
+		cat $(CORE_TESTS_LOG).accel; rm -f $(CORE_TESTS_LOG).accel; \
+	fi; \
+	ACCEL_CPU=$${ACCEL_CPU:-cortex-a72}; \
+	BANNER_CPU=$$ACCEL_CPU; \
+	if [ "$(CORE_TESTS_ARCH)" != aarch64 ]; then BANNER_CPU="qemu64"; fi; \
+	echo "==> Running $(CORE_TESTS_ARCH) core-tests in QEMU (accel=$${ACCEL:--accel tcg} cpu=$$BANNER_CPU, timeout=$(CORE_TESTS_TIMEOUT)s, log=$(CORE_TESTS_LOG))..."; \
+	if [ "$(CORE_TESTS_ARCH)" = aarch64 ]; then \
+		( exec $(CORE_TESTS_QEMU) $${ACCEL:--accel tcg} -m 2G -display none -no-reboot \
+			-machine '$(AARCH64_MACHINE)' -cpu $$ACCEL_CPU \
 			-smp $(AARCH64_CORES) \
 			-kernel $(KERNEL_BIN) -initrd $(ROOTFS_IMG) \
 			-serial stdio > $(CORE_TESTS_LOG) 2>&1 ) & \

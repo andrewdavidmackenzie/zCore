@@ -1,7 +1,15 @@
-# QEMU aarch64 virt machine
+# QEMU aarch64 virt machine (GICv3)
 #
-# Standard QEMU virtual machine with PL011 UART, GIC-400, VirtIO block.
+# Standard QEMU virtual machine with PL011 UART, GICv3, VirtIO block.
 # Used for development and CI testing.
+#
+# #1094: the GICv3 board is the only aarch64 board that can run under
+# HVF acceleration — HVF hides EL2 and traps the physical timer
+# (msr CNTP_CVAL_EL0 → Unsupported trap storm), so the kernel must use
+# timer=virtual (products pass "timer=virtual gic=v3" cmdline for this
+# board). The kernel auto-detects GICv3 from the DTB compatible string
+# ("arm,gic-v3"), which QEMU only emits with gic-version=3 on the
+# machine command line.
 
 arch = "aarch64"
 # Number of vCPUs this board presents at runtime; the source of truth for
@@ -9,8 +17,9 @@ arch = "aarch64"
 # override it). The kernel's compiled per-CPU capacity, ZCORE_MAX_CPUS, is
 # derived from this value at build time to save kernel space and must be
 # >= the runtime -smp. 8 vCPUs currently panics early on aarch64 (see the
-# #523 "SMP=8" phase), so the board uses 4 until that is fixed.
-cores = 1
+# #523 "SMP=8" phase). #1094: matches the GICv2 board's 4 so the HVF
+# lane has coverage parity with the TCG lane it complements.
+cores = 4
 linker-script = "zCore/hal-impl/src/bare/arch/aarch64/platform/linker.ld"
 drivers = ["pl011-uart", "gic-v3"]
 # The prebuilt Fuchsia core-tests-standalone binary is dynamically
@@ -20,7 +29,10 @@ boot-method = "raw"
 default-product = "busybox"
 
 [qemu]
-machine = "virt,highmem-ecam=off"
+# gic-version=3 makes QEMU emit a GICv3 (the DTB compatible string the
+# kernel's auto-detection looks for) and the redistributor layout the
+# gic-v3 driver programs.
+machine = "virt,highmem-ecam=off,gic-version=3"
 cpu = "cortex-a72"
 memory = "2G"
 
