@@ -56,18 +56,21 @@ set_qemu_aarch64_args() {
   fi
 
   if [ -f "$root/tools/scripts/qemu-accel.sh" ]; then
-    # Virtual-timer boards (gicv3) auto-select HVF on Darwin/aarch64;
+    # Virtual-timer boards (gicv3) auto-select HVF on arm64 macOS;
     # QEMU_ACCEL=none forces plain TCG for timing-sensitive lanes.
     # accel_banner writes to stderr (visible in the lane log); the
     # values are captured from stdout.
+    # The checkout path is passed as a positional argument — never
+    # interpolated — so paths containing apostrophes stay valid
+    # (#1119 review).
     local vt=""
     [ "$board" = qemu-aarch64-gicv3 ] && vt=virtual-timer
     local vals
-    vals=$(ARCH="$arch" QEMU_ACCEL="$accel_override" bash -c "
-      source '$root/tools/scripts/qemu-accel.sh' '$arch' '$vt' 2>/dev/null
+    vals=$(ARCH="$arch" QEMU_ACCEL="$accel_override" bash -c '
+      source "$1/tools/scripts/qemu-accel.sh" "$2" "$3" 2>/dev/null
       accel_banner
-      printf '%s\n%s\n' \"\$QEMU_ACCEL\" \"\$QEMU_ACCEL_CPU\"
-    ")
+      printf "%s\n%s\n" "$QEMU_ACCEL" "${QEMU_ACCEL_CPU:-}"
+    ' qemu-aarch64-args "$root" "$arch" "$vt")
     QEMU_ACCEL=$(sed -n 1p <<<"$vals")
     QEMU_ACCEL_CPU=$(sed -n 2p <<<"$vals")
     [ -n "$QEMU_ACCEL" ] || QEMU_ACCEL="-accel tcg"

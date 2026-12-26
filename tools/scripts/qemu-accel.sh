@@ -50,9 +50,17 @@ case "$OS:$ARCH" in
     # gicv3 board, or any board whose cmdline includes it) can
     # accelerate. #1094: callers on a known-good board pass
     # "virtual-timer" as the second arg — HVF is then auto-selected.
-    # QEMU_ACCEL=none still forces TCG for timing-sensitive lanes;
-    # QEMU_ACCEL=hvf remains the explicit force for other boards.
-    if [ "${QEMU_ACCEL:-}" = "hvf" ] || { [ "$VIRTUAL_TIMER" = "virtual-timer" ] && [ "${QEMU_ACCEL:-}" != "none" ]; }; then
+    # QEMU_ACCEL=none still forces TCG for timing-sensitive lanes
+    # (handled by the early return above).
+    #
+    # The case label is the GUEST arch: HVF only accelerates
+    # same-arch guests, so an Intel Mac (x86_64 host) running an
+    # aarch64 guest must stay on TCG. Only an explicit QEMU_ACCEL=hvf
+    # overrides that (#1119 review).
+    if [ "${QEMU_ACCEL:-}" = "hvf" ]; then
+        QEMU_ACCEL_CPU="host"
+        QEMU_ACCEL="-accel hvf"
+    elif [ "$(uname -m)" = "arm64" ] && [ "$VIRTUAL_TIMER" = "virtual-timer" ]; then
         QEMU_ACCEL_CPU="host"
         QEMU_ACCEL="-accel hvf"
     else
