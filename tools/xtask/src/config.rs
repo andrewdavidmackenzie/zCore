@@ -375,6 +375,33 @@ impl Selection {
         cmdline
     }
 
+    /// Merge board-scoped cmdline tokens into an externally
+    /// overridden `ZCORE_CMDLINE`.
+    ///
+    /// Board tokens are hardware requirements, not preferences:
+    /// `timer=virtual` on the gicv3 board is mandatory (the physical
+    /// timer traps under HVF, and the gicv3 driver enables only the
+    /// virtual-timer PPI — a token-less kernel loses all timer
+    /// interrupts). A script's env override (e.g. the zbt lane's
+    /// `ZCORE_CMDLINE="LOG=… ROOTPROC=/bin/hello"`) must therefore
+    /// not strip them. Tokens whose key already appears in the
+    /// override are left alone — the same rule as the runtime
+    /// DTB-bootargs merge in hal-impl's `parse_dtb`.
+    pub fn merge_board_cmdline(&self, overridden: &str) -> String {
+        let mut merged = overridden.to_string();
+        if let Some(board_cmds) = self.product.board_cmdline.get(&self.board_name) {
+            for token in board_cmds {
+                if let Some(key) = token.split('=').next() {
+                    if !overridden.split_whitespace().any(|t| t.starts_with(key)) {
+                        merged.push(' ');
+                        merged.push_str(token);
+                    }
+                }
+            }
+        }
+        merged
+    }
+
     /// Collects all cargo features implied by this selection: board
     /// features, drivers, product features, board-scoped product
     /// features, and the flavour.
@@ -844,6 +871,48 @@ mod tests {
         let cmdline = s.build_cmdline(None);
         assert!(cmdline.contains("ROOTPROC=/bin/core-tests-standalone"));
         assert!(cmdline.contains("kernel.enable-debugging-syscalls=true"));
+    }
+
+    #[test]
+    fn board_cmdline_tokens_reach_the_kernel_cmdline() {
+        // #1108: every product with a [board-cmdline] entry for the
+        // gicv3 board must actually emit the tokens — a silent miss
+        // boots the physical timer, which HVF traps (found as a
+        // trap-storm in the zbt lane).
+        for product in ["busybox", "rust-tests", "petal-tests", "zircon-hello"] {
+            let s = Selection::parse(&format!("{product}.qemu-aarch64-gicv3"));
+            let cmdline = s.build_cmdline(None);
+            assert!(
+                cmdline.contains("timer=virtual"),
+                "{product}.qemu-aarch64-gicv3 cmdline missing timer=virtual: {cmdline}"
+            );
+            assert!(
+                cmdline.contains("gic=v3"),
+                "{product}.qemu-aarch64-gicv3 cmdline missing gic=v3: {cmdline}"
+            );
+        }
+    }
+
+    #[test]
+    fn env_cmdline_override_keeps_board_tokens() {
+        // The zbt lane builds with ZCORE_CMDLINE="LOG=info
+        // ROOTPROC=/bin/hello" — the override must replace the
+        // product tokens but KEEP the board-required ones (the
+        // token-less kernel lost all timer interrupts on gicv3).
+        let s = Selection::parse("zircon-hello.qemu-aarch64-gicv3");
+        let merged = s.merge_board_cmdline("LOG=info ROOTPROC=/bin/hello");
+        assert!(merged.contains("timer=virtual"), "merged: {merged}");
+        assert!(merged.contains("gic=v3"), "merged: {merged}");
+        assert!(merged.contains("ROOTPROC=/bin/hello"), "merged: {merged}");
+
+        // A key present in the override wins (no duplicate token).
+        let merged = s.merge_board_cmdline("LOG=info ROOTPROC=/bin/hello timer=physical");
+        assert!(!merged.contains("timer=virtual"), "merged: {merged}");
+        assert!(merged.contains("timer=physical"), "merged: {merged}");
+
+        // Boards without a board-cmdline entry are untouched.
+        let s = Selection::parse("zircon-hello.qemu-aarch64");
+        assert_eq!(s.merge_board_cmdline("LOG=info"), "LOG=info");
     }
 
     #[test]

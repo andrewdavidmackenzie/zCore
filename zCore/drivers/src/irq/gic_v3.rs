@@ -434,6 +434,55 @@ pub unsafe fn init_deferred(
     alloc::boxed::Box::new(controller)
 }
 
+/// #1108: per-CPU secondary-core GICv3 initialization.
+///
+/// GICv3 redistributors are PER-CPU and strided (QEMU virt: RD_base at
+/// `gicr_base + cpu_index * GICR_SIZE`), and the CPU interface lives in
+/// per-CPU system registers (ICC_PMR_EL1, ICC_IGRPEN1_EL1). The
+/// boot-time `init_deferred` only touches the PRIMARY's redistributor —
+/// without this, a secondary core never wakes its redistributor, never
+/// gets the timer PPI enabled in ITS bank, and never activates its CPU
+/// interface: it receives no timer ticks at all (the #1095 family's
+/// gicv3 variant — the whole system limps on the primary's timer).
+///
+/// Called from hal-impl's `init_secondary_gic` on each secondary, with
+/// that core's strided redistributor base and the board's timer PPI
+/// (27 for timer=virtual, 30 for the physical timer).
+///
+/// # Safety
+///
+/// `gicr_base` must be this core's redistributor: the region vm.rs maps
+/// (GICR_SIZE), at the CPU-strided offset. QEMU orders redistributors
+/// by guest CPU index.
+pub unsafe fn init_secondary(gicr_base: usize, timer_ppi: u32) {
+    let gicr = RegBlock::new(gicr_base, GICR_SIZE);
+
+    // Phase 3 (this core): wake the redistributor.
+    let waker = gicr.read32(GICR_WAKER);
+    gicr.write32(GICR_WAKER, waker & !GICR_WAKER_PROCESSOR_SLEEP);
+    for _ in 0..1_000_000 {
+        if gicr.read32(GICR_WAKER) & GICR_WAKER_CHILDREN_ASLEEP == 0 {
+            break;
+        }
+    }
+    // SGIs/PPIs to Group 1 + default priorities, matching the primary.
+    gicr.write32(GICR_IGROUPR0, 0xFFFF_FFFF);
+    for i in (0..32).step_by(4) {
+        gicr.write32(GICR_IPRIORITYR0 + i, 0xA0A0_A0A0);
+    }
+    // #1095/#1108: the timer PPI in THIS core's bank — write-1-to-set,
+    // leaves SGIs/other PPIs untouched.
+    gicr.write32(GICR_ISENABLER0, 1 << (timer_ppi % 32));
+
+    // Phase 4 (this core): activate the CPU interface system registers.
+    IntController::write_icc_pmr_el1(0xFF);
+    IntController::write_icc_igrpen1_el1(1);
+    IntController::write_icc_bpr1_el1(0);
+    unsafe {
+        core::arch::asm!("isb", options(nostack, preserves_flags));
+    }
+}
+
 /// Read the pending IRQ number from ICC_IAR1_EL1.
 ///
 /// This is called from the IRQ trap handler on every interrupt.

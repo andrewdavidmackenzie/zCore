@@ -13,10 +13,20 @@ fn main() {
     println!("cargo:rustc-env=MAX_CPUS={max_cpus}");
     println!("cargo:rerun-if-env-changed=ZCORE_MAX_CPUS");
     // ZCORE_CMDLINE is embedded at compile time via option_env!() in
-    // arch-specific entry points. Without this, changing the command
-    // line (e.g., different CORE_TESTS_FILTER) may reuse a cached
-    // kernel with the old value baked in.
+    // arch-specific entry points. rerun-if-env-changed alone is NOT
+    // enough: it re-runs this script, but if the emitted directives
+    // are unchanged cargo keeps hal-impl "fresh" and option_env!
+    // keeps the old value baked into the compiled rlib — every
+    // kernel built after a cmdline change silently booted the stale
+    // one (#1108: the zircon-hello gicv3 kernel lacked timer=virtual,
+    // so it used the physical timer, which HVF traps as an
+    // unhandled-sysreg storm). Emitting the value as rustc-env makes
+    // it part of the crate fingerprint — a change forces a real
+    // recompile — and matches the MAX_CPUS pattern above.
     println!("cargo:rerun-if-env-changed=ZCORE_CMDLINE");
+    if let Ok(cmdline) = std::env::var("ZCORE_CMDLINE") {
+        println!("cargo:rustc-env=ZCORE_CMDLINE={cmdline}");
+    }
 
     // Track the linker script so that changes to section layout or
     // load addresses trigger a kernel rebuild.

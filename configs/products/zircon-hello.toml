@@ -13,9 +13,15 @@ rootfs-contents = "petal"
 supported-boards = [
     "qemu-aarch64",
     "qemu-aarch64-uefi",
+    "qemu-aarch64-gicv3",
     "qemu-x86_64",
     "raspi400",
     "x86-laptop",
     "jolla-c2",
     "libos",
 ]
+
+# #1108: the GICv3/HVF board runs the virtual timer (HVF hides EL2 and
+# traps physical-timer MSR) and selects the GICv3 driver at runtime.
+[board-cmdline]
+qemu-aarch64-gicv3 = ["timer=virtual", "gic=v3"]

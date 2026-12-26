@@ -11,3 +11,9 @@ flavour = "linux"
 root-proc = "/bin/busybox?sh"
 log = "warn"
 rootfs-contents = "full"
+
+# #1108: the GICv3/HVF board runs the virtual timer (HVF hides EL2 and
+# traps physical-timer MSR) and selects the GICv3 driver at runtime —
+# required for the board to work at all, not just to accelerate.
+[board-cmdline]
+qemu-aarch64-gicv3 = ["timer=virtual", "gic=v3"]

@@ -313,6 +313,34 @@ pub fn init_secondary_gic() {
 #[cfg(not(feature = "board-jollac2"))]
 pub fn init_secondary_gic() {
     let gic_base = super::gic_base();
+    let timer_irq = super::timer_interrupt_vector() as u32;
+
+    // #1108: the GICv3 path. GICv3 has no memory-mapped GICC — the
+    // CPU interface is per-CPU system registers, and the
+    // redistributor is per-CPU and strided (QEMU virt: RD_base at
+    // GICR + cpu_index * GICR_SIZE). The old GICv2-offset writes
+    // below targeted a GICv2 GICC that does not exist on this
+    // machine: they hit an unassigned region (silently ignored),
+    // leaving secondaries with a sleeping redistributor, no timer
+    // PPI in their bank, and no activated CPU interface — the #1095
+    // never-receive-a-timer-tick family's gicv3 variant. The board
+    // selects the GIC driver at BUILD time (its drivers list carries
+    // gic-v3 or gic-400), and the runtime DTB/cmdline detection
+    // (`gic=v3`) matches the feature-gated build.
+    #[cfg(feature = "gic-v3")]
+    if is_gic_v3() {
+        let cpu_index = crate::cpu::cpu_index();
+        let gicr_base = phys_to_virt(PhysAddr::new(
+            gic_base + GICR_QEMU_OFFSET + cpu_index * ::drivers::irq::gic_v3::GICR_SIZE,
+        ));
+        // SAFETY: gicr_base is this core's strided redistributor —
+        // the same 128 KiB region vm.rs maps for the GICR, at this
+        // core's offset. QEMU orders redistributors by guest CPU
+        // index, matching cpu_index (MPIDR Aff0).
+        unsafe { ::drivers::irq::gic_v3::init_secondary(gicr_base, timer_irq) };
+        return;
+    }
+
     let gicc_base = phys_to_virt(PhysAddr::new(gic_base + GIC_GICC_OFFSET));
     // SAFETY: [gicc_base, +4 KiB) is this core's GIC CPU-interface
     // register page — the same region vm.rs maps (GICC_SIZE) and the
@@ -334,7 +362,6 @@ pub fn init_secondary_gic() {
     // ISENABLER is write-1-to-set: writing just this PPI's bit sets
     // it in this core's bank and leaves SGIs/other PPIs untouched.
     let gicd_base = phys_to_virt(PhysAddr::new(gic_base + GIC_GICD_OFFSET));
-    let timer_irq = super::timer_interrupt_vector() as u32;
     let isenabler_off = 0x100 + 4 * (timer_irq as usize / 32);
     let isenabler_val = 1u32 << (timer_irq % 32);
     unsafe {

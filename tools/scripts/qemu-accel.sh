@@ -19,6 +19,9 @@ set -euo pipefail
 ARCH="${1:?Usage: $0 <arch> [virtual-timer]}"
 VIRTUAL_TIMER="${2:-}"
 OS="$(uname -s)"
+# Always initialize: sourced consumers run under this file's `set -u`,
+# and the early-return and TCG paths below must not leave it unset.
+QEMU_ACCEL_CPU=""
 
 # Print the acceleration mode clearly (CI visibility): KVM is ~10-30x
 # faster than TCG; a lane's wall time is dominated by which one QEMU

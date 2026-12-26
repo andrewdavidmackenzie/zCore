@@ -157,13 +157,15 @@ impl BuildConfig {
         }
 
         // Build ZCORE_CMDLINE from the product config.
-        // Environment override (e.g. from Makefile `LOG=info`) takes precedence.
-        if let Ok(cmdline) = std::env::var("ZCORE_CMDLINE") {
-            env.insert("ZCORE_CMDLINE".into(), cmdline.into());
-        } else {
-            let cmdline = selection.build_cmdline(None);
-            env.insert("ZCORE_CMDLINE".into(), cmdline.into());
-        }
+        // Environment override (e.g. from Makefile `LOG=info`) takes
+        // precedence for the product-level tokens — but board-scoped
+        // tokens (timer=virtual on the gicv3 board) are hardware
+        // requirements and are merged back in: see merge_board_cmdline.
+        let cmdline = match std::env::var("ZCORE_CMDLINE") {
+            Ok(overridden) => selection.merge_board_cmdline(&overridden),
+            Err(_) => selection.build_cmdline(None),
+        };
+        env.insert("ZCORE_CMDLINE".into(), cmdline.into());
 
         // Pass the core count from the board config to the kernel build.
         // Used by hal-impl and executor to size per-CPU data structures.
