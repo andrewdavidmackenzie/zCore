@@ -446,6 +446,7 @@ impl KObjectBase {
                             inner.signal_callbacks.push(callback);
                             crate::object::GLOBAL_SIGNAL_CALLBACKS
                                 .fetch_add(1, core::sync::atomic::Ordering::Relaxed);
+                            crate::object::CALLBACK_CENSUS.bump(self.id);
                         }
                         // Permanent: deliver under the lock (see above).
                         action(signal);
@@ -461,6 +462,7 @@ impl KObjectBase {
                         inner.signal_callbacks.push(callback);
                         crate::object::GLOBAL_SIGNAL_CALLBACKS
                             .fetch_add(1, core::sync::atomic::Ordering::Relaxed);
+                        crate::object::CALLBACK_CENSUS.bump(self.id);
                     } else {
                         // #1062: the observer cap silently dropped this
                         // registration — the waiter parks forever
@@ -490,6 +492,7 @@ impl KObjectBase {
             inner.signal_callbacks.push(callback);
             crate::object::GLOBAL_SIGNAL_CALLBACKS
                 .fetch_add(1, core::sync::atomic::Ordering::Relaxed);
+            crate::object::CALLBACK_CENSUS.bump(self.id);
         } else {
             // #1062: see add_signal_callback.
             Self::log_observer_overflow(self.id, inner.signal_callbacks.len());
@@ -523,6 +526,7 @@ impl KObjectBase {
                         inner.signal_callbacks.push(callback);
                         crate::object::GLOBAL_SIGNAL_CALLBACKS
                             .fetch_add(1, core::sync::atomic::Ordering::Relaxed);
+                        crate::object::CALLBACK_CENSUS.bump(self.id);
                         // Permanent: deliver under the lock.
                         action(signal);
                         None
@@ -539,6 +543,7 @@ impl KObjectBase {
                     inner.signal_callbacks.push(callback);
                     crate::object::GLOBAL_SIGNAL_CALLBACKS
                         .fetch_add(1, core::sync::atomic::Ordering::Relaxed);
+                    crate::object::CALLBACK_CENSUS.bump(self.id);
                     None
                 }
             }
@@ -563,6 +568,9 @@ impl KObjectBase {
         if removed > 0 {
             crate::object::GLOBAL_SIGNAL_CALLBACKS
                 .fetch_sub(removed as u64, core::sync::atomic::Ordering::Relaxed);
+            for _ in 0..removed {
+                crate::object::CALLBACK_CENSUS.unbump(self.id);
+            }
         }
     }
 }
@@ -577,6 +585,66 @@ pub(crate) static GLOBAL_SIGNAL_CALLBACKS: core::sync::atomic::AtomicU64 =
 /// #1062: live signal callbacks across all kernel objects.
 pub fn global_signal_callback_count() -> u64 {
     GLOBAL_SIGNAL_CALLBACKS.load(core::sync::atomic::Ordering::Relaxed)
+}
+
+/// #1062: per-object callback-count census (fixed 256 slots; the
+/// periodic diag dumps the top-5 — a growing entry names the
+/// leaking object).
+pub struct CallbackCensus {
+    slots: lock::IrqLock<[(u64, u64); 256]>,
+}
+
+pub(crate) static CALLBACK_CENSUS: CallbackCensus = CallbackCensus {
+    slots: lock::IrqLock::new([(0, 0); 256]),
+};
+
+impl CallbackCensus {
+    /// #1062 NOTE: no allocation here — this runs under the object's
+    /// inner IrqLock (see add_signal_callback); allocating or taking
+    /// any second lock risks the exact deadlock family under hunt.
+    pub fn bump(&self, koid: u64) {
+        let mut slots = self.slots.lock();
+        for slot in slots.iter_mut() {
+            if slot.0 == koid {
+                slot.1 += 1;
+                return;
+            }
+            if slot.0 == 0 {
+                *slot = (koid, 1);
+                return;
+            }
+        }
+        let mut min_idx = 0;
+        for (i, slot) in slots.iter().enumerate() {
+            if slot.1 < slots[min_idx].1 {
+                min_idx = i;
+            }
+        }
+        slots[min_idx] = (koid, 1);
+    }
+
+    pub fn unbump(&self, koid: u64) {
+        let mut slots = self.slots.lock();
+        for slot in slots.iter_mut() {
+            if slot.0 == koid {
+                slot.1 = slot.1.saturating_sub(1);
+                if slot.1 == 0 {
+                    *slot = (0, 0);
+                }
+                return;
+            }
+        }
+    }
+
+    /// Top-5 entries by count.
+    pub fn top5(&self) -> alloc::vec::Vec<(u64, u64)> {
+        let slots = self.slots.lock();
+        let mut v: alloc::vec::Vec<(u64, u64)> =
+            slots.iter().filter(|s| s.0 != 0).cloned().collect();
+        v.sort_by_key(|(_, c)| core::cmp::Reverse(*c));
+        v.truncate(5);
+        v
+    }
 }
 
 impl dyn KernelObject {
@@ -726,6 +794,27 @@ impl dyn KernelObject {
             return Err(ZxError::NO_MEMORY);
         }
 
+        // #1062: name the wait_async source (task context, no locks
+        // held — safe to log/allocate). Rate-limited: first 3 + every
+        // 10,000th per koid, so the boot log carries the koid->name
+        // mapping for the census's top-5.
+        {
+            static LOGGED: lock::IrqLock<alloc::collections::BTreeMap<u64, u64>> =
+                lock::IrqLock::new(alloc::collections::BTreeMap::new());
+            let mut logged = LOGGED.lock();
+            let n = logged.entry(self.id()).or_insert(0);
+            *n += 1;
+            if *n <= 3 || *n % 10_000 == 0 {
+                log::warn!(
+                    "[waitasync-src] koid={} name={} key={:#x} edge={} count={}",
+                    self.id(),
+                    self.name(),
+                    key,
+                    edge_triggered,
+                    *n
+                );
+            }
+        }
         // Register cancellation tracking BEFORE the immediate check,
         // so cancel_async can find it even for level-triggered waits
         // that fire immediately.

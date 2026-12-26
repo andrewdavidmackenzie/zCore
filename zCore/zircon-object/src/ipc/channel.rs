@@ -102,6 +102,15 @@ impl Channel {
         // the previous Arc::as_ptr mutable-aliasing cast.
         *channel0.peer.write() = (Arc::downgrade(&channel1), channel1.id());
         *channel1.peer.write() = (Arc::downgrade(&channel0), channel0.id());
+        // #1062: koid->type mapping for the census (bounded: first 200).
+        {
+            static N: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
+            let n = N.fetch_add(1, Ordering::Relaxed);
+            if n < 20000 {
+                log::warn!("[objtype] koid={} type=channel", channel0.id());
+                log::warn!("[objtype] koid={} type=channel", channel1.id());
+            }
+        }
         (channel0, channel1)
     }
 

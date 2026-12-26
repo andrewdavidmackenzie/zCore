@@ -29,10 +29,20 @@ pub fn spawn_port_diag_task() {
             )
             .await;
             executor::lost_wake_sweep_once();
+            let top = crate::object::CALLBACK_CENSUS.top5();
+            let mut top_str = alloc::string::String::new();
+            for (i, (koid, count)) in top.iter().enumerate() {
+                if i > 0 {
+                    top_str.push(' ');
+                }
+                use core::fmt::Write;
+                let _ = write!(top_str, "{koid}:{count}");
+            }
             warn!(
-                "[leakdiag] signal_callbacks={} call_replies={}",
+                "[leakdiag] signal_callbacks={} call_replies={} top=[{}]",
                 crate::object::global_signal_callback_count(),
                 crate::ipc::global_call_reply_count(),
+                top_str
             );
             let mut registry = PORT_REGISTRY.lock();
             registry.retain(|w| w.upgrade().is_some());
@@ -188,6 +198,13 @@ impl Port {
         PORT_REGISTRY
             .lock()
             .push(alloc::sync::Arc::downgrade(&port));
+        {
+            static N: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
+            let n = N.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
+            if n < 20000 {
+                log::warn!("[objtype] koid={} type=port", port.base.id);
+            }
+        }
         Ok(port)
     }
 
