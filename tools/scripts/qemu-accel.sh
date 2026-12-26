@@ -12,7 +12,12 @@
 
 set -euo pipefail
 
-ARCH="${1:?Usage: $0 <arch>}"
+# Args: <arch> [virtual-timer]
+#   virtual-timer — the caller's board uses timer=virtual (the gicv3
+#   board), i.e. the board is HVF-compatible on macOS. Without it,
+#   Darwin/aarch64 stays on TCG unless QEMU_ACCEL=hvf is forced.
+ARCH="${1:?Usage: $0 <arch> [virtual-timer]}"
+VIRTUAL_TIMER="${2:-}"
 OS="$(uname -s)"
 
 # Print the acceleration mode clearly (CI visibility): KVM is ~10-30x
@@ -31,7 +36,8 @@ accel_banner() {
 
 if [ "${QEMU_ACCEL:-}" = "none" ]; then
     QEMU_ACCEL="-accel tcg"
-    return 0
+    # Work both sourced (return) and executed (exit).
+    (return 0 2>/dev/null) && return 0 || exit 0
 fi
 
 case "$OS:$ARCH" in
@@ -39,9 +45,11 @@ case "$OS:$ARCH" in
     # HVF hides EL2 and traps the physical timer (msr CNTP_CVAL_EL0 →
     # Unsupported trap storm). Only boards that use timer=virtual (the
     # gicv3 board, or any board whose cmdline includes it) can
-    # accelerate; the default GICv2 board cannot yet. Force with
-    # QEMU_ACCEL=hvf for known-good boards.
-    if [ "${QEMU_ACCEL:-}" = "hvf" ]; then
+    # accelerate. #1094: callers on a known-good board pass
+    # "virtual-timer" as the second arg — HVF is then auto-selected.
+    # QEMU_ACCEL=none still forces TCG for timing-sensitive lanes;
+    # QEMU_ACCEL=hvf remains the explicit force for other boards.
+    if [ "${QEMU_ACCEL:-}" = "hvf" ] || { [ "$VIRTUAL_TIMER" = "virtual-timer" ] && [ "${QEMU_ACCEL:-}" != "none" ]; }; then
         QEMU_ACCEL_CPU="host"
         QEMU_ACCEL="-accel hvf"
     else

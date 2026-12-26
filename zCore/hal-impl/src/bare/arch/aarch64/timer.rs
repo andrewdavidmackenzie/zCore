@@ -2,7 +2,22 @@
 //!
 //! QEMU virt: uses the physical timer (CNTP, PPI 14 = IRQ 30).
 //! RPi 400 / Jolla C2: uses the virtual timer (CNTV, PPI 11 = IRQ 27).
-//! The physical counter (CNTPCT_EL0) is used for reading wall time on both.
+//!
+//! #1094: the COUNTER PAIRING must match the TIMER. Reading time from
+//! one counter and arming the comparator of the other works under
+//! TCG (QEMU keeps CNTPCT and CNTVCT identical, CNTVOFF=0), but under
+//! HVF the two counters live in different clock domains: CNTPCT is
+//! QEMU-emulated on the QEMU virtual clock while CNTVCT is backed by
+//! the host's hardware vtimer — they drift ~1.8% apart, which made
+//! multi-second deadlines fire tens of ms early (FutexTest
+//! .WaitTimeoutElapsed: "wait returned early") and stretched the
+//! tick interval as the delta grew. When `timer=virtual` is set, ALL
+//! three time views — the kernel's `timer_now()`, the armed
+//! CNTV_CVAL comparator, and the vDSO's user-mode fasttime (which
+//! reads CNTVCT_EL0 with mono_ticks_offset=0) — must use CNTVCT.
+//! The physical-timer path keeps the CNTPCT/CNTP_CVAL pair (both
+//! QEMU-emulated together; the pair is only usable without a
+//! hypervisor anyway — EL1 CNTP_* writes trap under HVF).
 //!
 //! Instead of periodic TVAL-based triggering, we write the exact deadline
 //! to CVAL (comparator value register). The timer fires when the counter
@@ -12,16 +27,29 @@ use core::time::Duration;
 use cortex_a::{asm::barrier, registers::*};
 use tock_registers::interfaces::{Readable, Writeable};
 
+/// The counter backing the monotonic clock. Must be the counter the
+/// armed comparator counts against (see the module doc): CNTVCT with
+/// the virtual timer, CNTPCT with the physical timer.
+fn read_counter() -> u64 {
+    if using_virtual_timer() {
+        CNTVCT_EL0.get()
+    } else {
+        CNTPCT_EL0.get()
+    }
+}
+
 pub fn timer_now() -> Duration {
     unsafe { barrier::isb(barrier::SY) }
-    let cnt = CNTPCT_EL0.get();
+    let cnt = read_counter();
     let freq = CNTFRQ_EL0.get();
     let secs = cnt / freq;
     let rem = cnt % freq;
     Duration::new(secs, (rem * 1_000_000_000 / freq) as u32)
 }
 
-/// Convert a monotonic `Duration` to a counter tick value.
+/// Convert a monotonic `Duration` to a counter tick value (in the
+/// frame of the counter the armed comparator counts against — see
+/// `read_counter`).
 fn duration_to_cntpct(d: Duration) -> u64 {
     let freq = CNTFRQ_EL0.get();
     // d.as_nanos() * freq / 1_000_000_000
@@ -89,10 +117,6 @@ pub fn init() {
     if using_virtual_timer() {
         CNTV_CTL_EL0.write(CNTV_CTL_EL0::ENABLE::SET);
         set_oneshot_timer(backstop);
-        info!(
-            "timer: virtual timer enabled (one-shot), CNTFRQ={}",
-            CNTFRQ_EL0.get()
-        );
     } else {
         CNTP_CTL_EL0.write(CNTP_CTL_EL0::ENABLE::SET);
         set_oneshot_timer(backstop);
