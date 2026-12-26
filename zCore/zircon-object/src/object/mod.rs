@@ -353,6 +353,13 @@ impl KObjectBase {
             }
             let mut to_fire = Vec::new();
             let mut i = inner.signal_callbacks.len();
+            // #1062: track inline removals (fired one-shots and
+            // RemoveOnly) so the live-observer counters reflect
+            // reality — registrations minus ALL removals, not just
+            // explicit withdrawals. The old counters missed these
+            // paths entirely, mistaking normal fire-churn for a leak.
+            let mut removed_inline: u64 = 0;
+            let mut removed_koids: alloc::vec::Vec<u64> = alloc::vec::Vec::new();
             while i > 0 {
                 i -= 1;
                 match inner.signal_callbacks[i].check(new_signal) {
@@ -360,13 +367,25 @@ impl KObjectBase {
                         let action = inner.signal_callbacks[i].fire_action_clone();
                         if inner.signal_callbacks[i].is_oneshot() {
                             inner.signal_callbacks.remove(i);
+                            removed_inline += 1;
+                            removed_koids.push(self.id);
                         }
                         to_fire.push(action);
                     }
                     Observe::RemoveOnly => {
                         inner.signal_callbacks.remove(i);
+                        removed_inline += 1;
+                        removed_koids.push(self.id);
                     }
                     Observe::No => {}
+                }
+            }
+            if removed_inline > 0 {
+                crate::object::GLOBAL_SIGNAL_CALLBACKS
+                    .fetch_sub(removed_inline, core::sync::atomic::Ordering::Relaxed);
+                let census = &crate::object::CALLBACK_CENSUS;
+                for koid in removed_koids {
+                    census.unbump(koid);
                 }
             }
             (new_signal, to_fire)
