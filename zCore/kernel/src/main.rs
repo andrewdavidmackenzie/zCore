@@ -94,6 +94,21 @@ pub extern "Rust" fn primary_core_init(config: hal_impl::KernelConfig) -> ! {
 
     #[cfg(feature = "baremetal-test")]
     {
+        // #1032/#965: spawn the kernel-trap reaper, matching the real
+        // boot — the trap-fatal staging path (handle_kernel_trap_fatal
+        // → queue_reap) needs a task-context completion half, and the
+        // baremetal-test boot previously ran without one: any test
+        // faulting mid-poll stranded a staged death forever.
+        // The deferred-interrupt drain task is deliberately NOT
+        // spawned here: nothing in the test kernel produces deferred
+        // deliveries (the virtual-interrupt tests drive
+        // drain_deferred_interrupts directly for determinism), and a
+        // concurrent drain task would race the direct drain —
+        // reordering port packets nondeterministically (observed on
+        // x86_64's 8 CPUs: the global DEFERRED_DELIVERIES queue is
+        // drained wholesale, so a task draining between the test's
+        // simulate and drain calls splits the batch).
+        handler::spawn_reaper();
         STARTED.store(true, Ordering::SeqCst);
         run_builtin_tests()
     }

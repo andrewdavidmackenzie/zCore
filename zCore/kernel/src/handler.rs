@@ -253,8 +253,26 @@ async fn reaper_loop() {
                 proc.id(),
                 proc.name()
             );
-            thread.kill();
+            // #1032: exit BEFORE kill. The old order (kill, then exit)
+            // lost the retcode whenever the killed thread was the
+            // process's LAST thread: kill() synchronously drives
+            // terminate → remove_thread, whose last-thread path
+            // freezes the exit code at the job's kill code (0 for a
+            // non-job-kill death) — the reaper's EXCEPTION_KILL exit
+            // then hit the already-terminated freeze and never
+            // landed. Exit-first wins: Process::exit sets
+            // Exited(EXCEPTION_KILL) while the thread is still in the
+            // list (no termination yet), and remove_thread's
+            // last-thread path preserves an already-Exited status.
+            // Caught by the #965 regression test (bringup_residuals)
+            // asserting the process retcode.
             Process::exit(&proc, TASK_RETCODE_EXCEPTION_KILL);
+            thread.kill();
+            // #1032/#965: the staged thread's poll was ABANDONED —
+            // no executor task exists to run CurrentThread::drop, so
+            // kill() parks it in Dying forever. Complete the orphaned
+            // death directly (no-op for threads with a live task).
+            Thread::complete_staged_death(&thread);
         }
         // Poll interval: kernel faults are rare; 50ms is instant on
         // the scale of a crash teardown cascade.

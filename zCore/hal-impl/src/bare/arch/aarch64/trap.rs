@@ -182,11 +182,12 @@ fn sync_handler(tf: &mut TrapFrame) {
                 // early sink — survives multi-CPU UART interleaving.
                 use cortex_a::registers::{ELR_EL1, ESR_EL1};
                 lock::early_error_fmt(format_args!(
-                    "[kfault] cpu={} elr={:#x} far={:#x} esr={:#x}\n",
+                    "[kfault] cpu={} elr={:#x} far={:#x} esr={:#x} sp={:#x}\n",
                     super::cpu::cpu_index(),
                     ELR_EL1.get(),
                     vaddr,
-                    ESR_EL1.get()
+                    ESR_EL1.get(),
+                    tf.sp
                 ));
                 // Let the kernel stage the current thread's death so
                 // the rest of the system observes it (waiters woken,

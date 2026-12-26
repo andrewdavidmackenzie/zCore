@@ -306,9 +306,10 @@ pub async fn assert_woke_thread_count(threads: &[FutexTestThread], target: usize
 // Implements the same 3-state protocol:
 //   UNSIGNALED(0) → UNSIGNALED_WITH_WAITERS(1) → SIGNALED(2)
 
-const SYNC_UNSIGNALED: i32 = 0;
-const SYNC_UNSIGNALED_WITH_WAITERS: i32 = 1;
-const SYNC_SIGNALED: i32 = 2;
+// libsync sync_completion protocol values (see SyncCompletion below).
+pub const SYNC_UNSIGNALED: i32 = 0;
+pub const SYNC_UNSIGNALED_WITH_WAITERS: i32 = 1;
+pub const SYNC_SIGNALED: i32 = 2;
 
 /// A sync_completion_t equivalent built on Futex + AtomicI32.
 ///
