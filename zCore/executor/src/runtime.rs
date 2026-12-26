@@ -670,34 +670,39 @@ pub fn run_until_idle() -> bool {
             crate::arch::intr_on();
             return true;
         }
-        // When the strong executor was preempted mid-poll (holding
-        // kernel locks, etc.), demote it to a weak executor and create
-        // a fresh strong executor. Fall through to run all weak
-        // executors so the preempted one can finish and release locks.
-        // #943: besides mid-poll parks (`is_running_future`), demote a
-        // THROTTLED, CAPPED class of kernel-work parks: `task_id == 0`,
-        // not the halt dance (not halted), part of a no-dispatch
-        // ping-pong — the signature of the deferred-callback drain (or
-        // any kernel work) spinning on a lock held by a task this CPU
-        // can no longer dispatch. See should_demote_kernel_work_park.
-        if runtime.strong_executor.is_running_future()
+        // #1032: the abandoned check FIRST and unconditional — the
+        // stale-task_id window (see abandon_current_poll's mirror
+        // fallback) can leave the abandoned flag set with
+        // is_running_future() false; the old nested placement would
+        // then neither retire nor downgrade, and the next loop
+        // iteration would switch back into the abandoned executor's
+        // stale saved context.
+        if runtime.strong_executor.is_abandoned() {
+            // #909: the poll was abandoned by a kernel-trap fatal
+            // path (abandon_current_poll) — its saved context
+            // points into the faulted poll's frames and must
+            // never be resumed. Retire the executor; the
+            // weak-list retain below drops it and frees the
+            // stack. The orphaned task's staged death is
+            // completed by the kernel-trap reaper.
+            runtime.retire_abandoned_executor();
+        } else if runtime.strong_executor.is_running_future()
             || should_demote_kernel_work_park(dispatched_last_round, runtime.weak_executors.len())
         {
-            if runtime.strong_executor.is_abandoned() {
-                // #909: the poll was abandoned by a kernel-trap fatal
-                // path (abandon_current_poll) — its saved context
-                // points into the faulted poll's frames and must
-                // never be resumed. Retire the executor; the
-                // weak-list retain below drops it and frees the
-                // stack. The orphaned task's staged death is
-                // completed by the kernel-trap reaper.
-                runtime.retire_abandoned_executor();
-            } else {
-                crate::cpu_stats(crate::arch::cpu_id() as usize)
-                    .preempts
-                    .fetch_add(1, core::sync::atomic::Ordering::Relaxed);
-                runtime.downgrade_strong_executor();
-            }
+            // When the strong executor was preempted mid-poll (holding
+            // kernel locks, etc.), demote it to a weak executor and create
+            // a fresh strong executor. Fall through to run all weak
+            // executors so the preempted one can finish and release locks.
+            // #943: besides mid-poll parks (`is_running_future`), demote a
+            // THROTTLED, CAPPED class of kernel-work parks: `task_id == 0`,
+            // not the halt dance (not halted), part of a no-dispatch
+            // ping-pong — the signature of the deferred-callback drain (or
+            // any kernel work) spinning on a lock held by a task this CPU
+            // can no longer dispatch. See should_demote_kernel_work_park.
+            crate::cpu_stats(crate::arch::cpu_id() as usize)
+                .preempts
+                .fetch_add(1, core::sync::atomic::Ordering::Relaxed);
+            runtime.downgrade_strong_executor();
         }
         // Run all pending weak executors. This is critical for
         // preemption correctness: a demoted executor may hold a
@@ -1021,11 +1026,31 @@ pub fn abandon_current_poll() -> bool {
         // the executor's Arc refcount elevated, breaking
         // `Arc::get_mut_unchecked`'s uniqueness assumption in
         // `downgrade_strong_executor` and leaking the 512 KiB stack.
+        // #1032: `is_running_future()` (task_id != 0) is the primary
+        // mid-poll signal, but a build-layout-sensitive window exists
+        // where a mid-poll fault reads a stale task_id == 0 (captured
+        // in the trap-fatal hunt: the faulting poll's per-CPU mirror
+        // held the live task id while the executor field read 0 —
+        // both written adjacently in Executor::run, so the fault
+        // landed in a window where the field read stale). The mirror
+        // (cpu_stats.last_polled_task) is written on THIS CPU beside
+        // the poll, so for a synchronous fault it is coherent: trust
+        // it as the fallback mid-poll signal — but ONLY when an
+        // executor is registered as current: a fault in the RUNTIME
+        // loop with a merely PARKED mid-poll executor must not
+        // abandon the runtime context. A fault outside any poll
+        // legitimately falls to halt.
+        let ce_live = runtime.current_executor.is_some();
         let running = runtime
             .current_executor
             .as_ref()
             .is_some_and(|executor| executor.is_running_future());
-        if !running {
+        let mirror_poll_live = ce_live
+            && crate::cpu_stats(crate::arch::cpu_id() as usize)
+                .last_polled_task
+                .load(core::sync::atomic::Ordering::Relaxed)
+                != 0;
+        if !running && !mirror_poll_live {
             return false; // not mid-poll — nothing to abandon
         }
         // #909: mark the executor so run_until_idle RETIRES it

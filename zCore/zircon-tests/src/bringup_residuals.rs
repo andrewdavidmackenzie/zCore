@@ -416,18 +416,16 @@ pub async fn run_all() {
 pub async fn run_baremetal() {
     #[cfg(target_arch = "aarch64")]
     interrupt_create_kernel_owned_line_rejected();
-    // #965's trap-fatal test is HELD BACK: the staging chain is
-    // validated end-to-end (fault → classify → kfault dump →
-    // queue_reap → abandon → reaper: exit-before-kill retcode +
-    // complete_staged_death → Dead → TERMINATED — all observed in
-    // the #1032 hunt logs), but the faulting thread's ABANDONED
-    // executor wedges post-abandon: its CPU stops dispatching every
-    // task (no scans ever again), so the test's own runner parks
-    // forever. That post-abandon executor-liveness bug is #1032's
-    // executor class (the same family as #950/#952/#962) and blocks
-    // this test — flip this flag on once it's fixed. Evidence and
-    // the full chain: #1032.
-    const RUN_TRAP_FATAL_TEST: bool = false;
+    // #965's trap-fatal test — ACTIVE since the post-abandon liveness
+    // fixes: (1) the reaper (spawned in the baremetal-test boot),
+    // (2) exit-before-kill retcode ordering,
+    // (3) Thread::complete_staged_death for abandoned threads,
+    // (4) abandon_current_poll's mirror-based mid-poll fallback (a
+    // build-layout-sensitive window can read a stale task_id == 0 at
+    // a mid-poll fault; the per-CPU last_polled_task mirror is
+    // same-CPU coherent for synchronous faults), and (5) the
+    // unconditional abandoned-retire at the run_until_idle landing.
+    const RUN_TRAP_FATAL_TEST: bool = true;
     #[allow(unused_variables)]
     if RUN_TRAP_FATAL_TEST {
         kernel_fault_routes_to_trap_fatal().await;
