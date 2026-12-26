@@ -322,5 +322,23 @@ pub fn init_secondary_gic() {
     gicc.write32(0x00, 0x1);
     // Set priority mask to accept all priorities
     gicc.write32(0x04, 0xff);
+    // #1095: enable the timer PPI in THIS core's distributor bank.
+    // GICv2 banks GICD_ISENABLER (INTID < 32) per CPU, so the
+    // init-time `gic.irq_enable(TIMER_IRQ)` on cpu0 only set cpu0's
+    // bank — the secondaries' timer PPIs were never deliverable, the
+    // cores never received a single timer tick after their init
+    // backstop, and the whole system ran on cpu0's timer alone (the
+    // aarch64 core-tests freeze family: the suite limped on one
+    // timer, and any cpu0 tick loss parked every CPU in wfi forever
+    // with pending-but-disabled PPIs on the rest).
+    // ISENABLER is write-1-to-set: writing just this PPI's bit sets
+    // it in this core's bank and leaves SGIs/other PPIs untouched.
+    let gicd_base = phys_to_virt(PhysAddr::new(gic_base + GIC_GICD_OFFSET));
+    let timer_irq = super::timer_interrupt_vector() as u32;
+    let isenabler_off = 0x100 + 4 * (timer_irq as usize / 32);
+    let isenabler_val = 1u32 << (timer_irq % 32);
+    unsafe {
+        core::ptr::write_volatile((gicd_base + isenabler_off) as *mut u32, isenabler_val);
+    }
     log::info!("secondary GIC CPU interface initialized");
 }
