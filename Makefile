@@ -596,7 +596,9 @@ core-tests: core-tests-build
 		cat $(CORE_TESTS_LOG).accel; rm -f $(CORE_TESTS_LOG).accel; \
 	fi; \
 	ACCEL_CPU=$${ACCEL_CPU:-cortex-a72}; \
-	echo "==> Running $(CORE_TESTS_ARCH) core-tests in QEMU (accel=$${ACCEL:--accel tcg} cpu=$$ACCEL_CPU, timeout=$(CORE_TESTS_TIMEOUT)s, log=$(CORE_TESTS_LOG))..."; \
+	BANNER_CPU=$$ACCEL_CPU; \
+	if [ "$(CORE_TESTS_ARCH)" != aarch64 ]; then BANNER_CPU="qemu64"; fi; \
+	echo "==> Running $(CORE_TESTS_ARCH) core-tests in QEMU (accel=$${ACCEL:--accel tcg} cpu=$$BANNER_CPU, timeout=$(CORE_TESTS_TIMEOUT)s, log=$(CORE_TESTS_LOG))..."; \
 	if [ "$(CORE_TESTS_ARCH)" = aarch64 ]; then \
 		( exec $(CORE_TESTS_QEMU) $${ACCEL:--accel tcg} -m 2G -display none -no-reboot \
 			-machine '$(AARCH64_MACHINE)' -cpu $$ACCEL_CPU \
