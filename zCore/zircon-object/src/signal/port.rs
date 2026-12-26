@@ -662,7 +662,11 @@ mod tests {
         let key = 42u64;
 
         // Register an async subscription and get the cancel flag.
-        let cancel_flag = port.register_async(source_koid, key, &source);
+        let cancel_flag = port.register_async(
+            source_koid,
+            key,
+            &(source.clone() as Arc<dyn crate::object::KernelObject>),
+        );
         assert!(!cancel_flag.load(core::sync::atomic::Ordering::Relaxed));
 
         // Cancelling a matching subscription should succeed and set the flag.
@@ -690,8 +694,16 @@ mod tests {
         let key = 7u64;
 
         // Register multiple subscriptions on the same (koid, key).
-        let flag1 = port.register_async(source_koid, key);
-        let flag2 = port.register_async(source_koid, key);
+        let flag1 = port.register_async(
+            source_koid,
+            key,
+            &(source.clone() as Arc<dyn crate::object::KernelObject>),
+        );
+        let flag2 = port.register_async(
+            source_koid,
+            key,
+            &(source.clone() as Arc<dyn crate::object::KernelObject>),
+        );
 
         // Both should start unset.
         assert!(!flag1.load(core::sync::atomic::Ordering::Relaxed));

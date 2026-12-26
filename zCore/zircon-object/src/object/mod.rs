@@ -421,7 +421,7 @@ impl KObjectBase {
     fn log_observer_overflow(koid: KoID, count: usize) {
         static REJECTIONS: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
         let n = REJECTIONS.fetch_add(1, core::sync::atomic::Ordering::Relaxed) + 1;
-        if n <= 3 || n % 10_000 == 0 {
+        if n <= 3 || n.is_multiple_of(10_000) {
             warn!(
                 "[sigcb-full] koid={} callbacks={} — observer registration dropped;                  waiters on this object will never wake (leak?)",
                 koid,
@@ -823,7 +823,7 @@ impl dyn KernelObject {
             let mut logged = LOGGED.lock();
             let n = logged.entry(self.id()).or_insert(0);
             *n += 1;
-            if *n % 1_000_000 == 0 {
+            if (*n).is_multiple_of(1_000_000) {
                 log::warn!(
                     "[waitasync-src] koid={} name={} key={:#x} edge={} count={}",
                     self.id(),
