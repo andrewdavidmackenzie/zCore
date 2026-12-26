@@ -174,8 +174,38 @@ impl LinuxRootfs {
         fs::copy(busybox, dir.join("bin").join("busybox")).unwrap();
     }
 
+    /// Check for a pre-built busybox binary committed to the repo.
+    /// Returns the path if the binary exists and is an ELF for the
+    /// correct architecture; None otherwise (caller falls back to
+    /// building from source).
+    fn prebuilt_busybox(&self) -> Option<PathBuf> {
+        let arch = self.0.name();
+        let prebuilt = PathBuf::from("prebuilt/busybox").join(arch).join("busybox");
+        if prebuilt.is_file() {
+            // Verify it's an ELF for the right arch.
+            let output = std::process::Command::new("file")
+                .arg(&prebuilt)
+                .output()
+                .ok()?;
+            let desc = String::from_utf8_lossy(&output.stdout);
+            let expected = match arch {
+                "x86_64" => "x86-64",
+                "aarch64" => "ARM aarch64",
+                _ => return None,
+            };
+            if desc.contains(expected) {
+                return Some(prebuilt);
+            }
+        }
+        None
+    }
+
     /// Cross-compiles busybox as static-PIE.
     fn busybox_static_pie(&self, musl: impl AsRef<Path>) -> PathBuf {
+        // Prebuilt binary committed to the repo: use it directly.
+        if let Some(prebuilt) = self.prebuilt_busybox() {
+            return prebuilt;
+        }
         let target = self.0.target().join("busybox-pie");
         let executable = target.join("busybox");
         if executable.is_file() {
@@ -240,6 +270,10 @@ impl LinuxRootfs {
     /// Cross-compiles busybox as a non-PIE static binary.
     /// Used for the regular rootfs (bare-metal and non-macOS libos).
     fn busybox(&self, musl: impl AsRef<Path>) -> PathBuf {
+        // Prebuilt binary committed to the repo: use it directly.
+        if let Some(prebuilt) = self.prebuilt_busybox() {
+            return prebuilt;
+        }
         // Final file path
         let target = self.0.target().join("busybox");
         let executable = target.join("busybox");

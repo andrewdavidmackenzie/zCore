@@ -89,71 +89,15 @@ jobs:
           toolchain: nightly-2026-09-19
           components: rust-src, llvm-tools-preview, clippy
 
-      - name: Cache musl-cross toolchain
-        id: cache-musl
-        uses: actions/cache@v4
-        with:
-          path: /opt/homebrew/Cellar/musl-cross
-          key: musl-cross-${{ runner.os }}-${{ runner.arch }}-${{ matrix.arch }}-v0.9.11-r3
-
-      - name: Patch musl-cross formula
-        run: .github/scripts/patch-musl-cross-config-sub.sh
-
-      - name: Patch Homebrew install sandbox
-        # Run ALWAYS, not only on cache-miss: on cache-hit the
-        # kernel-headers fallback can still run `make config`, whose
-        # x86_64-completion branch reinstalls musl-cross — and any
-        # source-built formula dies with the Homebrew 7 lock-dir
-        # sandbox bug (Errno::EEXIST mkdir /opt/homebrew/var/homebrew/
-        # locks) unless sandbox.rb is patched.
-        run: .github/scripts/patch-homebrew-sandbox.sh
-
-      - name: Install cross-compilation toolchain
-        if: steps.cache-musl.outputs.cache-hit != 'true'
-        run: |
-          export HOMEBREW_NO_AUTO_UPDATE=1
-          # mirrors.kernel.org resets connections at random; make
-          # brew's fetch retry instead of failing the whole lane.
-          export HOMEBREW_CURL_RETRIES=8
-          # The musl-cross formula builds GCC from a source tarball
-          # fetched from ftpmirror.gnu.org — a flaky download on
-          # GitHub's runners (curl verification failures). Retry the
-          # install a few times; brew is idempotent and resumes.
-          make config || (sleep 20 && make config) || (sleep 60 && make config)
-
-      - name: Restore musl-cross symlinks
-        if: steps.cache-musl.outputs.cache-hit == 'true'
-        run: brew link musl-cross 2>/dev/null || brew tap FiloSottile/musl-cross && brew link filosottile/musl-cross/musl-cross 2>/dev/null || true
-
-      - name: Install kernel headers (cached)
-        if: steps.cache-musl.outputs.cache-hit == 'true'
-        run: |
-          MUSL_PREFIX=$(brew --prefix musl-cross)/libexec
-          NEED=0
-          for MUSL_ARCH in aarch64 riscv64; do
-            SYSROOT="$MUSL_PREFIX/$MUSL_ARCH-linux-musl"
-            if [ ! -f "$SYSROOT/include/linux/compiler.h" ]; then
-              NEED=1
-              break
-            fi
-          done
-          if [ "$NEED" = 1 ]; then
-            # mirrors.kernel.org resets connections at random — the
-            # same flake the toolchain-install step retries around.
-            # Each `make config` attempt re-fetches only the missing
-            # brew resources (brew resumes, it is idempotent).
-            make config || (sleep 20 && make config) || (sleep 60 && make config)
-          fi
-
       - uses: Swatinem/rust-cache@v2
         with:
           key: bare-metal-${{ matrix.arch }}-macos
 
-      - name: Build ${{ matrix.arch }} bare-metal (busybox product)
-        run: cargo bin -m busybox.qemu-${{ matrix.arch }}
-
+      # #1062 CI audit: the petal product is pure Rust (no cross
+      # toolchain needed). The busybox product uses a pre-built
+      # binary from prebuilt/busybox/ — no musl-cross install on
+      # macOS at all (was 46+ minutes of Homebrew source build).
       - name: Build ${{ matrix.arch }} bare-metal (petal product, Zircon only)
-        if: matrix.arch == 'x86_64'
         run: cargo bin -m petal.qemu-${{ matrix.arch }}
 
   libos:
