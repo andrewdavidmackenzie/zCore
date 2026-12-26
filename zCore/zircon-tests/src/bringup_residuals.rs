@@ -21,11 +21,16 @@
 //!    and exits its process with TASK_RETCODE_EXCEPTION_KILL), not
 //!    panic the kernel.
 //!
-//! Items 1–2 run in every mode (libos host + bare-metal QEMU, both
-//! arches). Items 3–4 are bare-metal only: the physical-IRQ scheme
-//! and the kernel-trap reaper exist only in the booted kernel
-//! (libos has no IRQ controller, and `spawn_reaper` runs at kernel
-//! boot, not in the host test harness).
+//! Items 1–2 are kernel-object-level (no MMU/IRQ controller needed)
+//! and run through the kernel test runner on bare-metal QEMU on both
+//! arches. They are NOT registered with the host `cargo test` harness:
+//! the suite's host path has no async runner (the same is true of
+//! every async module in this crate — see futex_extra); host
+//! registration would need a block_on harness (tracked in #1032).
+//! Items 3–4 are bare-metal only: the physical-IRQ scheme and the
+//! kernel-trap reaper exist only in the booted kernel (libos has no
+//! IRQ controller, and `spawn_reaper` runs at kernel boot, not in
+//! the host test harness).
 
 use crate::helpers::{self, TestContext};
 use zircon_object::dev::Interrupt;
@@ -201,13 +206,19 @@ async fn executor_liveness_park_wake_stress() {
 const FLOOD_INTERRUPTS: usize = 8;
 const FLOOD_ROUNDS: usize = 50;
 
-/// Trigger/ack flood: M port-bound virtual interrupts × R rounds of
-/// trigger → drain → wait → ack → wait → ack. Exercises
-/// `push_interrupt` queueing, the NeedAck coalescing (a trigger while
-/// un-acked records a pending timestamp and queues NO second packet),
-/// the ack re-trigger path (ack with a pending timestamp queues a new
-/// packet and stays NeedAck), the ack-to-Idle transition (ack with no
-/// pending), and `drain_deferred_interrupts` (#954's machinery).
+/// Trigger/ack flood: M port-bound virtual interrupts × R rounds
+/// exercising the full delivery state machine:
+/// - the DEFERRED hardware path (#954): `simulate_hardware_interrupt`
+///   enqueues the delivery (IRQ-context semantics — the port push is
+///   deferred); `drain_deferred_interrupts` applies it. Userspace
+///   `trigger()` pushes synchronously, so the drain only becomes
+///   load-bearing through this path (CodeRabbit #1117).
+/// - NeedAck coalescing: a synchronous trigger while NeedAck records
+///   a pending timestamp and queues NO second packet.
+/// - the ack re-trigger path: ack with a pending timestamp queues a
+///   new packet and stays NeedAck.
+/// - the ack-to-Idle transition: ack with no pending.
+///
 /// The port is FIFO per push order, so key arrivals are deterministic.
 async fn irq_flood_deferred_drain_stress() {
     let _ctx = TestContext::new();
@@ -225,25 +236,44 @@ async fn irq_flood_deferred_drain_stress() {
         })
         .collect();
 
-    for round in 0..FLOOD_ROUNDS {
-        // Flood: two triggers per interrupt. From Idle the first
-        // queues a packet (→ NeedAck); the second must COALESCE —
-        // pending timestamp only, no second packet.
+    for _round in 0..FLOOD_ROUNDS {
+        // Fire every interrupt the way the hardware handler does:
+        // deferred delivery, then apply the drain so the packets land.
         for irq in interrupts.iter() {
-            irq.trigger(round as i64).unwrap();
-            irq.trigger((round + 1) as i64).unwrap();
+            irq.simulate_hardware_interrupt();
         }
-        // Apply the deferred deliveries (the IRQ-context path defers
-        // the port push; the drain task does this on a 10ms tick —
-        // drive it directly so the test is deterministic).
         zircon_object::dev::drain_deferred_interrupts();
 
-        // Phase 1: exactly one packet per interrupt from the first
-        // triggers, in push order.
-        for i in 0..FLOOD_INTERRUPTS {
+        // Phase 1: exactly one packet per interrupt from the deferred
+        // deliveries. ORDER IS NOT ASSERTED here: the deferred queue
+        // is drained by every CPU's executor loop (run_deferred_drain
+        // runs on each pass) and a port-lock contention re-queues a
+        // delivery at the BACK (try_push_interrupt's contract) — so
+        // multi-CPU runs interleave push order nondeterministically.
+        // Coverage is the invariant: all M keys, each exactly once.
+        let mut delivered = 0u64;
+        for _ in 0..FLOOD_INTERRUPTS {
             let packet = port.wait().await;
             let repr = PortPacketRepr::from(&packet);
-            assert_eq!(repr.key, i as u64, "first-trigger packet order");
+            let bit = 1u64 << repr.key;
+            assert_eq!(
+                delivered & bit,
+                0,
+                "interrupt {} delivered twice in one round",
+                repr.key
+            );
+            delivered |= bit;
+        }
+        assert_eq!(
+            delivered,
+            (1u64 << FLOOD_INTERRUPTS) - 1,
+            "every interrupt must deliver exactly one deferred packet"
+        );
+        // A synchronous trigger while NeedAck must COALESCE: pending
+        // timestamp only, no second packet. (Timestamp must be
+        // NONZERO — 0 is the state machine's "no pending" sentinel.)
+        for irq in interrupts.iter() {
+            irq.trigger(1 + _round as i64).unwrap();
         }
         // Ack #1: each interrupt has a pending re-trigger (the second
         // trigger's timestamp) — ack consumes it, queues a NEW packet

@@ -710,9 +710,20 @@ pub fn run_until_idle() -> bool {
         // resume it, every subsequent task that tries to acquire
         // the same lock will also block, creating an ever-growing
         // pile of demoted executors — a livelock.
-        runtime
-            .weak_executors
-            .retain(|executor| executor.is_some() && !executor.as_ref().unwrap().killed());
+        runtime.weak_executors.retain(|executor| {
+            executor.is_some()
+                    // #1032 (CodeRabbit #1117): an abandoned WEAK
+                    // executor must never be resumed either — a
+                    // kernel-trap fatal inside a demoted executor's
+                    // poll marks THAT executor; the strong-only
+                    // retire above doesn't see it, and without this
+                    // filter the dispatch loop below would switch
+                    // back into its stale frames (the #909 hazard).
+                    // Dropping it here frees the stack, matching the
+                    // strong retire's semantics.
+                    && !executor.as_ref().unwrap().killed()
+                    && !executor.as_ref().unwrap().is_abandoned()
+        });
         // #943 watchdog mirror: the weak count is read lock-free from
         // the timer path — demoted executors may hold kernel locks.
         crate::cpu_stats(crate::arch::cpu_id() as usize)

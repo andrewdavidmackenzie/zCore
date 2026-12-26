@@ -653,6 +653,17 @@ impl Interrupt {
         Ok(interrupt)
     }
 
+    /// #1032 test API: simulate the hardware IRQ-context handler
+    /// firing this interrupt — what the registered closure does from
+    /// IRQ context. Userspace `trigger()` pushes the port packet
+    /// SYNCHRONOUSLY; the hardware path DEFERS the push to
+    /// `drain_deferred_interrupts` (IRQ context cannot take the port
+    /// lock). This exercises that deferred delivery path from task
+    /// context.
+    pub fn simulate_hardware_interrupt(&self) {
+        self.handle_interrupt();
+    }
+
     /// Bind the interrupt object to a port.
     pub fn bind(&self, port: &Arc<Port>, key: u64) -> ZxResult {
         let mut inner = self.inner.lock();
