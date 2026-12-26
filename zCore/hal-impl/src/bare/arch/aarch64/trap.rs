@@ -136,7 +136,21 @@ fn breakpoint(elr: &mut usize) {
 fn sync_handler(tf: &mut TrapFrame) {
     match trap_reason_from(tf.trap_num) {
         TrapReason::PageFault(vaddr, flags) => {
-            if let Some(recovery_pc) = crate::thread::user_copy_check_fault(vaddr) {
+            // #1084: classify permission vs translation faults for the
+            // guarded copy — x86_64 uses error_code bit 0 (the PRESENT
+            // bit); aarch64 uses the ESR's DFSC: 0b0011xx = permission
+            // fault (page PRESENT, wrong perms — a protect-then-write),
+            // 0b0001xx = translation fault (unmapped). Without this,
+            // EVERY guarded-copy fault arrived as InvalidPointer →
+            // INVALID_ARGS → sys_vmo_read maps it to NOT_FOUND, so
+            // ProtectTestCase's post-protect writes returned NOT_FOUND
+            // instead of ACCESS_DENIED (4 baseline failures on master).
+            // Valid in the synchronous path before any nested trap.
+            let dfsc = (cortex_a::registers::ESR_EL1.get() as usize) & 0x3f;
+            let is_permission_fault = (0x0c..=0x0f).contains(&dfsc);
+            if let Some(recovery_pc) =
+                crate::thread::user_copy_check_fault_with_perm(vaddr, is_permission_fault)
+            {
                 if crate::KHANDLER.try_handle_page_fault(vaddr, flags) {
                     crate::thread::user_copy_rearm(recovery_pc);
                 } else {
