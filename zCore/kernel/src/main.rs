@@ -94,6 +94,18 @@ pub extern "Rust" fn primary_core_init(config: hal_impl::KernelConfig) -> ! {
 
     #[cfg(feature = "baremetal-test")]
     {
+        // #1032/#965: spawn the same task-context completion machinery
+        // the real boot has. The kernel-trap reaper completes staged
+        // thread deaths (handle_kernel_trap_fatal → queue_reap →
+        // abandon_current_poll redirects the faulted CPU; without a
+        // reaper the staged death never completes — the #965
+        // regression test hangs waiting for THREAD_TERMINATED, and any
+        // kernel-test faulting mid-poll would strand a thread forever).
+        // The deferred-interrupt drain applies IRQ-context port pushes
+        // (parity with the real boot; tests that drive real interrupts
+        // get the same delivery path Fuchsia does).
+        handler::spawn_reaper();
+        handler::spawn_interrupt_drain();
         STARTED.store(true, Ordering::SeqCst);
         run_builtin_tests()
     }

@@ -709,6 +709,36 @@ impl Thread {
         inner.task_sched.is_some() || inner.state != ThreadState::New
     }
 
+    /// #1032/#965: complete a STAGED (abandoned) thread death from
+    /// outside — called by the kernel-trap reaper.
+    ///
+    /// The kernel-trap-fatal path stages a death (queue_reap) after
+    /// `abandon_current_poll` orphans the faulted poll — the thread's
+    /// executor task is gone, so NOTHING can run `CurrentThread::drop`
+    /// → `terminate()` for it. `kill()` alone moves it to Dying and
+    /// then waits for a wake that can never arrive: the thread parks
+    /// in Dying forever, THREAD_TERMINATED never fires, and every
+    /// waiter (including the #965 regression test) hangs.
+    ///
+    /// Only the reaper calls this, and every thread it reaps was
+    /// abandoned by construction (queue_reap is reachable only
+    /// through handle_kernel_trap_fatal after a successful
+    /// abandon_current_poll), so no live task races this completion.
+    /// Idempotent: a thread already Dead returns.
+    ///
+    /// NOTE: cannot use `task_sched.is_none()` as the liveness gate —
+    /// abandonment does NOT clear task_sched (only terminate does),
+    /// so the orphaned thread still reports a (stale) task.
+    pub fn complete_staged_death(arc_self: &Arc<Self>) {
+        {
+            let inner = arc_self.inner.lock();
+            if inner.state == ThreadState::Dead {
+                return;
+            }
+        }
+        Self::terminate(arc_self);
+    }
+
     /// Start execution on the thread.
     pub fn start(self: &Arc<Self>, thread_fn: ThreadFn) -> ZxResult {
         let priority = {

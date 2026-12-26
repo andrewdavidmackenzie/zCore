@@ -49,6 +49,7 @@ mod extra_tests;
 mod alloc_invariants;
 
 mod bad_syscall;
+mod bringup_residuals;
 
 mod bti_extra;
 
@@ -269,6 +270,12 @@ pub async fn run_all() {
     run_module!(async core_tests);
     run_module!(async extra_tests);
 
+    // #1032: residual bringup classes — executor liveness park/wake
+    // stress and IRQ-flood/deferred-drain stress (cross-mode), plus
+    // the bare-metal-only register-before-configure (#958) and
+    // kernel-trap-fatal (#965) regressions below.
+    run_module!(async bringup_residuals);
+
     // ── Kernel API modules (no UserInPtr/UserOutPtr) ────────────────
     run_module!(bti_extra);
     run_module!(cache);
@@ -358,6 +365,15 @@ pub async fn run_all() {
     if selected("alloc_invariants") {
         log::warn!("TEST MODULE: alloc_invariants (bare-metal)");
         alloc_invariants::run_baremetal();
+    }
+
+    // ── #1032: bare-metal-only bringup residuals ────────────────────
+    // The physical-IRQ scheme (#958) and the kernel-trap reaper
+    // (#965) exist only in the booted kernel.
+    #[cfg(target_os = "none")]
+    if selected("bringup_residuals") {
+        log::warn!("TEST MODULE: bringup_residuals (bare-metal)");
+        bringup_residuals::run_baremetal().await;
     }
 
     // ── Syscall modules (use UserInPtr/UserOutPtr) ──────────────────
