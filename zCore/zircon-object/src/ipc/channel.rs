@@ -17,6 +17,16 @@ use {
 /// lanes; production keeps the default. See `Channel::max_pending_msgs`.
 static MAX_PENDING_MSG_COUNT: AtomicUsize = AtomicUsize::new(63_488);
 
+/// #1062 diagnostics: total live call_reply entries across ALL
+/// channels (leak detector for stale oneshot senders — each holds a
+/// waker that can fire orphan wakes after its task is gone).
+pub(crate) static GLOBAL_CALL_REPLIES: AtomicU32 = AtomicU32::new(0);
+
+/// #1062: sum of per-channel call_reply entry counts.
+pub fn global_call_reply_count() -> u32 {
+    GLOBAL_CALL_REPLIES.load(Ordering::Relaxed)
+}
+
 /// Set the per-endpoint pending-message budget. Called once at boot
 /// from the kernel cmdline parse (`channel.max_pending_msgs=N`),
 /// before any userspace exists. A value of 0 is rejected (the
@@ -152,6 +162,9 @@ impl Channel {
             // Bind the lookup to a local so the call_reply lock is
             // released before the (possibly closing) send below.
             let sender = peer.call_reply.lock().remove(&txid);
+            if sender.is_some() {
+                crate::ipc::channel::GLOBAL_CALL_REPLIES.fetch_sub(1, Ordering::Relaxed);
+            }
             if let Some(sender) = sender {
                 if let Err(Ok(mut undelivered)) = sender.send(Ok(msg)) {
                     // The caller vanished (killed / timed out / canceled)
@@ -207,6 +220,7 @@ impl Channel {
                 txid
             );
             replies.insert(txid, sender);
+            crate::ipc::channel::GLOBAL_CALL_REPLIES.fetch_add(1, Ordering::Relaxed);
         }
         // Guard removes the call_reply entry if the future is dropped
         // (e.g., on timeout). Without this, orphaned entries accumulate
@@ -339,7 +353,10 @@ impl CallReplyGuard {
 impl Drop for CallReplyGuard {
     fn drop(&mut self) {
         if self.armed {
-            self.channel.call_reply.lock().remove(&self.txid);
+            let removed = self.channel.call_reply.lock().remove(&self.txid);
+            if removed.is_some() {
+                crate::ipc::channel::GLOBAL_CALL_REPLIES.fetch_sub(1, Ordering::Relaxed);
+            }
         }
     }
 }
