@@ -412,7 +412,7 @@ impl Port {
         });
         self.push_count.fetch_add(1, AtomicOrdering::Relaxed);
         let n = PORT_PACKETS_QUEUED.fetch_add(1, AtomicOrdering::Relaxed) + 1;
-        if n % PORT_COUNTER_LOG_INTERVAL == 0 {
+        if n.is_multiple_of(PORT_COUNTER_LOG_INTERVAL) {
             let d = PORT_PACKETS_DEQUEUED.load(AtomicOrdering::Relaxed);
             warn!("[port#] queued={n} dequeued={d} inflight={}", n - d);
         }
