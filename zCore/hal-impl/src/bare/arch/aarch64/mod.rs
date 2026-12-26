@@ -175,7 +175,15 @@ fn parse_dtb(dtb_paddr: usize) {
             let mut merged = dtb_args.to_string();
             for token in KCONFIG.cmdline.split_whitespace() {
                 if let Some(key) = token.split('=').next() {
-                    if !dtb_args.split_whitespace().any(|t| t.starts_with(key)) {
+                    // Compare the COMPLETE key (text before '='): a
+                    // starts_with match would let an unrelated
+                    // `timer-frequency=…` bootarg suppress the board's
+                    // `timer=virtual` (#1119 review — same rule as the
+                    // xtask's merge_board_cmdline).
+                    let key_present = dtb_args
+                        .split_whitespace()
+                        .any(|t| t.split('=').next() == Some(key));
+                    if !key_present {
                         merged.push(' ');
                         merged.push_str(token);
                     }

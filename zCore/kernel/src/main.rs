@@ -301,9 +301,13 @@ fn boot_init(options: BootOptions) -> (alloc::sync::Arc<zircon_object::task::Pro
         }
     }
 
-    // No rootfs — fall back to embedded ZBI (the rootfs-present
-    // variant is warned about above).
-    info!("No rootfs, using embedded ZBI");
+    // Fall back to the embedded ZBI. The rootfs-present-but-binary-
+    // -missing case already warned above; this message covers only a
+    // genuinely absent rootfs, so it must not claim one is missing
+    // when it exists (#1119 review).
+    if fs::try_rootfs().is_none() {
+        info!("No rootfs, using embedded ZBI");
+    }
     let zbi = load_zbi();
     let proc = zircon_loader::zircon::run_userboot_or_fuchsia(
         zbi,

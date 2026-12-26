@@ -25,7 +25,13 @@ fn main() {
     // recompile — and matches the MAX_CPUS pattern above.
     println!("cargo:rerun-if-env-changed=ZCORE_CMDLINE");
     if let Ok(cmdline) = std::env::var("ZCORE_CMDLINE") {
-        println!("cargo:rustc-env=ZCORE_CMDLINE={cmdline}");
+        // Cargo build-script directives cannot carry newlines: the
+        // text after the first newline would be parsed as a separate
+        // directive and the embedded value would silently truncate.
+        // Cmdline consumers split on whitespace, so normalize any
+        // newline/tab to spaces (#1119 review).
+        let normalized = cmdline.replace(['\n', '\r', '\t'], " ");
+        println!("cargo:rustc-env=ZCORE_CMDLINE={normalized}");
     }
 
     // Track the linker script so that changes to section layout or

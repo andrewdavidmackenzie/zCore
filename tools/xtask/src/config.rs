@@ -392,7 +392,14 @@ impl Selection {
         if let Some(board_cmds) = self.product.board_cmdline.get(&self.board_name) {
             for token in board_cmds {
                 if let Some(key) = token.split('=').next() {
-                    if !overridden.split_whitespace().any(|t| t.starts_with(key)) {
+                    // Compare the COMPLETE key (text before '='): a
+                    // starts_with match would let an unrelated
+                    // `timer-frequency=…` in the override suppress
+                    // the required `timer=virtual` (#1119 review).
+                    let key_present = overridden
+                        .split_whitespace()
+                        .any(|t| t.split('=').next() == Some(key));
+                    if !key_present {
                         merged.push(' ');
                         merged.push_str(token);
                     }
@@ -909,6 +916,12 @@ mod tests {
         let merged = s.merge_board_cmdline("LOG=info ROOTPROC=/bin/hello timer=physical");
         assert!(!merged.contains("timer=virtual"), "merged: {merged}");
         assert!(merged.contains("timer=physical"), "merged: {merged}");
+
+        // An UNRELATED key sharing a prefix must not suppress the
+        // board token (starts_with would): timer-frequency ≠ timer.
+        let merged = s.merge_board_cmdline("LOG=info timer-frequency=100000000 gic-version=3");
+        assert!(merged.contains("timer=virtual"), "merged: {merged}");
+        assert!(merged.contains("gic=v3"), "merged: {merged}");
 
         // Boards without a board-cmdline entry are untouched.
         let s = Selection::parse("zircon-hello.qemu-aarch64");
