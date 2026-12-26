@@ -33,19 +33,43 @@ pub fn spawn_port_diag_task() {
             registry.retain(|w| w.upgrade().is_some());
             for w in registry.iter() {
                 let Some(port) = w.upgrade() else { continue };
-                let q = port.inner.lock().queue.len();
+                // #1062: packet source-koid census for queued packets —
+                // the zombie object feeding the dispatcher storm gets
+                // named by the dominant source. One lock covers count
+                // and census.
+                let (q, sources) = {
+                    let inner = port.inner.lock();
+                    let mut counts: alloc::collections::BTreeMap<KoID, usize> =
+                        alloc::collections::BTreeMap::new();
+                    for pkt in inner.queue.iter() {
+                        *counts.entry(pkt.source_koid).or_insert(0) += 1;
+                    }
+                    (inner.queue.len(), counts)
+                };
                 let cbs = port.base.signal_callback_count();
                 if q == 0 && cbs < 20 {
                     continue;
                 }
                 let readable = port.base.signal().contains(crate::object::Signal::READABLE);
+                // Top-4 sources, compact.
+                let mut src_str = alloc::string::String::new();
+                let mut entries: alloc::vec::Vec<_> = sources.into_iter().collect();
+                entries.sort_by_key(|(_, c)| core::cmp::Reverse(*c));
+                for (i, (koid, count)) in entries.iter().take(4).enumerate() {
+                    if i > 0 {
+                        src_str.push(' ');
+                    }
+                    use core::fmt::Write;
+                    let _ = write!(src_str, "{koid}:{count}");
+                }
                 warn!(
-                    "[portdiag] koid={} queue={} readable={} callbacks={} pushes={}",
+                    "[portdiag] koid={} queue={} readable={} callbacks={} pushes={} sources=[{}]",
                     port.base.id,
                     q,
                     readable,
                     cbs,
-                    port.push_count.load(core::sync::atomic::Ordering::Relaxed)
+                    port.push_count.load(core::sync::atomic::Ordering::Relaxed),
+                    src_str
                 );
             }
         }
