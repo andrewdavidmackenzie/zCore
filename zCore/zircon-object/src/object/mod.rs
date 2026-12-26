@@ -823,7 +823,7 @@ impl dyn KernelObject {
             let mut logged = LOGGED.lock();
             let n = logged.entry(self.id()).or_insert(0);
             *n += 1;
-            if *n <= 3 || *n % 10_000 == 0 {
+            if *n % 1_000_000 == 0 {
                 log::warn!(
                     "[waitasync-src] koid={} name={} key={:#x} edge={} count={}",
                     self.id(),
@@ -877,8 +877,8 @@ impl dyn KernelObject {
         // sample with enough context to trace its fate.
         {
             static N: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
-            let n = N.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
-            if n < 300 {
+            let _n = N.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
+            if false {
                 log::warn!(
                     "[arm-trace] reg src={} key={:#x} want={:#x} cur={:#x} edge={}",
                     self.id(),
@@ -921,8 +921,8 @@ impl dyn KernelObject {
             move |s| {
                 {
                     static N: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
-                    let n = N.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
-                    if n < 300 {
+                    let _n = N.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
+                    if false {
                         log::warn!(
                             "[arm-trace] fire src={} key={:#x} observed={:#x}",
                             source_koid,

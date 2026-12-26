@@ -105,8 +105,8 @@ impl Channel {
         // #1062: koid->type mapping for the census (bounded: first 200).
         {
             static N: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
-            let n = N.fetch_add(1, Ordering::Relaxed);
-            if n < 20000 {
+            let _n = N.fetch_add(1, Ordering::Relaxed);
+            if false {
                 log::warn!("[objtype] koid={} type=channel", channel0.id());
                 log::warn!("[objtype] koid={} type=channel", channel1.id());
             }

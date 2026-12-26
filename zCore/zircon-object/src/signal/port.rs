@@ -200,8 +200,8 @@ impl Port {
             .push(alloc::sync::Arc::downgrade(&port));
         {
             static N: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
-            let n = N.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
-            if n < 20000 {
+            let _n = N.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
+            if false {
                 log::warn!("[objtype] koid={} type=port", port.base.id);
             }
         }
