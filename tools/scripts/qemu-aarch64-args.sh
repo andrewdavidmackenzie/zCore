@@ -56,8 +56,13 @@ set_qemu_aarch64_args() {
   fi
 
   if [ -f "$root/tools/scripts/qemu-accel.sh" ]; then
-    # Virtual-timer boards (gicv3) auto-select HVF on arm64 macOS;
-    # QEMU_ACCEL=none forces plain TCG for timing-sensitive lanes.
+    # Virtual-timer boards (gicv3) auto-select HVF on arm64 macOS and
+    # KVM on Linux; QEMU_ACCEL=none forces plain TCG for
+    # timing-sensitive lanes. #1108 constraint: GICv2-board kernels
+    # CANNOT run accelerated (gic-400 driver + physical timer), so
+    # without an explicit override a non-virtual-timer board forces
+    # TCG — otherwise a KVM-capable arm64 Linux host would
+    # auto-select KVM for them and fail at boot (#1119 review).
     # accel_banner writes to stderr (visible in the lane log); the
     # values are captured from stdout.
     # The checkout path is passed as a positional argument — never
@@ -65,8 +70,12 @@ set_qemu_aarch64_args() {
     # (#1119 review).
     local vt=""
     [ "$board" = qemu-aarch64-gicv3 ] && vt=virtual-timer
+    local accel="$accel_override"
+    if [ -z "$accel" ] && [ -z "$vt" ]; then
+      accel=none
+    fi
     local vals
-    vals=$(ARCH="$arch" QEMU_ACCEL="$accel_override" bash -c '
+    vals=$(ARCH="$arch" QEMU_ACCEL="$accel" bash -c '
       source "$1/tools/scripts/qemu-accel.sh" "$2" "$3" 2>/dev/null
       accel_banner
       printf "%s\n%s\n" "$QEMU_ACCEL" "${QEMU_ACCEL_CPU:-}"

@@ -171,29 +171,13 @@ fn boot_init(options: BootOptions) -> (alloc::sync::Arc<zircon_object::task::Pro
 
     // Try to read the init binary from rootfs to detect its flavour.
     if let Some(rootfs) = fs::try_rootfs() {
-        let lookup = rootfs.root_inode().lookup(init_path);
-        let found = lookup
-            .as_ref()
-            .map(|inode| inode.metadata().is_ok())
-            .unwrap_or(false);
-        if !found {
-            // A present rootfs without the requested init is a
-            // deployment error (wrong image, or a ROOTPROC typo in
-            // the harness invocation). The embedded-ZBI fallback
-            // below is still correct — the machine must not freeze
-            // (#538) — but this case used to fall through with only
-            // an info! line, invisible under the test lanes'
-            // LOG=warn, silently booting the default program
-            // instead of the requested one (found while validating
-            // the #1108 lanes: a wrong -initrd made 'hello' "pass"
-            // an exception-test run).
-            warn!(
-                "Init binary '{}' not found in rootfs — falling back to embedded ZBI",
-                init_path
-            );
-        }
-        if let Ok(inode) = lookup {
-            if inode.metadata().is_ok() {
+        // ONE metadata decision for both the warning and the boot
+        // path: a second is_ok() call would be a TOCTOU window
+        // (LibOS can remove the file between the checks) that skips
+        // the rootfs boot silently while suppressing the fallback
+        // message (#1119 review).
+        match rootfs.root_inode().lookup(init_path) {
+            Ok(inode) if inode.metadata().is_ok() => {
                 let mut header = [0u8; 8];
                 let n = inode.read_at(0, &mut header).unwrap_or(0);
                 if n < 8 {
@@ -297,6 +281,22 @@ fn boot_init(options: BootOptions) -> (alloc::sync::Arc<zircon_object::task::Pro
                         );
                     }
                 }
+            }
+            _ => {
+                // A present rootfs without a readable init is a
+                // deployment error (wrong image, or a ROOTPROC typo
+                // in the harness invocation). The embedded-ZBI
+                // fallback below is still correct — the machine must
+                // not freeze (#538) — but this case used to fall
+                // through with only an info! line, invisible under
+                // the test lanes' LOG=warn, silently booting the
+                // default program instead of the requested one
+                // (found while validating the #1108 lanes: a wrong
+                // -initrd made 'hello' "pass" an exception-test run).
+                warn!(
+                    "Init binary '{}' not found in rootfs — falling back to embedded ZBI",
+                    init_path
+                );
             }
         }
     }
