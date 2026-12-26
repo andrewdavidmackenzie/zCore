@@ -854,6 +854,22 @@ impl dyn KernelObject {
         // Register the callback. For edge mode, use deferred registration
         // (skip immediate signal check) so the callback only fires on
         // future signal transitions.
+        // #1062 trace: this arm registered (signal was clear). Log a
+        // sample with enough context to trace its fate.
+        {
+            static N: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
+            let n = N.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
+            if n < 300 {
+                log::warn!(
+                    "[arm-trace] reg src={} key={:#x} want={:#x} cur={:#x} edge={}",
+                    self.id(),
+                    key,
+                    signal.bits(),
+                    self.signal().bits(),
+                    edge_triggered
+                );
+            }
+        }
         let cancelled_for_error = cancelled.clone();
         let source_koid = self.id();
         // #1062: keep a reachable clone for the record_async_callback
@@ -884,6 +900,18 @@ impl dyn KernelObject {
             // preventing the TOCTOU race where cancel_by_key drains
             // the queue between the predicate check and the push.
             move |s| {
+                {
+                    static N: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
+                    let n = N.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
+                    if n < 300 {
+                        log::warn!(
+                            "[arm-trace] fire src={} key={:#x} observed={:#x}",
+                            source_koid,
+                            key,
+                            s.bits()
+                        );
+                    }
+                }
                 let ts = if timestamp {
                     hal_impl::timer::timer_now().as_nanos() as u64
                 } else {
