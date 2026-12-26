@@ -64,6 +64,19 @@ impl<T> TicketMutex<T> {
         self.data.into_inner()
     }
 
+    /// #1062: read-only accessors for lock-state diagnostics.
+    pub fn serving(&self) -> usize {
+        self.next_serving.load(Ordering::Relaxed)
+    }
+
+    pub fn next_ticket(&self) -> usize {
+        self.next_ticket.load(Ordering::Relaxed)
+    }
+
+    pub fn holder_cpu(&self) -> usize {
+        self.holder_cpu.load(Ordering::Relaxed)
+    }
+
     #[inline(always)]
     pub fn as_mut_ptr(&self) -> *mut T {
         self.data.get()

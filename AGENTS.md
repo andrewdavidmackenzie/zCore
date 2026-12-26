@@ -161,6 +161,29 @@ For faster iteration, use `make pre-push-quick` which runs clippy,
 fmt, unit tests, and builds (~3 min) but skips QEMU boot tests.
 Run the full `make pre-push` before the final push.
 
+### Never use ad-hoc checks instead of the Makefile targets
+
+Do NOT substitute `cargo check -p <crate>`, `cargo clippy -p <crate>`,
+`cargo test -p <crate>`, or any other single-crate/single-feature
+invocation for the Makefile targets. Ad-hoc checks miss:
+
+- **Feature combinations**: `cargo all-features check` exercises
+  every feature-flag permutation; `cargo check -p` only the default.
+  The `Check feature combinations` CI lane builds configs you never
+  tested locally, and a failure there wastes a full CI cycle.
+- **All-target clippy**: the CI clippy lane runs `--all-targets`
+  (includes tests, benches, examples); `cargo clippy -p` may pass
+  while a test target fails a lint.
+- **Bare-metal build configs**: the xtask builds with custom target
+  specs and feature sets that plain `cargo check` never exercises.
+- **Cross-crate consistency**: workspace-level lint policy
+  (`warnings = "deny"`) applies to every crate, not just the one
+  you're editing.
+
+If `make pre-push-quick` passes locally, CI will pass the same
+non-QEMU lanes. If it fails, fix the failure — never push to "see
+if CI catches it."
+
 ## Continuous work mode
 When working on issue #21 (or any batch-fix task):
 - **Never stop to wait for CI or the user.** Keep producing stacked

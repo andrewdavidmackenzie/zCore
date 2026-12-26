@@ -52,6 +52,18 @@ pub use imp::{
 };
 
 /// #1107 (CodeRabbit): settle arch modes derivable from the raw
+/// #1062: heap lock ticket state for diagnostics. On bare-metal,
+/// reads the real lock; on libos, returns a stub (no heap lock).
+#[cfg(all(target_os = "none", not(feature = "libos")))]
+pub fn heap_lock_state() -> (usize, usize, usize) {
+    imp::memory::heap_lock_state()
+}
+
+#[cfg(any(not(target_os = "none"), feature = "libos"))]
+pub fn heap_lock_state() -> (usize, usize, usize) {
+    (0, 0, usize::MAX)
+}
+
 /// (compile-time) cmdline BEFORE the first timestamped log line.
 ///
 /// The logger reads `timer_now()` per message, and `memory::init()`

@@ -226,6 +226,21 @@ mod bitmap {
         }
     }
 
+    /// #1062: read the heap lock's ticket state for the periodic
+    /// diagnostic dump. Returns (serving, next_ticket, holder_cpu).
+    /// `holder_cpu == usize::MAX` means the lock is free.
+    pub fn heap_lock_state() -> (usize, usize, usize) {
+        let lock = &HEAP_ALLOCATOR.0;
+        // Read the raw ticket fields through the spin crate's ticket
+        // mutex API (the fields are private to the lock crate; use
+        // the spin crate's introspection if available, otherwise
+        // read through the atomic pointers).
+        let serving = lock.serving();
+        let next_ticket = lock.next_ticket();
+        let holder = lock.holder_cpu();
+        (serving, next_ticket, holder)
+    }
+
     impl<const ORDER: usize> Deref for LockedHeap<ORDER> {
         type Target = IrqLock<Heap<ORDER>>;
         fn deref(&self) -> &Self::Target {
@@ -255,5 +270,6 @@ mod bitmap {
 // ============================================================
 
 pub use bitmap::{
-    frame_alloc, frame_dealloc, init, insert_regions, stack_arena_alloc, stack_arena_dealloc,
+    frame_alloc, frame_dealloc, heap_lock_state, init, insert_regions, stack_arena_alloc,
+    stack_arena_dealloc,
 };

@@ -38,6 +38,15 @@ pub fn spawn_port_diag_task() {
                 use core::fmt::Write;
                 let _ = write!(top_str, "{koid}:{count}");
             }
+            // #1062: heap lock ticket state — is the lock genuinely
+            // held, or is its state corrupted?
+            let (hs, ht, hc) = hal_impl::heap_lock_state();
+            warn!(
+                "[heaplock] serving={} next_ticket={} holder_cpu={}",
+                hs,
+                ht,
+                if hc == usize::MAX { -1i64 } else { hc as i64 }
+            );
             warn!(
                 "[leakdiag] signal_callbacks={} call_replies={} top=[{}]",
                 crate::object::global_signal_callback_count(),
