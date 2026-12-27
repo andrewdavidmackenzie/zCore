@@ -11,8 +11,8 @@ use core::task::{Context, Poll, Waker};
 use hal_impl::context::{UserContext, UserContextField};
 use hal_impl::user::{Out, UserInPtr, UserOutPtr, UserPtr};
 use lock::{IrqLock, IrqLockGuard};
-use zircon_object::task::{CurrentThread, Process, Thread};
-use zircon_object::ZxResult;
+use object::task::{CurrentThread, Process, Thread};
+use object::ZxResult;
 
 /// Thread extension for linux
 pub trait ThreadExt {
@@ -92,7 +92,7 @@ impl ThreadExt for Thread {
 fn handle_robust_entry(
     futex_addr: usize,
     tid: u32,
-    proc: &zircon_object::task::Process,
+    proc: &object::task::Process,
     is_pending: bool,
 ) {
     use core::sync::atomic::{AtomicU32, Ordering};
@@ -133,7 +133,7 @@ const ROBUST_LIST_PI_BIT: usize = 1;
 /// Walk the robust futex list for a thread and set FUTEX_OWNER_DIED on any
 /// futexes still held by it. Called during thread exit.
 fn walk_robust_list(thread: &CurrentThread) {
-    use zircon_object::object::KernelObject;
+    use object::kobject::KernelObject;
     let linux = thread.lock_linux();
     let robust_ptr = &linux.robust_list;
     if robust_ptr.is_null() {

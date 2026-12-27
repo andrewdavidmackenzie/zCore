@@ -33,6 +33,7 @@ use async_trait::async_trait;
 use downcast_rs::impl_downcast;
 
 use hal_impl::device_registry;
+use object::{kobject::KernelObject, vm::VmObject};
 use zcore_devfs::{
     special::{NullINode, ZeroINode},
     DevFS,
@@ -40,7 +41,6 @@ use zcore_devfs::{
 use zcore_fs::vfs::{FileSystem, FileType, INode, Result};
 use zcore_mountfs::MountFS;
 use zcore_ramfs::RamFS;
-use zircon_object::{object::KernelObject, vm::VmObject};
 
 use crate::error::{LxError, LxResult};
 // use crate::net::Socket;  // net module gated behind feature (#237)

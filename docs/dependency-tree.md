@@ -46,7 +46,7 @@ DeviceList<T>, and exposes `all_block()`,
 `all_uart()` etc. to the rest of the kernel.
 
 
-zCore/zircon-object/
+zCore/object/
  +-- hal-impl/
 
 The main frame and heap allocators are
@@ -59,7 +59,7 @@ in kernel (supervisor) mode.
 LEVEL 2 (depends on Level 1 + leaf crates)
 ========================================
 linux-object/
- +-- zircon-object/    (with feature "elf")
+ +-- object/    (with feature "elf")
  +-- hal-impl/       (default-features=false)
  +-- drivers/          (with feature "virtio")
  
@@ -71,15 +71,15 @@ direct driver access for Linux device emulation.
 
  
 
-zCore/zircon-syscall/
- +-- zCore/zircon-object/
+zCore/syscall/
+ +-- zCore/object/
  +-- hal-impl/       (default-features=false)
 
 
 LEVEL 3 (depends on Level 2)
 ========================================
 linux-syscall/
- +-- zircon-object/
+ +-- object/
  +-- linux-object/
  +-- hal-impl/       (default-features=false)
 
@@ -97,10 +97,10 @@ LEVEL 4 (integration hub)
 ========================================
 loader/
  +-- hal-impl/
- +-- zircon-object/
+ +-- object/
  +-- linux-object/     (optional, "linux")
  +-- linux-syscall/    (optional, "linux")
- +-- zircon-syscall/   (always included)
+ +-- syscall/   (always included)
  +-- third-party/executor/
 
 The loader runs in **kernel (supervisor) mode**.
@@ -133,7 +133,7 @@ LEVEL 5 (final kernel binary)
 ========================================
 zCore/ (binary)
  +-- hal-impl/
- +-- zircon-object/
+ +-- object/
  +-- loader/
  +-- third-party/executor/
  +-- linux-object/     (optional, "linux")

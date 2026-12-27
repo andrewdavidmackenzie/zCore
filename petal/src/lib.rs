@@ -90,7 +90,7 @@ impl Bootstrap {
                          handles: &mut [u32],
                          ab: &mut u32,
                          ah: &mut u32|
-             -> zircon_abi::errors::ZxStatus {
+             -> abi::errors::ZxStatus {
                 zx::sys::zx_channel_read(ch, 0, data, handles, Some(ab), Some(ah))
             };
             let mut data2 = alloc::vec![0u8; 512];
@@ -98,7 +98,7 @@ impl Bootstrap {
             let mut ab2: u32 = 0;
             let mut ah2: u32 = 0;
             let mut s2 = read2(&mut data2, &mut handles2, &mut ab2, &mut ah2);
-            if s2 == zircon_abi::errors::ZX_ERR_BUFFER_TOO_SMALL {
+            if s2 == abi::errors::ZX_ERR_BUFFER_TOO_SMALL {
                 // Grow to the reported sizes and retry — the message
                 // was not consumed by the failed read.
                 data2 = alloc::vec![0u8; ab2 as usize];
@@ -125,7 +125,7 @@ impl Bootstrap {
     /// Returns the handle value, or 0 (`ZX_HANDLE_INVALID`) if not found.
     pub fn find(&self, pa_type: u32) -> u32 {
         let msg = &self.data[..self.data_len];
-        if let Some(header) = zircon_abi::processargs::ZxProcArgs::from_bytes(msg) {
+        if let Some(header) = abi::processargs::ZxProcArgs::from_bytes(msg) {
             if let Some(idx) = header.find_handle(msg, self.num_handles, pa_type) {
                 if idx < self.handles.len() {
                     return self.handles[idx];
@@ -134,7 +134,7 @@ impl Bootstrap {
         }
         if !self.handles2.is_empty() {
             let msg2 = &self.data2[..];
-            if let Some(header) = zircon_abi::processargs::ZxProcArgs::from_bytes(msg2) {
+            if let Some(header) = abi::processargs::ZxProcArgs::from_bytes(msg2) {
                 if let Some(idx) = header.find_handle(msg2, self.handles2.len(), pa_type) {
                     if idx < self.handles2.len() {
                         return self.handles2[idx];
@@ -149,7 +149,7 @@ impl Bootstrap {
     /// protocol (NUL-separated strings at `args_off`).
     pub fn arg_count(&self) -> u32 {
         let msg = &self.data[..self.data_len];
-        zircon_abi::processargs::ZxProcArgs::from_bytes(msg)
+        abi::processargs::ZxProcArgs::from_bytes(msg)
             .map(|h| h.args_num)
             .unwrap_or(0)
     }
@@ -158,7 +158,7 @@ impl Bootstrap {
     /// program name/path as invoked.
     pub fn arg(&self, i: u32) -> Option<&[u8]> {
         let msg = &self.data[..self.data_len];
-        zircon_abi::processargs::ZxProcArgs::from_bytes(msg).and_then(|h| h.arg(msg, i))
+        abi::processargs::ZxProcArgs::from_bytes(msg).and_then(|h| h.arg(msg, i))
     }
 }
 

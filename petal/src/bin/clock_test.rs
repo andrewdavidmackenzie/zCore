@@ -399,7 +399,7 @@ pub fn main() {
         zx::Process::exit(1);
     });
 
-    let root_vmar = bootstrap.find(zircon_abi::processargs::PA_VMAR_ROOT);
+    let root_vmar = bootstrap.find(abi::processargs::PA_VMAR_ROOT);
     if root_vmar == 0 {
         zx::debug_write(b"FAIL: no PA_VMAR_ROOT\n");
         zx::Process::exit(1);

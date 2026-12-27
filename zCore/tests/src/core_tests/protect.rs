@@ -1,0 +1,80 @@
+//! VMAR protect tests.
+//!
+//! Ports of Fuchsia's VMAR protect test suite. Tests
+//! zx_vmar_protect for changing mapping permissions.
+
+use crate::helpers::TestContext;
+use object::task::{Job, Process};
+use object::vm::{MMUFlags, VmObject, PAGE_SIZE};
+
+/// C++: TEST(ProtectTestCase, MergeMappings)
+/// Protect sub-ranges of a mapping, then re-protect to merge them.
+fn merge_mappings() {
+    let _ctx = TestContext::new();
+    let job = Job::new_parentless_job();
+    let proc = Process::create(&job, "merge-protect").unwrap();
+    let vmar = proc.vmar();
+
+    let vmo = VmObject::new_paged(4);
+    // Write data before mapping so we can verify reads work after re-protect.
+    vmo.write(0, &[0xBB; 8]).unwrap();
+    let flags = MMUFlags::READ | MMUFlags::WRITE;
+    let addr = vmar
+        .map(None, vmo.clone(), 0, 4 * PAGE_SIZE, flags)
+        .unwrap();
+
+    // Protect first 2 pages to read-only.
+    vmar.protect(addr, 2 * PAGE_SIZE, MMUFlags::READ).unwrap();
+
+    // Re-protect all 4 pages to read+write (merge).
+    vmar.protect(addr, 4 * PAGE_SIZE, MMUFlags::READ | MMUFlags::WRITE)
+        .unwrap();
+
+    // After re-protecting to read+write, we should be able to write again.
+    // Verify via the VMO that data is intact.
+    let mut buf = [0u8; 8];
+    vmo.read(0, &mut buf).unwrap();
+    assert_eq!(
+        buf, [0xBB; 8],
+        "data should survive protect/re-protect cycle"
+    );
+
+    vmar.unmap(addr, 4 * PAGE_SIZE).unwrap();
+}
+
+/// C++: TEST(ProtectTestCase, Unmap)
+/// Protect then unmap a mapping.
+fn unmap() {
+    let _ctx = TestContext::new();
+    let job = Job::new_parentless_job();
+    let proc = Process::create(&job, "unmap-protect").unwrap();
+    let vmar = proc.vmar();
+
+    let vmo = VmObject::new_paged(2);
+    let flags = MMUFlags::READ | MMUFlags::WRITE;
+    let addr = vmar.map(None, vmo, 0, 2 * PAGE_SIZE, flags).unwrap();
+
+    // Protect to read-only.
+    let protect_result = vmar.protect(addr, 2 * PAGE_SIZE, MMUFlags::READ);
+    assert!(
+        protect_result.is_ok(),
+        "protect to read-only should succeed"
+    );
+
+    // Unmap should succeed even if protected.
+    let unmap_result = vmar.unmap(addr, 2 * PAGE_SIZE);
+    assert!(
+        unmap_result.is_ok(),
+        "unmap should succeed even after protect"
+    );
+
+    // After unmapping, re-protecting the same range should fail.
+    let result = vmar.protect(addr, 2 * PAGE_SIZE, MMUFlags::READ);
+    assert!(result.is_err(), "protecting an unmapped range should fail");
+}
+
+/// Run all tests in this module.
+pub fn run_all() {
+    merge_mappings();
+    unmap();
+}

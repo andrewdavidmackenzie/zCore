@@ -1,7 +1,7 @@
 //! Safe Rust bindings for Zircon kernel objects.
 //!
 //! This crate provides idiomatic, type-safe wrappers around the raw
-//! Zircon syscall interface defined in [`zircon-abi`]. Handles are
+//! Zircon syscall interface defined in [`abi`]. Handles are
 //! automatically closed on drop, errors are returned as `Result`, and
 //! each kernel object type gets its own Rust type.
 //!
@@ -19,20 +19,20 @@
 //! # Re-exports
 //! The raw syscall bindings are available as `zx::sys`:
 //! ```
-//! use zx::sys; // re-exports zircon_abi
+//! use zx::sys; // re-exports abi
 //! ```
 
 #![no_std]
 
 extern crate alloc;
 
-/// Raw syscall bindings re-exported from `zircon-abi`.
+/// Raw syscall bindings re-exported from `abi`.
 pub mod sys {
-    pub use zircon_abi::consts::*;
-    pub use zircon_abi::errors::*;
-    pub use zircon_abi::raw::*;
+    pub use abi::consts::*;
+    pub use abi::errors::*;
+    pub use abi::raw::*;
     // Re-export types, excluding HandleValue which is already in syscall.
-    pub use zircon_abi::types::{
+    pub use abi::types::{
         ChannelCallArgs, ExceptionContext, ExceptionHeader, ExceptionReport, HandleBasicInfo,
         HandleDisposition, HandleInfo, PortPacket, ProcessInfo, ThreadInfo, WaitItem,
     };

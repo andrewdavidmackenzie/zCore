@@ -10,7 +10,7 @@ extern crate std;
 
 use alloc::sync::Arc;
 use core::sync::atomic::{AtomicBool, Ordering};
-use zircon_object::{object::KernelObject, task::Process};
+use object::{kobject::KernelObject, task::Process};
 
 extern crate alloc;
 #[macro_use]
@@ -68,21 +68,21 @@ pub extern "Rust" fn primary_core_init(config: hal_impl::KernelConfig) -> ! {
         // apply deliveries on every executor pass. The drain is
         // non-blocking (try-lock) and re-queues on contention, so the
         // executor never spins on the port lock (#943/#C5).
-        zircon_object::dev::drain_deferred_interrupts();
+        object::dev::drain_deferred_interrupts();
         hal_impl::timer::drain_deferred_timer_callbacks();
         // Debuglog readers wait on ZX_LOG_READABLE; writers only set a
         // flag (the waker chain is not IRQ-safe), so signal from here.
-        zircon_object::debuglog::drain_readable();
+        object::debuglog::drain_readable();
         // Deferred VMR invalidations (contended range_change): drain
         // before task dispatch so userspace never observes stale
         // mappings after a truncate/resize.
-        zircon_object::vm::drain_deferred_range_changes();
+        object::vm::drain_deferred_range_changes();
         // Release the applied entries' parked mapping references
         // (#947): their final Drop takes the mapping's VMO lock, which
         // is free here (task context, before any task dispatch) — the
         // drain itself may run under a caller's VMO lock and must not
         // drop them inline.
-        zircon_object::vm::release_orphaned_mappings();
+        object::vm::release_orphaned_mappings();
         // NOTE: deferred interrupt deliveries (#943/#C5) are NOT
         // drained here — the port push can contend the port IrqLock
         // with a task parked inside the port's signal callbacks
@@ -128,7 +128,7 @@ pub extern "Rust" fn primary_core_init(config: hal_impl::KernelConfig) -> ! {
         // froze the scheduler (the PortStressTest regression); a task
         // just parks and resumes.
         handler::spawn_interrupt_drain();
-        zircon_object::signal::port::spawn_port_diag_task();
+        object::signal::port::spawn_port_diag_task();
         let options = boot_options();
         info!("Boot options: {:#?}", options);
         apply_channel_cmdline(&options.cmdline);
@@ -145,19 +145,19 @@ pub extern "Rust" fn primary_core_init(config: hal_impl::KernelConfig) -> ! {
 /// - Anything else → Linux process (if `linux` feature compiled in)
 /// - Falls back to Zircon userboot if no rootfs is available
 #[cfg(not(feature = "baremetal-test"))]
-fn boot_init(options: BootOptions) -> (alloc::sync::Arc<zircon_object::task::Process>, bool) {
+fn boot_init(options: BootOptions) -> (alloc::sync::Arc<object::task::Process>, bool) {
     // Register the Zircon spawn config globally so cross-flavour
     // exec can spawn Zircon processes from Linux context.
-    zircon_object::task::spawn::set_spawn_config(zircon_loader::zircon::zircon_spawn_config());
+    object::task::spawn::set_spawn_config(loader::zircon::zircon_spawn_config());
 
     // Register VMAR permission checker for libos user copies.
     // In libos mode, copy_to_user/copy_from_user call this checker
     // to verify user addresses are in writable/readable VMAR mappings.
     #[cfg(feature = "libos")]
-    zircon_loader::zircon::register_user_access_checker();
+    loader::zircon::register_user_access_checker();
 
     // Register rootfs reader so zircon-syscall can read files for exec.
-    zircon_object::task::spawn::set_rootfs_reader(fs::read_rootfs_file);
+    object::task::spawn::set_rootfs_reader(fs::read_rootfs_file);
 
     // Register Linux spawn function so Zircon processes can cross-spawn
     // Linux binaries (e.g. petal shell running /bin/linux-hello).
@@ -188,15 +188,15 @@ fn boot_init(options: BootOptions) -> (alloc::sync::Arc<zircon_object::task::Pro
                         init_path, n
                     );
                     return (
-                        zircon_loader::zircon::run_userboot(load_zbi(), &options.cmdline),
+                        loader::zircon::run_userboot(load_zbi(), &options.cmdline),
                         false,
                     );
                 }
-                let flavour = zircon_object::task::Flavour::from_elf(&header);
+                let flavour = object::task::Flavour::from_elf(&header);
                 info!("Detected init flavour: {:?}", flavour);
 
                 match flavour {
-                    zircon_object::task::Flavour::Zircon => {
+                    object::task::Flavour::Zircon => {
                         let mut extra_args: alloc::vec::Vec<alloc::string::String> = options
                             .root_proc
                             .split('?')
@@ -231,9 +231,8 @@ fn boot_init(options: BootOptions) -> (alloc::sync::Arc<zircon_object::task::Pro
                         // #538: on a rootfs failure (missing/unreadable
                         // init), fall back to the embedded ZBI rather
                         // than panicking at boot.
-                        return match zircon_loader::zircon::run_from_rootfs(
-                            rootfs, init_path, extra_args,
-                        ) {
+                        return match loader::zircon::run_from_rootfs(rootfs, init_path, extra_args)
+                        {
                             Ok(proc) => (proc, false),
                             Err(e) => {
                                 error!(
@@ -241,23 +240,20 @@ fn boot_init(options: BootOptions) -> (alloc::sync::Arc<zircon_object::task::Pro
                                     e
                                 );
                                 (
-                                    zircon_loader::zircon::run_userboot(
-                                        load_zbi(),
-                                        &options.cmdline,
-                                    ),
+                                    loader::zircon::run_userboot(load_zbi(), &options.cmdline),
                                     false,
                                 )
                             }
                         };
                     }
                     #[cfg(feature = "linux")]
-                    zircon_object::task::Flavour::Linux => {
+                    object::task::Flavour::Linux => {
                         let args = options.root_proc.split('?').map(Into::into).collect();
                         let envs = alloc::vec!["PATH=/usr/sbin:/usr/bin:/sbin:/bin".into()];
                         return (linux_loader::linux::run(args, envs, rootfs), false);
                     }
                     #[cfg(not(feature = "linux"))]
-                    zircon_object::task::Flavour::Linux => {
+                    object::task::Flavour::Linux => {
                         // #538: a deployment mismatch should not
                         // freeze the machine — log and fall back.
                         error!(
@@ -265,18 +261,18 @@ fn boot_init(options: BootOptions) -> (alloc::sync::Arc<zircon_object::task::Pro
                             init_path
                         );
                         return (
-                            zircon_loader::zircon::run_userboot(load_zbi(), &options.cmdline),
+                            loader::zircon::run_userboot(load_zbi(), &options.cmdline),
                             false,
                         );
                     }
-                    zircon_object::task::Flavour::Wasi => {
+                    object::task::Flavour::Wasi => {
                         // #538: same — degrade to the fallback.
                         error!(
                             "Init binary '{}' is a WASM file — cannot use as init process, falling back to embedded ZBI",
                             init_path
                         );
                         return (
-                            zircon_loader::zircon::run_userboot(load_zbi(), &options.cmdline),
+                            loader::zircon::run_userboot(load_zbi(), &options.cmdline),
                             false,
                         );
                     }
@@ -309,11 +305,8 @@ fn boot_init(options: BootOptions) -> (alloc::sync::Arc<zircon_object::task::Pro
         info!("No rootfs, using embedded ZBI");
     }
     let zbi = load_zbi();
-    let proc = zircon_loader::zircon::run_userboot_or_fuchsia(
-        zbi,
-        &options.cmdline,
-        options.fuchsia_userboot,
-    );
+    let proc =
+        loader::zircon::run_userboot_or_fuchsia(zbi, &options.cmdline, options.fuchsia_userboot);
     (proc, options.fuchsia_userboot)
 }
 
@@ -334,7 +327,7 @@ fn load_zbi() -> impl AsRef<[u8]> {
 
     #[cfg(not(feature = "libos"))]
     {
-        zircon_loader::zircon::embedded_zbi()
+        loader::zircon::embedded_zbi()
     }
 }
 
@@ -361,14 +354,14 @@ pub extern "Rust" fn secondary_core_init() -> ! {
 fn wait_for_exit(proc: Option<Arc<Process>>, fuchsia_userboot: bool) -> ! {
     let exit_code = if let Some(proc) = proc {
         let future = async move {
-            use zircon_object::object::Signal;
+            use object::kobject::Signal;
             if fuchsia_userboot {
                 // Fuchsia semantics: userboot exiting after handing off
                 // to the next program is normal — the system lives as
                 // long as the root job has children. Wait for the root
                 // job to become empty (JOB_NO_CHILDREN) instead of for
                 // the first process to exit.
-                let job: Arc<dyn KernelObject> = zircon_object::task::Job::root();
+                let job: Arc<dyn KernelObject> = object::task::Job::root();
                 job.wait_signal(Signal::JOB_NO_CHILDREN).await;
                 // Report userboot's own exit status: after a normal
                 // handoff it exited 0 long ago; a nonzero code means
@@ -430,7 +423,7 @@ fn run_builtin_tests() -> ! {
     // handler defers — without the drain task the packets never land.
     handler::spawn_interrupt_drain();
     let future = async {
-        zircon_tests::run_all().await;
+        tests::run_all().await;
         0i32
     };
     let exit_code = hal_impl::run_executor(future);
@@ -506,7 +499,7 @@ fn parse_cmdline_value<'a>(cmdline: &'a str, key: &str) -> Option<&'a str> {
 fn apply_channel_cmdline(cmdline: &str) {
     if let Some(v) = parse_cmdline_value(cmdline, "channel.max_pending_msgs") {
         match v.parse::<usize>() {
-            Ok(n) => match zircon_object::ipc::set_max_pending_msgs(n) {
+            Ok(n) => match object::ipc::set_max_pending_msgs(n) {
                 // warn (not info): test lanes run LOG=warn, and this
                 // override's presence/absence must be visible in the
                 // boot log to verify the knob took effect.

@@ -47,7 +47,7 @@ pub use common::vm::{clear_active_page_table, set_active_page_table, switch_to_k
 pub use common::{addr, console, context, defs::*, ipi::*, user};
 pub use config::KernelConfig;
 // #1048: the timer-entry handle shared by the bare-metal and libos
-// backends; zircon-object's Timer stores it to cancel replaced/
+// backends; object's Timer stores it to cancel replaced/
 // cancelled deadlines.
 pub use imp::{
     boot::{primary_init, primary_init_early, secondary_init},

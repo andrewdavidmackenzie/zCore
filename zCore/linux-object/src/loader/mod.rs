@@ -5,9 +5,9 @@ use {
     crate::error::LxResult,
     crate::fs::INodeExt,
     alloc::{collections::BTreeMap, string::String, sync::Arc, vec::Vec},
+    object::{util::elf_loader::*, vm::*, ZxError},
     xmas_elf::ElfFile,
     zcore_fs::vfs::INode,
-    zircon_object::{util::elf_loader::*, vm::*, ZxError},
 };
 
 mod proc_init_info;

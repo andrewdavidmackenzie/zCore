@@ -33,9 +33,9 @@ jobs:
     # labels (hosted or self-hosted). Non-shared labels (e.g.
     # ubuntu-24.04-arm) pass through unchanged.
     runs-on: ${{ (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository) && (matrix.os == 'macos-latest' && 'macos-26' || matrix.os == 'ubuntu-latest' && 'ubuntu-24.04' || matrix.os) || matrix.os }}
-    # Runs the same `make host-tests` as pre-push: xtask, zircon-abi,
-    # executor, the vfs crates, drivers, zircon-object, hal-impl and
-    # zircon-tests.
+    # Runs the same `make host-tests` as pre-push: xtask, abi,
+    # executor, the vfs crates, drivers, object, hal-impl and
+    # tests.
     # Host-arch matrix: libos/host-mode code paths are
     # cfg(target_arch)-dependent, so both x86_64 and arm64 Linux
     # hosts run the suite (plus macOS for host-mode on macOS).
@@ -474,7 +474,7 @@ jobs:
         if: runner.os == 'macOS'
         run: brew install qemu
 
-      - name: Build and run Rust zircon-tests (kernel mode)
+      - name: Build and run Rust tests (kernel mode)
         run: make rust-tests RUST_TESTS_ARCH=${{ matrix.arch }}
 
       # TODO: petal vmar_test needs rootfs infrastructure (#817)

@@ -58,7 +58,7 @@ pub fn try_rootfs() -> Option<alloc::sync::Arc<dyn zcore_fs::vfs::FileSystem>> {
 
 /// Read a file from the rootfs by path.
 ///
-/// Registered at boot via [`zircon_object::task::spawn::set_rootfs_reader`]
+/// Registered at boot via [`object::task::spawn::set_rootfs_reader`]
 /// so that zircon-syscall can read ELF binaries and shared libraries
 /// for process creation and dynamic linking.
 ///

@@ -678,7 +678,7 @@ pub fn build_petal_zbi(arch: Arch, bin_name: &str) -> PathBuf {
     );
 
     let bootfs_name = format!("bin/{}", bin_name);
-    let zbi_data = zircon_abi::zbi::build_test_zbi(bootfs_name.as_bytes(), &elf_data);
+    let zbi_data = abi::zbi::build_test_zbi(bootfs_name.as_bytes(), &elf_data);
 
     let out_dir = petal_output_dir(arch);
     std::fs::create_dir_all(&out_dir).unwrap();

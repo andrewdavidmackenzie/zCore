@@ -14,8 +14,8 @@ use hal_impl::interrupt::{intr_off, intr_on};
 use linux_object::fs::{vfs::FileSystem, INodeExt};
 use linux_object::thread::{CurrentThreadExt, ThreadExt};
 use linux_object::{loader::LinuxElfLoader, process::ProcessExt};
-use zircon_object::task::{CurrentThread, Job, Process, Thread, ThreadState};
-use zircon_object::{object::KernelObject, vm::USER_STACK_PAGES, ZxError, ZxResult};
+use object::task::{CurrentThread, Job, Process, Thread, ThreadState};
+use object::{kobject::KernelObject, vm::USER_STACK_PAGES, ZxError, ZxResult};
 
 /// Global rootfs reference, set at boot by `run()` or `init_spawn()`.
 /// Used by `spawn_linux_process()` to create new Linux processes.
@@ -25,10 +25,10 @@ static LINUX_ROOTFS: Once<Arc<dyn FileSystem>> = Once::new();
 ///
 /// Called once during boot (from `run()` or explicitly). After this,
 /// Zircon syscalls like `debug_exec` can spawn Linux processes via
-/// `zircon_object::task::spawn::spawn_linux()`.
+/// `object::task::spawn::spawn_linux()`.
 pub fn init_spawn(rootfs: Arc<dyn FileSystem>) {
     LINUX_ROOTFS.call_once(|| rootfs);
-    zircon_object::task::spawn::set_linux_spawn_fn(spawn_linux_process);
+    object::task::spawn::set_linux_spawn_fn(spawn_linux_process);
 }
 
 /// Spawn a Linux process from ELF data.

@@ -196,7 +196,7 @@ impl BuildConfig {
 
         // Zircon is always the base — build userstart and petal ZBI
         // unless already provided via environment.
-        // Skip on riscv64: zircon-abi has compile_error! for 8-arg syscalls.
+        // Skip on riscv64: abi has compile_error! for 8-arg syscalls.
         if !matches!(arch, Arch::Riscv64) {
             if selection.product.rootfs_contents == "fuchsia" {
                 // Fuchsia userspace (issue #523): embed the artifacts

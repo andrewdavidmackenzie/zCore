@@ -22,8 +22,8 @@ use lock::{IrqLock, IrqLockGuard};
 use spin::Mutex as SpinMutex;
 use zcore_fs::vfs::{FileSystem, INode};
 
-use zircon_object::{
-    object::{KernelObject, KoID, Observe, Signal, SignalHandler},
+use object::{
+    kobject::{KernelObject, KoID, Observe, Signal, SignalHandler},
     signal::Futex,
     task::{Job, Process, Status},
     ZxResult,
@@ -47,10 +47,8 @@ impl ProcessExt for Process {
         // Linux processes need a VMAR starting at address 0 so non-PIE
         // ELF binaries are loaded at their intended virtual addresses.
         // Fuchsia processes use USER_ASPACE_BASE (0x200000) for Scudo.
-        let vmar = zircon_object::vm::VmAddressRegion::new_root_at(
-            0,
-            (1usize << 47) - zircon_object::vm::PAGE_SIZE,
-        );
+        let vmar =
+            object::vm::VmAddressRegion::new_root_at(0, (1usize << 47) - object::vm::PAGE_SIZE);
         Process::create_with_vmar(job, "root", linux_proc, vmar)
     }
 
@@ -89,10 +87,8 @@ impl ProcessExt for Process {
             }),
         };
         // Linux child processes need a VMAR at address 0 (same as parent).
-        let vmar = zircon_object::vm::VmAddressRegion::new_root_at(
-            0,
-            (1usize << 47) - zircon_object::vm::PAGE_SIZE,
-        );
+        let vmar =
+            object::vm::VmAddressRegion::new_root_at(0, (1usize << 47) - object::vm::PAGE_SIZE);
         let new_proc = Process::create_with_vmar(&parent.job(), "", new_linux_proc, vmar)?;
         linux_parent_inner
             .children
@@ -137,7 +133,7 @@ pub async fn wait_child(
     proc: &Arc<Process>,
     pid: KoID,
     nonblock: bool,
-    thread: &zircon_object::task::Thread,
+    thread: &object::task::Thread,
 ) -> LxResult<ExitCode> {
     let proc_obj: Arc<dyn KernelObject> = proc.clone();
     loop {
@@ -173,7 +169,7 @@ pub async fn wait_child(
 pub async fn wait_child_any(
     proc: &Arc<Process>,
     nonblock: bool,
-    thread: &zircon_object::task::Thread,
+    thread: &object::task::Thread,
 ) -> LxResult<(KoID, ExitCode)> {
     let proc_obj: Arc<dyn KernelObject> = proc.clone();
     loop {
@@ -215,7 +211,7 @@ pub async fn wait_child_any(
 /// `insert_signal()` can wake us for EINTR.
 async fn wait_for_sigchld_or_signal(
     proc_obj: &Arc<dyn KernelObject>,
-    thread: &zircon_object::task::Thread,
+    thread: &object::task::Thread,
 ) -> LxResult<()> {
     use alloc::boxed::Box;
     use core::future::{poll_fn, Future};
@@ -1114,8 +1110,7 @@ impl LinuxProcess {
                 let tids = proc.thread_ids();
                 for tid in tids {
                     if let Ok(thread_obj) = proc.get_child(tid) {
-                        if let Ok(thread) = thread_obj.downcast_arc::<zircon_object::task::Thread>()
-                        {
+                        if let Ok(thread) = thread_obj.downcast_arc::<object::task::Thread>() {
                             let mut thread_linux = thread.lock_linux();
                             if !thread_linux.signal_mask.contains(LinuxSignal::SIGALRM) {
                                 thread_linux.insert_signal(LinuxSignal::SIGALRM);
@@ -1299,9 +1294,7 @@ impl LinuxProcess {
                     let tids = proc.thread_ids();
                     for tid in tids {
                         if let Ok(thread_obj) = proc.get_child(tid) {
-                            if let Ok(thread) =
-                                thread_obj.downcast_arc::<zircon_object::task::Thread>()
-                            {
+                            if let Ok(thread) = thread_obj.downcast_arc::<object::task::Thread>() {
                                 let mut thread_linux = thread.lock_linux();
                                 if !thread_linux.signal_mask.contains(signal) {
                                     thread_linux.insert_signal(signal);

@@ -12,13 +12,13 @@
 #![no_std]
 #![no_main]
 
+use abi::consts::*;
+use abi::errors::*;
+use abi::processargs::*;
+use abi::raw::*;
+use abi::zbi;
 use core::panic::PanicInfo;
 use zerocopy::IntoBytes;
-use zircon_abi::consts::*;
-use zircon_abi::errors::*;
-use zircon_abi::processargs::*;
-use zircon_abi::syscall::*;
-use zircon_abi::zbi;
 
 /// Maximum number of handles we expect from the bootstrap message.
 const MAX_HANDLES: usize = 16;
@@ -28,7 +28,7 @@ const VDSO_DATA_OFFSET: usize = 0x7000;
 
 /// Get the system page size at runtime via syscall.
 fn page_size() -> usize {
-    zircon_abi::syscall::zx_system_get_page_size()
+    abi::raw::zx_system_get_page_size()
 }
 
 /// Debug print helper.

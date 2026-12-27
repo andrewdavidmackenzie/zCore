@@ -4,7 +4,7 @@ use alloc::vec::Vec;
 
 use crate::handle::RawHandle;
 use crate::{impl_handle_based, Handle, HandleBased, Status};
-use zircon_abi::raw;
+use abi::raw;
 
 /// A Zircon channel endpoint.
 ///
@@ -37,12 +37,7 @@ impl Channel {
         // raw value leaves an invalid Handle whose drop is a no-op (the
         // kernel consumed them).
         let raws: Vec<RawHandle> = handles.iter_mut().map(|h| h.take()).collect();
-        Status::ok(raw::zx_channel_write(
-            self.raw_handle(),
-            0,
-            bytes,
-            &raws,
-        ))
+        Status::ok(raw::zx_channel_write(self.raw_handle(), 0, bytes, &raws))
     }
 
     /// Write a message (bytes only, no handles) to the channel.

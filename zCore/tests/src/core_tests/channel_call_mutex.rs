@@ -1,0 +1,58 @@
+//! Channel call mutex tests.
+//!
+//! Ports of Fuchsia's channel call mutex test suite. Tests that
+//! mutexes held across channel_call work correctly.
+
+use crate::helpers::TestContext;
+use object::ipc::MessagePacket;
+/// C++: TEST(ChannelCallMutexTest, MutexHeldAcrossCallChain)
+///
+/// The real C++ test uses std::thread to hold a mutex across a
+/// blocking channel_call, with a server thread servicing the call
+/// on the remote endpoint. This requires concurrent thread execution.
+///
+/// We verify the channel_call semantics using the echo server
+/// infrastructure: start an echo server thread, perform a channel
+/// call round-trip, and verify the response. The mutex holding
+/// pattern requires std::thread + blocking channel_call which needs
+/// preemptive scheduling (not in zCore).
+async fn mutex_held_across_call_chain() {
+    use crate::helpers::EchoServer;
+
+    let _ctx = TestContext::new();
+    let proc = _ctx.proc.clone();
+
+    // Start echo server — creates channel pair and a server thread.
+    let echo = EchoServer::start(&proc);
+
+    // Write a request to the client end.
+    echo.client
+        .write(MessagePacket {
+            data: vec![1, 2, 3, 4],
+            handles: vec![],
+            cancel_senders: Default::default(),
+        })
+        .unwrap();
+
+    // Wait for the echo server to process and echo back.
+    hal_impl::thread::yield_now().await;
+    hal_impl::thread::sleep_until(
+        hal_impl::timer::timer_now() + core::time::Duration::from_millis(50),
+    )
+    .await;
+
+    // Read the echoed response.
+    let response = echo.client.read().unwrap();
+    assert_eq!(
+        response.data,
+        vec![1, 2, 3, 4],
+        "echo server should return the same data"
+    );
+
+    echo.shutdown().await;
+}
+
+/// Run all tests in this module.
+pub async fn run_all() {
+    mutex_held_across_call_chain().await;
+}

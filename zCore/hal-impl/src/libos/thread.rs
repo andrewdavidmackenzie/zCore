@@ -4,7 +4,7 @@
 //! async-std executor's thread pool outlives the test binary's
 //! static teardown (~1/3 of runs crash in ConcurrentQueue<TimerOp>::pop
 //! or similar after the test summary — issue #873, same class as
-//! #852's zircon-object variant). A plain OS thread avoids that
+//! #852's object variant). A plain OS thread avoids that
 //! entirely: the OS reclaims everything at process exit.
 
 use alloc::sync::Arc;

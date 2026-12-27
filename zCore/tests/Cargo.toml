@@ -1,0 +1,36 @@
+[package]
+name = "tests"
+version = "0.1.0"
+edition = "2021"
+description = "Rust-native Zircon syscall test suite (no_std)"
+
+# Run tests: cargo test -p tests
+# Bare-metal: compiled as a library dependency of the kernel.
+
+[features]
+default = ["host"]
+# host: enable host-mode HAL backend and separate address spaces.
+host = [
+    "object/aspace-separate",
+    "hal-impl/libos",
+]
+## Forward object's invariant asserts (#888/#893): test code
+## gates its check_invariants sweep calls on this.
+invariant-checks = ["object/invariant-checks"]
+
+
+[dependencies]
+object = { path = "../object", default-features = false, features = ["testing", "elf"] }
+syscall = { path = "../syscall", default-features = false }
+hal-impl = { path = "../hal-impl", default-features = false }
+lock = { path = "../lock" }
+log = "0.4"
+executor = { path = "../executor" }
+spin = "0.9"
+xmas-elf = "0.7"
+
+[package.metadata.cargo-all-features]
+skip_package = true
+
+[lints]
+workspace = true

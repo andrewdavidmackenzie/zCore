@@ -7,9 +7,9 @@ use hal::scheme::display::{ColorFormat, DisplayInfo};
 use hal::DisplayScheme;
 use hal::PhysAddr;
 use hal_impl::vm::{GenericPageTable, PageTable};
+use object::vm::{page_aligned, pages, VmObject};
 use zcore_devfs::DevFS;
 use zcore_fs::vfs::*;
-use zircon_object::vm::{page_aligned, pages, VmObject};
 
 use crate::error::{LxError, LxResult};
 

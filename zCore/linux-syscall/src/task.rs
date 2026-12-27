@@ -11,7 +11,7 @@ use hal::UserContextField;
 use linux_object::thread::{CurrentThreadExt, RobustList, ThreadExt};
 use linux_object::time::TimeSpec;
 use linux_object::{fs::INodeExt, loader::LinuxElfLoader};
-use zircon_object::vm::USER_STACK_PAGES;
+use object::vm::USER_STACK_PAGES;
 
 /// Syscalls for process.
 ///
@@ -324,15 +324,15 @@ impl Syscall<'_> {
         let data = inode.read_as_vec()?;
 
         // Detect flavour from ELF header.
-        let flavour = zircon_object::task::Flavour::from_elf(&data);
-        if flavour == zircon_object::task::Flavour::Zircon {
+        let flavour = object::task::Flavour::from_elf(&data);
+        if flavour == object::task::Flavour::Zircon {
             debug!(
                 "execve: {:?} is a Zircon binary — cross-flavour spawn",
                 path
             );
             // Spawn via the globally registered Zircon spawn config.
             let job = self.zircon_process().job();
-            match zircon_object::task::spawn::spawn_zircon(&job, &path, &data) {
+            match object::task::spawn::spawn_zircon(&job, &path, &data) {
                 Some(Ok(zircon_proc)) => {
                     debug!("Zircon process '{}' spawned successfully", path);
                     // Wait for the Zircon process to finish before
@@ -452,7 +452,7 @@ impl Syscall<'_> {
     pub fn sys_exit_group(&mut self, exit_code: i32) -> SysResult {
         debug!("exit_group: code={}", exit_code);
         let proc = self.zircon_process();
-        zircon_object::task::Process::exit(proc, exit_code as i64);
+        object::task::Process::exit(proc, exit_code as i64);
         Err(LxError::ENOSYS)
     }
 

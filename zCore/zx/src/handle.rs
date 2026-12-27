@@ -1,8 +1,8 @@
 //! RAII handle types.
 
 use crate::Status;
-use zircon_abi::consts::ZxHandle;
-use zircon_abi::raw;
+use abi::consts::ZxHandle;
+use abi::raw;
 
 /// A raw handle value (0 = invalid).
 pub type RawHandle = ZxHandle;

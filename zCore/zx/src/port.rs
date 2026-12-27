@@ -2,8 +2,8 @@
 
 use crate::handle::RawHandle;
 use crate::{impl_handle_based, Handle, HandleBased, Status};
-use zircon_abi::raw;
-use zircon_abi::types::PortPacket;
+use abi::raw;
+use abi::types::PortPacket;
 
 /// A Zircon port object for receiving asynchronous notifications.
 #[derive(Debug)]
@@ -23,11 +23,7 @@ impl Port {
     /// Blocks until a packet is available or the deadline expires.
     pub fn wait(&self, deadline: i64) -> Result<PortPacket, Status> {
         let mut packet = PortPacket::default();
-        Status::ok(raw::zx_port_wait(
-            self.raw_handle(),
-            deadline,
-            &mut packet,
-        ))?;
+        Status::ok(raw::zx_port_wait(self.raw_handle(), deadline, &mut packet))?;
         Ok(packet)
     }
 

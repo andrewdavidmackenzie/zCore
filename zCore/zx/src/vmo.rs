@@ -2,7 +2,7 @@
 
 use crate::handle::RawHandle;
 use crate::{impl_handle_based, Handle, HandleBased, Status};
-use zircon_abi::raw;
+use abi::raw;
 
 /// A Zircon Virtual Memory Object.
 ///

@@ -2,7 +2,7 @@
 name = "zx"
 version = "0.1.0"
 edition = "2021"
-description = "Safe Rust bindings for Zircon kernel objects, layered on zircon-abi"
+description = "Safe Rust bindings for Zircon kernel objects, layered on abi"
 license = "MIT"
 
 [package.metadata.cargo-all-features]
@@ -10,7 +10,7 @@ license = "MIT"
 skip_package = true
 
 [dependencies]
-zircon-abi = { path = "../zircon-abi", features = ["userspace"] }
+abi = { path = "../abi", features = ["userspace"] }
 
 [lints]
 workspace = true

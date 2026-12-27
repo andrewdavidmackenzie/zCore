@@ -22,9 +22,9 @@ use core::future::Future;
 use core::pin::Pin;
 use core::task::{Context, Poll};
 use lock::IrqLock;
+use object::impl_kobject;
+use object::kobject::*;
 use zcore_fs::vfs::PollStatus;
-use zircon_object::impl_kobject;
-use zircon_object::object::*;
 
 use crate::error::{LxError, LxResult};
 

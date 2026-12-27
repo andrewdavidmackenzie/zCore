@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 #
-# Run built-in Rust zircon-tests on bare-metal QEMU.
+# Run built-in Rust tests on bare-metal QEMU.
 #
 # Usage: tools/scripts/rust-tests-qemu.sh <arch> [product.board]
 #   arch: aarch64, x86_64, riscv64
@@ -109,7 +109,7 @@ case "$ARCH" in
     ;;
 esac
 
-echo "==> Running Rust zircon-tests on $ARCH QEMU (timeout=${TIMEOUT}s, cores=$CORES)..."
+echo "==> Running Rust tests on $ARCH QEMU (timeout=${TIMEOUT}s, cores=$CORES)..."
 
 # Run QEMU, capture output, look for pass/fail markers.
 LOG=$(mktemp /tmp/rust-tests-XXXXXX.log)
@@ -134,10 +134,10 @@ if [ -n "$TIMEOUT_CMD" ]; then
 fi
 
 if grep -q "All tests passed" "$LOG"; then
-  echo "PASS: Rust zircon-tests passed on $ARCH"
+  echo "PASS: Rust tests passed on $ARCH"
   exit 0
 else
-  echo "FAIL: Rust zircon-tests did not complete on $ARCH"
+  echo "FAIL: Rust tests did not complete on $ARCH"
   echo "--- Full QEMU serial output ($ARCH) ---"
   cat "$LOG"
   echo "--- End serial output ---"

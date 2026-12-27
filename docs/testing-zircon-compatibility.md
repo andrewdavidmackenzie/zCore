@@ -61,7 +61,7 @@ ZCORE_CMDLINE="LOG=warn ROOTPROC=/bin/core-tests-standalone" cargo bin -m qemu-x
 
 ## How the vDSO works
 
-The vDSO (`libzircon.so`) is generated in pure Rust by `zircon-loader/build.rs`.
+The vDSO (`libzircon.so`) is generated in pure Rust by `loader/build.rs`.
 It is a minimal ELF shared library containing:
 
 - **Syscall trampolines** for all 231 syscalls: `mov %rcx,%r10; mov $NUM,%eax; syscall; ret`

@@ -5,7 +5,7 @@
 //! resource handle with root access.
 
 use crate::handle::RawHandle;
-use zircon_abi::raw;
+use abi::raw;
 
 /// Write bytes to the serial console.
 pub fn write(data: &[u8]) {

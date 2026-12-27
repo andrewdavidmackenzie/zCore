@@ -106,7 +106,7 @@ fn set_get_property_name() {
         zx::debug_write(b"FAIL: no bootstrap\n");
         zx::Process::exit(1);
     });
-    let proc_h = bootstrap.find(zircon_abi::processargs::PA_PROC_SELF);
+    let proc_h = bootstrap.find(abi::processargs::PA_PROC_SELF);
     if proc_h == 0 {
         zx::debug_write(b"  SKIP: no PA_PROC_SELF\n");
         return;

@@ -94,7 +94,7 @@ pub fn main() {
         Some(b) => b,
         None => fail(b"no bootstrap"),
     };
-    let root_vmar = bootstrap.find(zircon_abi::processargs::PA_VMAR_ROOT);
+    let root_vmar = bootstrap.find(abi::processargs::PA_VMAR_ROOT);
     if root_vmar == 0 {
         fail(b"no root VMAR");
     }
