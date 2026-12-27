@@ -14,10 +14,20 @@ set -euo pipefail
 
 CONFIG="${1:-busybox.qemu-riscv64}"
 BOARD="${CONFIG##*.}"
+# #1101 review: this script never defines ARCH (the callers pass only
+# the selection); the accel helper needs it.
+ARCH="riscv64"
 
 # Read core count from board config
 source "$(dirname "$0")/get-target-cores.sh"
 CORES=$(get_target_cores "$BOARD")
+
+# Auto-detect KVM/HVF acceleration (falls back to TCG; CI runners
+# without /dev/kvm get TCG — identical to the previous behavior).
+# #1101: request acceleration instead of silently running TCG.
+QEMU_ACCEL_CPU=""
+source "$(dirname "$0")/qemu-accel.sh" "$ARCH"
+accel_banner
 
 TIMEOUT=30
 
@@ -40,6 +50,7 @@ echo "==> Booting riscv64 in QEMU..."
 OUTPUT=$(mktemp)
 
 qemu-system-riscv64 \
+  $QEMU_ACCEL \
   -m 2G -smp "$CORES" -display none -no-reboot -nographic \
   -machine virt -bios default \
   -serial mon:stdio \

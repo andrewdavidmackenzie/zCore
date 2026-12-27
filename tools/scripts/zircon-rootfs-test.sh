@@ -22,14 +22,28 @@ TIMEOUT=30
 source "$(dirname "$0")/get-target-cores.sh"
 CORES=$(get_target_cores "$BOARD")
 
+# Auto-detect KVM/HVF acceleration (falls back to TCG; CI runners
+# without /dev/kvm get TCG — identical to the previous behavior).
+# #1101: request acceleration instead of silently running TCG.
+QEMU_ACCEL_CPU=""
+source "$(dirname "$0")/qemu-accel.sh" "$ARCH"
+accel_banner
+
+if [ -n "${QEMU_ACCEL_CPU:-}" ]; then
+  CPU_ARG=(-cpu "$QEMU_ACCEL_CPU")
+else
+  CPU_ARG=(-cpu cortex-a72)
+fi
+
 case "$ARCH" in
   aarch64)
     RUST_TARGET="aarch64-unknown-none-softfloat"
     KERNEL="target/${CONFIG}/release/kernel.bin"
     QEMU_BASE_CMD=(
       qemu-system-aarch64
+      $QEMU_ACCEL
       -m 2G -display none -no-reboot -nographic
-      -machine virt -cpu cortex-a72 -smp "$CORES"
+      -machine virt "${CPU_ARG[@]}" -smp "$CORES"
       -serial mon:stdio
     )
     ;;

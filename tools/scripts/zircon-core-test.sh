@@ -19,6 +19,13 @@ ARCH="x86_64"
 # Read core count from board config
 source "$(dirname "$0")/get-target-cores.sh"
 CORES=$(get_target_cores "qemu-$ARCH")
+
+# Auto-detect KVM/HVF acceleration (falls back to TCG; CI runners
+# without /dev/kvm get TCG — identical to the previous behavior).
+# #1101: request acceleration instead of silently running TCG.
+QEMU_ACCEL_CPU=""
+source "$(dirname "$0")/qemu-accel.sh" "$ARCH"
+accel_banner
 CONFIG="core-tests.qemu-$ARCH"
 PREBUILT_DIR="prebuilt/zircon-test/x86_64"
 ROOTFS_DIR="target/rootfs/core-tests/$ARCH"
@@ -84,6 +91,7 @@ OUTPUT="$TMPDIR_QEMU/output"
 touch "$OUTPUT"
 
 qemu-system-x86_64 \
+  $QEMU_ACCEL \
     -m 4G -display none -no-reboot -nographic \
     -machine q35 -smp "$CORES" -cpu qemu64,+rdrand,+rdtscp,+sse3,+ssse3,+sse4.1,+sse4.2,+popcnt,+cx16 \
     -serial mon:stdio \

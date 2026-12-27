@@ -35,6 +35,23 @@ PRODUCT="${1:-core}"
 SECONDS_BUDGET="${2:-300}"
 REPO_ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 ARCH="${D2_ARCH:-x86_64}"
+
+# #1101: request the best available acceleration (KVM/HVF when the
+# host has it; TCG otherwise). QEMU_ACCEL=none forces TCG for
+# timing-sensitive runs; D2_ACCEL=<flags> overrides entirely.
+if [ -z "${D2_ACCEL:-}" ]; then
+    # qemu-accel.sh enables errexit/pipefail for its own body; this
+    # script previously ran with only nounset, so restore its options
+    # after sourcing (a failed `kill` on an early QEMU exit must not
+    # abort before the markers are printed).
+    set +e
+    set +o pipefail 2>/dev/null || true
+    QEMU_ACCEL_CPU=""
+    # shellcheck source=tools/scripts/qemu-accel.sh
+    . "$REPO_ROOT/tools/scripts/qemu-accel.sh" "$ARCH"
+    accel_banner
+    D2_ACCEL="$QEMU_ACCEL"
+fi
 case "$ARCH" in
     x86_64|aarch64) ;;
     *)
@@ -121,7 +138,7 @@ if [ "$ARCH" = x86_64 ]; then
     # shellcheck source=tools/scripts/find-ovmf.sh
     . "$REPO_ROOT/tools/scripts/find-ovmf.sh"
     OVMF="$(find_ovmf)"
-    qemu-system-x86_64 -m "${D2_MEM:-2G}" -no-reboot -display none -nographic \
+    qemu-system-x86_64 $D2_ACCEL -m "${D2_MEM:-2G}" -no-reboot -display none -nographic \
         -monitor none -smp "${D2_SMP:-4}" -machine q35 -cpu Skylake-Client,-check \
         -serial "file:$LOG" \
         -drive if=pflash,format=raw,readonly=on,file="$OVMF" \
@@ -131,9 +148,10 @@ if [ "$ARCH" = x86_64 ]; then
         "${NET_ARGS[@]}" "${GPU_ARGS[@]}" \
         < /dev/null >"$LOG_DIR/$PRODUCT.qemu" 2>&1 &
 else
-    qemu-system-aarch64 -m "${D2_MEM:-2G}" -no-reboot -display none \
+    qemu-system-aarch64 $D2_ACCEL -m "${D2_MEM:-2G}" -no-reboot -display none \
         -monitor none -smp "${D2_SMP:-4}" \
-        -machine "virt,highmem-ecam=off" -cpu cortex-a72 \
+        -machine "virt,highmem-ecam=off" \
+        -cpu "${D2_CPU:-${QEMU_ACCEL_CPU:-cortex-a72}}" \
         -kernel "$KERNEL" -initrd "$ART/fuchsia.zbi" \
         -serial "file:$LOG" \
         -drive if=none,id=sysd,"file=$DISK",format=raw \
