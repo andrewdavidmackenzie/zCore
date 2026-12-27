@@ -18,25 +18,25 @@ doc = false
 [features]
 # Print colorless logs
 colorless-log = []
-# Bare-metal test kernel: runs the zircon-tests suite instead of a
-# user-space root process. Enables zircon-object's invariant asserts
+# Bare-metal test kernel: runs the tests suite instead of a
+# user-space root process. Enables object's invariant asserts
 # (inv!, #888) so the suite checks them.
-baremetal-test = ["dep:zircon-tests", "zircon-tests/invariant-checks"]
+baremetal-test = ["dep:tests", "tests/invariant-checks"]
 sched-fair = ["executor/sched-fair"]
 
 
 # --- Flavour ---
 # Zircon is the base flavour (always enabled).
 # Linux is additive — adds Linux syscall emulation on top of Zircon.
-linux = ["linux-loader", "linux-object", "zircon-object/linux"]
+linux = ["linux-loader", "linux-object", "object/linux"]
 # Dynamic linking — enables Fuchsia-style dynamic linking via ld.so.1.
 # Needed for running dynamically-linked binaries like core-tests-standalone.
 # Without this, all binaries are treated as statically linked.
-dynamic-linking = ["zircon-loader/dynamic-linking"]
+dynamic-linking = ["loader/dynamic-linking"]
 libos = [
   "hal-impl/libos",
   "linux-loader?/libos",
-  "zircon-loader/libos",
+  "loader/libos",
   "async-std",
   "chrono",
   "nix",
@@ -74,15 +74,15 @@ log = "0.4"
 cfg-if = "1.0"
 spin = "0.9.4"
 hal-impl = { path = "../hal-impl", default-features = false }
-zircon-object = { path = "../zircon-object" }
-zircon-loader = { path = "../zircon-loader" }
+object = { path = "../object" }
+loader = { path = "../loader" }
 linux-loader = { path = "../linux-loader", optional = true }
 linux-object = { path = "../linux-object", optional = true }
 
 executor = { path = "../executor" }
 zcore-fs = { path = "../vfs/zcore-fs" }
 zcore-sfs = { path = "../vfs/zcore-sfs" }
-zircon-tests = { path = "../zircon-tests", default-features = false, optional = true }
+tests = { path = "../tests", default-features = false, optional = true }
 
 # LibOS mode
 [target.'cfg(not(target_os = "none"))'.dependencies]

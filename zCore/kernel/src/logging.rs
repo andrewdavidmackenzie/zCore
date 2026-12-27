@@ -1,7 +1,7 @@
 use cfg_if::cfg_if;
 use log::{self, Level, LevelFilter, Log, Metadata, Record};
-use zircon_object::object::KernelObject;
-use zircon_object::task::Thread;
+use object::kobject::KernelObject;
+use object::task::Thread;
 
 /// Initialize logging with the given log level filter.
 pub fn init(level: LevelFilter) {

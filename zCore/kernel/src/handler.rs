@@ -2,8 +2,8 @@ use alloc::sync::Arc;
 use core::sync::atomic::{AtomicUsize, Ordering};
 use core::time::Duration;
 use hal_impl::{KernelHandler, KernelTrapInfo, KernelTrapOutcome, MMUFlags, PhysAddr};
-use zircon_object::object::KernelObject;
-use zircon_object::task::{Process, Task, Thread, TASK_RETCODE_EXCEPTION_KILL};
+use object::kobject::KernelObject;
+use object::task::{Process, Task, Thread, TASK_RETCODE_EXCEPTION_KILL};
 
 pub struct ZcoreKernelHandler;
 
@@ -113,7 +113,7 @@ impl KernelHandler for ZcoreKernelHandler {
         match vmar.handle_page_fault(fault_vaddr, access_flags) {
             Ok(()) => true,
             Err(err) => {
-                use zircon_object::ZxError;
+                use object::ZxError;
                 if access_flags.contains(MMUFlags::USER) {
                     // User-mode page faults: do NOT kill the process here.
                     // The zircon-loader's handler_user_trap will see the
@@ -167,7 +167,7 @@ impl KernelHandler for ZcoreKernelHandler {
             let vmar = thread.proc().vmar();
             match vmar.handle_page_fault(fault_vaddr, access_flags) {
                 Ok(()) => true,
-                Err(zircon_object::ZxError::SHOULD_WAIT) => {
+                Err(object::ZxError::SHOULD_WAIT) => {
                     // Pager-backed page fault during kernel usercopy.
                     // Return false to let the guarded
                     // copy fail. Usercopy demand-paging requires
@@ -300,7 +300,7 @@ pub fn spawn_interrupt_drain() {
 
 async fn interrupt_drain_loop() {
     loop {
-        zircon_object::dev::drain_deferred_interrupts();
+        object::dev::drain_deferred_interrupts();
         // Poll at the natural timer-tick rate (10ms): keyboard-class
         // latency budget, and — critically — no EXTRA timer pressure.
         // A 1ms poll made the naive timer fire at 1kHz (100× the

@@ -1,6 +1,6 @@
 //! Zircon status code wrapper.
 
-use zircon_abi::errors::{ZxStatus, ZX_OK};
+use abi::errors::{ZxStatus, ZX_OK};
 
 /// A Zircon status code, used as the error type in `Result<T, Status>`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

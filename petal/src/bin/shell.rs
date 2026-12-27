@@ -16,7 +16,7 @@ use alloc::vec::Vec;
 use zerocopy::{FromBytes, IntoBytes};
 
 /// Bootstrap handle indices (must match userstart's forward order).
-use zircon_abi::processargs::{PA_JOB_DEFAULT, PA_RESOURCE};
+use abi::processargs::{PA_JOB_DEFAULT, PA_RESOURCE};
 #[allow(dead_code)]
 const H_ZBI_VMO: usize = 2;
 

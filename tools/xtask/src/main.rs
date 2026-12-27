@@ -576,7 +576,7 @@ fn unset_git_proxy(global: bool) {
 
 /// Checks code style and runs clippy on all code:
 ///   - workspace format check
-///   - host tools (xtask, zircon-abi)
+///   - host tools (xtask, abi)
 ///   - libos (busybox and petal products on the libos board)
 ///   - bare-metal kernel for each architecture and product
 ///     (busybox.qemu-<arch> and petal.qemu-<arch>)
@@ -590,7 +590,7 @@ fn check_style() {
 
     println!("==> Clippy: host tools (including tests)...");
     Cargo::clippy()
-        .args(["-p", "xtask", "-p", "zircon-abi"])
+        .args(["-p", "xtask", "-p", "abi"])
         .arg("--tests")
         .arg("--no-deps")
         .args(["--", "--deny", "warnings"])
@@ -627,7 +627,7 @@ fn check_style() {
     }
 
     println!("==> Clippy: bare-metal kernel (petal — zircon)...");
-    // riscv64 skipped: zircon-abi has compile_error! for 8-arg syscalls
+    // riscv64 skipped: abi has compile_error! for 8-arg syscalls
     // on riscv64, which blocks the userstart build needed for zircon clippy.
     for arch in [Arch::Aarch64, Arch::X86_64] {
         println!("    {}", arch.name());
@@ -644,7 +644,7 @@ fn check_style() {
     let userspace_targets = [
         ("aarch64", "aarch64-unknown-none-softfloat"),
         ("x86_64", "x86_64-unknown-none"),
-        // riscv64 skipped: zircon-abi has compile_error! for 8-arg
+        // riscv64 skipped: abi has compile_error! for 8-arg
         // syscalls on riscv64, which blocks petal clippy.
     ];
     for (name, target) in userspace_targets {
@@ -660,7 +660,7 @@ fn check_style() {
 
     println!("==> Clippy: test crates...");
     Cargo::clippy()
-        .args(["-p", "zircon-tests", "--tests", "--features", "host"])
+        .args(["-p", "tests", "--tests", "--features", "host"])
         .arg("--no-deps")
         .args(["--", "--deny", "warnings"])
         .invoke();
@@ -668,7 +668,7 @@ fn check_style() {
     Cargo::clippy()
         .args([
             "-p",
-            "zircon-object",
+            "object",
             "--tests",
             "--features",
             "libos,aspace-separate",
@@ -678,21 +678,21 @@ fn check_style() {
         .invoke();
 
     println!("==> Tests: host-buildable crates...");
-    // zircon-abi has no special feature requirements.
+    // abi has no special feature requirements.
     let output = std::process::Command::new("cargo")
-        .args(["test", "-p", "zircon-abi"])
+        .args(["test", "-p", "abi"])
         .output()
         .expect("failed to run cargo test");
     if !output.status.success() {
         eprintln!("{}", String::from_utf8_lossy(&output.stdout));
         eprintln!("{}", String::from_utf8_lossy(&output.stderr));
-        panic!("Tests failed (zircon-abi)");
+        panic!("Tests failed (abi)");
     }
     let output = std::process::Command::new("cargo")
         .args([
             "test",
             "-p",
-            "zircon-object",
+            "object",
             "--features",
             "libos,aspace-separate",
         ])
@@ -701,21 +701,21 @@ fn check_style() {
     if !output.status.success() {
         eprintln!("{}", String::from_utf8_lossy(&output.stdout));
         eprintln!("{}", String::from_utf8_lossy(&output.stderr));
-        panic!("zircon-object tests failed");
+        panic!("object tests failed");
     }
 
-    // zircon-tests are run in a separate CI step (test.yml) with
+    // tests are run in a separate CI step (test.yml) with
     // continue-on-error, since they include tests that intentionally
     // fail to expose kernel gaps. Clippy should not run them.
-    println!("==> Tests: zircon-tests (compile check only)...");
+    println!("==> Tests: tests (compile check only)...");
     let output = std::process::Command::new("cargo")
-        .args(["test", "-p", "zircon-tests", "--no-run"])
+        .args(["test", "-p", "tests", "--no-run"])
         .output()
-        .expect("failed to compile zircon-tests");
+        .expect("failed to compile tests");
     if !output.status.success() {
         eprintln!("{}", String::from_utf8_lossy(&output.stdout));
         eprintln!("{}", String::from_utf8_lossy(&output.stderr));
-        panic!("zircon-tests failed to compile");
+        panic!("tests failed to compile");
     }
 
     println!("==> Audit: core_tests ↔ C++ 1:1 correspondence...");

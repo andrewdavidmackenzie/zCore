@@ -1,7 +1,7 @@
 //! Linux error codes
 use core::fmt;
+use object::ZxError;
 use zcore_fs::vfs::FsError;
-use zircon_object::ZxError;
 
 /// Linux Result defination
 pub type LxResult<T = ()> = Result<T, LxError>;

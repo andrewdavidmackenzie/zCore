@@ -4,7 +4,7 @@ use crate::error::LxError;
 use crate::time::TimeSpec;
 use alloc::{collections::BTreeMap, sync::Arc, sync::Weak};
 use lock::{IrqLock, RwLock};
-use zircon_object::vm::*;
+use object::vm::*;
 
 static KEY2SHM: spin::Lazy<RwLock<BTreeMap<u32, Weak<IrqLock<ShmGuard>>>>> =
     spin::Lazy::new(|| RwLock::new(BTreeMap::new()));

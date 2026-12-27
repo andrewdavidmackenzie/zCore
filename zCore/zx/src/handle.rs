@@ -1,8 +1,8 @@
 //! RAII handle types.
 
 use crate::Status;
-use zircon_abi::consts::ZxHandle;
-use zircon_abi::syscall;
+use abi::consts::ZxHandle;
+use abi::raw;
 
 /// A raw handle value (0 = invalid).
 pub type RawHandle = ZxHandle;
@@ -62,7 +62,7 @@ impl Handle {
     /// Duplicate this handle with the given rights.
     pub fn duplicate(&self, rights: u32) -> Result<Handle, Status> {
         let mut out: RawHandle = 0;
-        Status::ok(syscall::zx_handle_duplicate(self.0, rights, &mut out))?;
+        Status::ok(raw::zx_handle_duplicate(self.0, rights, &mut out))?;
         Ok(Handle::from_syscall(out))
     }
 
@@ -71,7 +71,7 @@ impl Handle {
     pub fn replace(self, rights: u32) -> Result<Handle, Status> {
         let mut out: RawHandle = 0;
         let raw = self.into_raw();
-        Status::ok(syscall::zx_handle_replace(raw, rights, &mut out))?;
+        Status::ok(raw::zx_handle_replace(raw, rights, &mut out))?;
         Ok(Handle::from_syscall(out))
     }
 }
@@ -79,7 +79,7 @@ impl Handle {
 impl Drop for Handle {
     fn drop(&mut self) {
         if self.0 != 0 {
-            syscall::zx_handle_close(self.0);
+            raw::zx_handle_close(self.0);
         }
     }
 }

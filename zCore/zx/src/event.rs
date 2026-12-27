@@ -2,7 +2,7 @@
 
 use crate::handle::RawHandle;
 use crate::{impl_handle_based, Handle, Status};
-use zircon_abi::syscall;
+use abi::raw;
 
 /// A Zircon event object.
 #[derive(Debug)]
@@ -13,7 +13,7 @@ impl Event {
     /// Create a new event.
     pub fn create() -> Result<Event, Status> {
         let mut handle: RawHandle = 0;
-        Status::ok(syscall::zx_event_create(0, &mut handle))?;
+        Status::ok(raw::zx_event_create(0, &mut handle))?;
         Ok(Event(Handle::from_syscall(handle)))
     }
 }
@@ -28,7 +28,7 @@ impl EventPair {
     pub fn create() -> Result<(EventPair, EventPair), Status> {
         let mut h0: RawHandle = 0;
         let mut h1: RawHandle = 0;
-        Status::ok(syscall::zx_eventpair_create(0, &mut h0, &mut h1))?;
+        Status::ok(raw::zx_eventpair_create(0, &mut h0, &mut h1))?;
         Ok((
             EventPair(Handle::from_syscall(h0)),
             EventPair(Handle::from_syscall(h1)),

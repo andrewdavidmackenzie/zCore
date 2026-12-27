@@ -40,9 +40,9 @@ TEST_CONFIG := busybox.qemu-$(TEST_ARCH)
 # Workspace packages whose unit tests can run on the host. Everything
 # else is bare-metal only. `cargo test` at the workspace root would only
 # test `default-members` (xtask), so the host suites are selected
-# explicitly. zcore-fs needs its `std` feature; zircon-object, hal-impl
-# and zircon-tests are run separately below with the features they need.
-HOST_TEST_PKGS := xtask zircon-abi lock hal executor \
+# explicitly. zcore-fs needs its `std` feature; object, hal-impl
+# and tests are run separately below with the features they need.
+HOST_TEST_PKGS := xtask abi lock hal executor \
                   zcore-sfs zcore-ramfs zcore-mountfs zcore-devfs
 
 # Selection-derived artifact paths (keyed by the full selection).
@@ -689,12 +689,12 @@ host-tests:
 	cargo test -p zcore-fs --features std --no-fail-fast
 	@echo "==> drivers host tests (libos + mock-uart)..."
 	cargo test -p drivers --features libos,mock-uart --lib --no-fail-fast
-	@echo "==> zircon-object host tests (libos + aspace-separate)..."
-	cargo test -p zircon-object --features libos,aspace-separate,invariant-checks --no-fail-fast -- --test-threads=1
+	@echo "==> object host tests (libos + aspace-separate)..."
+	cargo test -p object --features libos,aspace-separate,invariant-checks --no-fail-fast -- --test-threads=1
 	@echo "==> hal-impl host tests (libos)..."
 	cargo test -p hal-impl --features libos --no-fail-fast
 	@echo "==> Zircon syscall tests (libos)..."
-	cargo test -p zircon-tests --no-fail-fast -- --test-threads=1
+	cargo test -p tests --no-fail-fast -- --test-threads=1
 
 # Compile-only coverage for every product/board/flavour. These need no
 # guest, so they run on any host.
@@ -748,8 +748,8 @@ test: style-checks build-checks host-tests host-qemu-tests
 # suites themselves is not a meaningful win).
 .NOTPARALLEL: test pre-push
 
-# ── Bare-metal Rust zircon-tests ─────────────────────────────────────
-# Build and run the Rust zircon-tests suite inside QEMU on bare-metal.
+# ── Bare-metal Rust tests ─────────────────────────────────────
+# Build and run the Rust tests suite inside QEMU on bare-metal.
 # The `rust-tests` product (configs/products/rust-tests.toml) adds the
 # `baremetal-test` feature: the kernel runs the suite instead of an
 # init process. Drivers and target spec come from the board.
@@ -773,7 +773,7 @@ rust-tests: rust-tests-build
 
 # ── Petal user-mode tests ──────────────────────────────────────────────
 # Run a single petal user-mode test binary in QEMU (the 66 syscall-layer
-# tests ported from zircon-tests; see configs/products + issue #706).
+# tests ported from tests; see configs/products + issue #706).
 # Usage: make petal-test BIN=counter-test [ARCH=aarch64|x86_64]
 petal-test:
 ifndef BIN

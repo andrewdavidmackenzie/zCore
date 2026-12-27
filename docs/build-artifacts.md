@@ -82,7 +82,7 @@ build artifacts: gitignored (under `target/`) and wiped by
 | (in target build dir)          | `syscall/`    |
 | SyscallType enum from          | `build.rs`    |
 | architecture .h.in files.      |               |
-| `zircon-syscall/src/consts.rs` | `zircon-`     |
+| `syscall/src/consts.rs` | `zircon-`     |
 | Zircon SyscallType enum        | `syscall/`    |
 | from zx-syscall-numbers.h.     | `build.rs`    |
 | Written into source tree.      |               |

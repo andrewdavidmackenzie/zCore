@@ -2,7 +2,7 @@ use super::*;
 use alloc::vec::Vec;
 use bitflags::*;
 use numeric_enum_macro::numeric_enum;
-use zircon_object::vm::*;
+use object::vm::*;
 
 pub use linux_object::ipc::*;
 

@@ -5,14 +5,14 @@ use alloc::{boxed::Box, string::String, sync::Arc};
 use async_trait::async_trait;
 use lock::RwLock;
 
+use object::kobject::*;
+use object::vm::{pages, VmObject};
 use zcore_fs::vfs::{FileType, FsError, INode, Metadata, PollStatus};
-use zircon_object::object::*;
-use zircon_object::vm::{pages, VmObject};
 
 use super::FileLike;
 use crate::error::{LxError, LxResult};
 
-use zircon_object::vm::PAGE_SIZE_LOG2;
+use object::vm::PAGE_SIZE_LOG2;
 
 bitflags::bitflags! {
     /// File open flags

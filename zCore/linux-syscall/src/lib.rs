@@ -31,9 +31,9 @@ use hal_impl::user::{IoVecIn, IoVecOut, UserInOutPtr, UserInPtr, UserOutPtr};
 use linux_object::error::{LxError, SysResult};
 use linux_object::fs::FileDesc;
 use linux_object::process::{wait_child, wait_child_any, LinuxProcess, ProcessExt, RLimit};
-use zircon_object::object::{KernelObject, KoID, Signal};
-use zircon_object::task::{CurrentThread, Process, Thread, ThreadFn};
-use zircon_object::vm::VirtAddr;
+use object::kobject::{KernelObject, KoID, Signal};
+use object::task::{CurrentThread, Process, Thread, ThreadFn};
+use object::vm::VirtAddr;
 
 use self::consts::SyscallType as Sys;
 
@@ -453,7 +453,7 @@ impl<'a> Syscall<'a> {
     fn unknown_syscall(&mut self, sys_type: Sys) -> SysResult {
         error!("unknown syscall: {:?}. exit...", sys_type);
         let proc = self.zircon_process();
-        zircon_object::task::Process::exit(proc, -1);
+        object::task::Process::exit(proc, -1);
         Err(LxError::ENOSYS)
     }
 

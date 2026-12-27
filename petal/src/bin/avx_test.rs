@@ -26,11 +26,11 @@
 extern crate petal;
 
 #[cfg(target_arch = "x86_64")]
+use abi::consts::ZX_THREAD_TERMINATED;
+#[cfg(target_arch = "x86_64")]
+use abi::processargs::{PA_PROC_SELF, PA_VMAR_ROOT};
+#[cfg(target_arch = "x86_64")]
 use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
-#[cfg(target_arch = "x86_64")]
-use zircon_abi::consts::ZX_THREAD_TERMINATED;
-#[cfg(target_arch = "x86_64")]
-use zircon_abi::processargs::{PA_PROC_SELF, PA_VMAR_ROOT};
 #[cfg(target_arch = "x86_64")]
 use zx::sys::*;
 

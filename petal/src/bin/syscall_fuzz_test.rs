@@ -540,7 +540,7 @@ fn vmo_vmar_edge_cases() {
         Some(b) => b,
         None => fail(name, b"no bootstrap"),
     };
-    let root_vmar = bootstrap.find(zircon_abi::processargs::PA_VMAR_ROOT);
+    let root_vmar = bootstrap.find(abi::processargs::PA_VMAR_ROOT);
     if root_vmar == 0 {
         fail(name, b"no root vmar");
     }

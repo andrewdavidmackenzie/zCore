@@ -14,7 +14,7 @@ use smoltcp::socket::udp::{
 #[allow(unused_imports)]
 use zircon_object::impl_kobject;
 #[allow(unused_imports)]
-use zircon_object::object::*;
+use zircon_kobject::*;
 
 /// UDP socket structure
 pub struct UdpSocketState {

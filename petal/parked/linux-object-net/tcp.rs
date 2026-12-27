@@ -21,7 +21,7 @@ use async_trait::async_trait;
 
 // third part
 #[allow(unused_imports)]
-use zircon_object::object::*;
+use zircon_kobject::*;
 
 /// TCP socket structure
 pub struct TcpSocketState {

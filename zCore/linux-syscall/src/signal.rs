@@ -182,13 +182,13 @@ impl Syscall<'_> {
                 match signal {
                     Signal::SIGKILL => {
                         if parent.id() == (target_pid as u64) {
-                            zircon_object::task::Process::exit(
+                            object::task::Process::exit(
                                 &parent,
                                 (128 + Signal::SIGKILL as i32) as i64,
                             );
                         } else {
                             let process: Arc<Process> = obj.downcast_arc().unwrap();
-                            zircon_object::task::Process::exit(
+                            object::task::Process::exit(
                                 &process,
                                 (128 + Signal::SIGKILL as i32) as i64,
                             );
@@ -226,7 +226,7 @@ impl Syscall<'_> {
                         }
                         // Wake any wait_signal futures on the target process
                         // so blocked waits (wait4, etc.) can check for EINTR.
-                        process.signal_set(zircon_object::object::Signal::SIGCHLD);
+                        process.signal_set(object::kobject::Signal::SIGCHLD);
                     }
                 };
                 Ok(0)
@@ -261,7 +261,7 @@ impl Syscall<'_> {
                 thread_linux.insert_signal_info(signal, info);
                 drop(thread_linux);
                 // Wake any blocked wait_signal futures on this process
-                parent.signal_set(zircon_object::object::Signal::SIGCHLD);
+                parent.signal_set(object::kobject::Signal::SIGCHLD);
                 Ok(0)
             }
             Err(_) => Err(LxError::EINVAL),
@@ -300,7 +300,7 @@ impl Syscall<'_> {
                 thread_linux.insert_signal_info(signal, info);
                 drop(thread_linux);
                 // Wake any blocked wait_signal futures on the calling process
-                parent.signal_set(zircon_object::object::Signal::SIGCHLD);
+                parent.signal_set(object::kobject::Signal::SIGCHLD);
                 Ok(0)
             }
             _ => Err(LxError::EINVAL),
@@ -362,10 +362,7 @@ impl Syscall<'_> {
                 let process: Arc<Process> = obj.downcast_arc().unwrap();
                 // SIGKILL always terminates the target
                 if signal == Signal::SIGKILL {
-                    zircon_object::task::Process::exit(
-                        &process,
-                        (128 + Signal::SIGKILL as i32) as i64,
-                    );
+                    object::task::Process::exit(&process, (128 + Signal::SIGKILL as i32) as i64);
                     return Ok(0);
                 }
                 let tids = process.thread_ids();
@@ -384,7 +381,7 @@ impl Syscall<'_> {
                 if !delivered {
                     process.linux().add_pending_signal(signal);
                 }
-                process.signal_set(zircon_object::object::Signal::SIGCHLD);
+                process.signal_set(object::kobject::Signal::SIGCHLD);
                 Ok(0)
             }
             Err(_) => Err(LxError::ESRCH),

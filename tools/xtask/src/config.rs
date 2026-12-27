@@ -179,7 +179,7 @@ pub struct ProductConfig {
     /// Boards this product is known to run on. Absent means any board.
     /// This encodes Fuchsia-style constrained product×board pairings
     /// (e.g. core-tests is x86_64-only, Zircon-only products exclude
-    /// riscv64 where zircon-abi cannot compile).
+    /// riscv64 where abi cannot compile).
     pub supported_boards: Option<Vec<String>>,
 }
 
@@ -970,7 +970,7 @@ mod tests {
     #[test]
     fn zircon_only_products_exclude_riscv_boards() {
         // Zircon-only products list supported-boards; riscv64 boards
-        // cannot run Zircon-only builds (zircon-abi compile_error).
+        // cannot run Zircon-only builds (abi compile_error).
         for product in ["petal", "zircon-hello"] {
             let pc = ProductConfig::load(product);
             let supported = pc

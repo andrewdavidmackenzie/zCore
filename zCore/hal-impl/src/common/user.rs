@@ -17,7 +17,7 @@ use core::{
 /// required. Returns `true` if the access is allowed.
 ///
 /// The callback is responsible for downcasting the thread to the
-/// concrete type (e.g., `zircon_object::task::Thread`) and checking
+/// concrete type (e.g., `object::task::Thread`) and checking
 /// the process VMAR mappings.
 #[cfg(feature = "libos")]
 type UserAccessChecker = fn(

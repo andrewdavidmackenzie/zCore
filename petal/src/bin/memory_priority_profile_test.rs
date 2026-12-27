@@ -104,7 +104,7 @@ fn apply_profile(resource: HandleValue) {
     // Use root VMAR from bootstrap
     let bootstrap = petal::Bootstrap::read();
     if let Some(bs) = bootstrap {
-        let vmar = bs.find(zircon_abi::processargs::PA_VMAR_ROOT);
+        let vmar = bs.find(abi::processargs::PA_VMAR_ROOT);
         if vmar != 0 {
             let s = zx_object_set_profile(vmar, profile_h, 0);
             if s != ZX_OK {

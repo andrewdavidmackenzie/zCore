@@ -28,7 +28,7 @@ Concretely:
 
 - **Frames** — `bitmap_allocator::{BitAlloc, BitAlloc4K/16M/…}` (`zCore/hal-impl/src/bare/memory.rs:23,31,98,120`). A flat bitset: one bit per 4 KiB page. `zCore/hal-impl/src/libos/mem.rs:12` uses the same `BitAlloc` for libos mode, and `zCore/drivers/src/utils/id_allocator.rs:4` reuses its sized variants for MSI vectors etc. The frame allocator hands out *pages* (4 KiB or 2 MiB/1 GiB huge pages), never bytes.
 
-- **Static arenas** — `zCore/hal-impl/src/common/mem.rs:161` (`BitAlloc4K` for the common/physical map) and the `memory_priority` guard reuse the bitmap crate. Even the per-page bookkeeping (`zCore/zircon-object/src/vm/page_state.rs:6` uses `BitAlloc4K` for page-state tracking) leans on it.
+- **Static arenas** — `zCore/hal-impl/src/common/mem.rs:161` (`BitAlloc4K` for the common/physical map) and the `memory_priority` guard reuse the bitmap crate. Even the per-page bookkeeping (`zCore/object/src/vm/page_state.rs:6` uses `BitAlloc4K` for page-state tracking) leans on it.
 
 ### How the pair cooperates
 
@@ -74,5 +74,5 @@ If a simplification is wanted, the lever is not the allocator crates but the **d
 
 - Pair wiring & heap sizing: `zCore/hal-impl/src/bare/memory.rs` (bare pair), `zCore/hal-impl/Cargo.toml:70` (patch), `zCore/hal-impl/src/bare/memory.rs:11` (128/64 MiB comment), `zCore/hal-impl/src/bare/lang.rs:11` (stack scan).
 - Frame reuse everywhere: `zCore/hal-impl/src/libos/mem.rs:12`, `zCore/hal-impl/src/common/mem.rs:161`, `zCore/drivers/src/utils/id_allocator.rs:4`.
-- In-kernel churn test that pins allocator behaviour: `zCore/zircon-tests/src/alloc_invariants.rs:212` (`mixed_size_churn_keeps_live_blocks_disjoint`).
+- In-kernel churn test that pins allocator behaviour: `zCore/tests/src/alloc_invariants.rs:212` (`mixed_size_churn_keeps_live_blocks_disjoint`).
 - D2 evidence & fix PRs: `#1039` / `#1044` / `#1050` in `Cargo.toml:50` comments; merged tip `origin/master` (includes #1051).

@@ -12,7 +12,7 @@ use core::task::{Context, Poll};
 
 use async_trait::async_trait;
 use lock::IrqLock;
-use zircon_object::object::*;
+use object::kobject::*;
 
 use crate::error::{LxError, LxResult};
 use crate::fs::{FileLike, OpenFlags, PollEvents};

@@ -2,7 +2,7 @@
 
 use crate::handle::RawHandle;
 use crate::{impl_handle_based, Handle};
-use zircon_abi::syscall;
+use abi::raw;
 
 /// A Zircon process object.
 #[derive(Debug)]
@@ -12,7 +12,7 @@ impl_handle_based!(Process);
 impl Process {
     /// Exit the current process with the given return code.
     pub fn exit(retcode: i64) -> ! {
-        syscall::process_exit(retcode);
+        raw::process_exit(retcode);
     }
 }
 

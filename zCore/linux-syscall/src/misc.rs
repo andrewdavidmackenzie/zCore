@@ -159,13 +159,13 @@ impl Syscall<'_> {
     }
 
     /// Recursively count processes in a job and its child jobs.
-    fn count_processes_in_job(job: &zircon_object::task::Job) -> usize {
+    fn count_processes_in_job(job: &object::task::Job) -> usize {
         let direct = job.process_ids().len();
         let from_children: usize = job
             .children_ids()
             .iter()
             .filter_map(|&id| job.get_child(id).ok())
-            .filter_map(|obj| obj.downcast_arc::<zircon_object::task::Job>().ok())
+            .filter_map(|obj| obj.downcast_arc::<object::task::Job>().ok())
             .map(|child_job| Self::count_processes_in_job(&child_job))
             .sum();
         direct + from_children
@@ -210,7 +210,7 @@ impl Syscall<'_> {
                     let deadline = timer_now() + Duration::from(timeout);
                     let timeout_future = async {
                         hal_impl::thread::SleepFuture::new(deadline).await;
-                        Err::<(), _>(zircon_object::ZxError::TIMED_OUT)
+                        Err::<(), _>(object::ZxError::TIMED_OUT)
                     };
                     // Pin both futures since select! needs them.
                     let mut wait_fut = core::pin::pin!(future);
@@ -225,7 +225,7 @@ impl Syscall<'_> {
                             let mut linux = self.thread.lock_linux();
                             if linux.has_pending_signal() {
                                 linux.clear_signal_waker();
-                                return Poll::Ready(Err(zircon_object::ZxError::CANCELED));
+                                return Poll::Ready(Err(object::ZxError::CANCELED));
                             }
                             linux.set_signal_waker(cx.waker().clone());
                         }

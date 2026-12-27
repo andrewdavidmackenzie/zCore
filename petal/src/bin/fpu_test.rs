@@ -26,7 +26,7 @@
 extern crate petal;
 
 #[cfg(target_arch = "aarch64")]
-use zircon_abi::processargs::PA_VMAR_ROOT;
+use abi::processargs::PA_VMAR_ROOT;
 #[cfg(target_arch = "aarch64")]
 use zx::sys::zx_vmar_map;
 #[cfg(target_arch = "aarch64")]
@@ -67,7 +67,7 @@ pub fn main() {
     // (zx_system_get_page_size) crosses the full user→kernel→user
     // path — and verify. (An invalid number would raise a policy
     // exception and kill the process.)
-    let syscall_num = zircon_abi::consts::SYS_SYSTEM_GET_PAGE_SIZE as u64;
+    let syscall_num = abi::consts::SYS_SYSTEM_GET_PAGE_SIZE as u64;
     let mut syscall_fail: u64;
     unsafe {
         core::arch::asm!(

@@ -9,7 +9,7 @@ use std::fs;
 use std::path::PathBuf;
 
 fn main() {
-    let header_path = "../zircon-syscall/src/zx-syscall-numbers.h";
+    let header_path = "../syscall/src/zx-syscall-numbers.h";
     println!("cargo:rerun-if-changed={}", header_path);
 
     // Parse syscall names and numbers from the header.

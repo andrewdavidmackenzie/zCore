@@ -2,7 +2,7 @@
 
 use crate::handle::RawHandle;
 use crate::{impl_handle_based, Handle, HandleBased, Status};
-use zircon_abi::syscall;
+use abi::raw;
 
 /// A Zircon socket endpoint.
 #[derive(Debug)]
@@ -14,7 +14,7 @@ impl Socket {
     pub fn create(options: u32) -> Result<(Socket, Socket), Status> {
         let mut h0: RawHandle = 0;
         let mut h1: RawHandle = 0;
-        Status::ok(syscall::zx_socket_create(options, &mut h0, &mut h1))?;
+        Status::ok(raw::zx_socket_create(options, &mut h0, &mut h1))?;
         Ok((
             Socket(Handle::from_syscall(h0)),
             Socket(Handle::from_syscall(h1)),
@@ -26,7 +26,7 @@ impl Socket {
     /// Returns the number of bytes actually written.
     pub fn write(&self, data: &[u8]) -> Result<usize, Status> {
         let mut actual: usize = 0;
-        Status::ok(syscall::zx_socket_write(
+        Status::ok(raw::zx_socket_write(
             self.raw_handle(),
             0,
             data,
@@ -40,7 +40,7 @@ impl Socket {
     /// Returns the number of bytes actually read.
     pub fn read(&self, buf: &mut [u8]) -> Result<usize, Status> {
         let mut actual: usize = 0;
-        Status::ok(syscall::zx_socket_read(
+        Status::ok(raw::zx_socket_read(
             self.raw_handle(),
             0,
             buf,

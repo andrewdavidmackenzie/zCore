@@ -1,0 +1,63 @@
+[package]
+name = "object"
+version = "0.1.0"
+authors = [
+    "Runji Wang <wangrunji0408@163.com>",
+    "Qinglin Pan <panqinglin00@163.com>",
+]
+edition = "2021"
+description = "Zircon kernel objects"
+
+# See more keys and their definitions at https://doc.rust-lang.org/cargo/reference/manifest.html
+
+[features]
+aspace-separate = []
+dynamic-linking = ["elf"]
+elf = ["xmas-elf"]
+linux = []
+#hypervisor = ["rvm"]
+hypervisor = []
+## Expose test-only constructors (e.g., CurrentThread::new_for_test).
+testing = []
+## Compile kernel-object invariant asserts (`inv!`, #888). Test kernels
+## (rust-tests via the kernel's `baremetal-test` feature) and host test
+## builds enable this; production kernels compile the asserts away.
+invariant-checks = []
+
+libos = [
+    "hal-impl/libos",
+]
+
+[package.metadata.cargo-all-features]
+# hal-impl needs libos to compile on the host.
+always_include_features = ["libos"]
+# hypervisor feature is a stub (rvm dependency is commented out). Broken.
+# TODO: fix or remove hypervisor feature, then remove from denylist.
+denylist = ["hypervisor"]
+
+[dependencies]
+zerocopy = { version = "0.8", default-features = false, features = ["derive"] }
+executor = { path = "../executor" }
+hal = { path = "../hal" }
+bitflags = "1.3"
+log = "0.4"
+hashbrown = "0.9"
+downcast-rs = { version = "1.2", default-features = false }
+hal-impl = { path = "../hal-impl", default-features = false }
+numeric-enum-macro = "0.2"
+futures = { version = "0.3", default-features = false, features = [
+    "alloc",
+    "async-await",
+] }
+xmas-elf = { version = "0.7", optional = true }
+spin = "0.9"
+cfg-if = "1.0"
+#rvm = { git = "https://github.com/rcore-os/RVM", rev = "382fc60", optional = true }
+lock = { path = "../lock" }
+abi = { path = "../abi", default-features = false, features = ["alloc"] }
+
+[dev-dependencies]
+serial_test = "4"
+
+[lints]
+workspace = true

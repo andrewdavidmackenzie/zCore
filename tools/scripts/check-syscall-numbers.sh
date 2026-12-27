@@ -14,7 +14,7 @@
 
 set -euo pipefail
 
-HEADER="zCore/zircon-syscall/src/zx-syscall-numbers.h"
+HEADER="zCore/syscall/src/zx-syscall-numbers.h"
 ERRORS=0
 
 if [ ! -f "$HEADER" ]; then
@@ -93,7 +93,7 @@ fi
 
 # ── Check 6: every Fuchsia syscall has a dispatch handler ────────────
 # Extract the Sys:: variant names from the match in lib.rs.
-LIBRS="zCore/zircon-syscall/src/lib.rs"
+LIBRS="zCore/syscall/src/lib.rs"
 if [ -f "$LIBRS" ]; then
     # Get all Sys::FOO entries from the dispatch match (including _ => fallthrough)
     dispatched=$(grep -o 'Sys::[A-Z_0-9]*' "$LIBRS" | sed 's/^Sys:://' | sort -u)

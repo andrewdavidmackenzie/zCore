@@ -5,12 +5,12 @@ use {
     crate::error::LxResult,
     crate::fs::INodeExt,
     alloc::{collections::BTreeMap, string::String, sync::Arc, vec::Vec},
+    object::{util::elf_loader::*, vm::*, ZxError},
     xmas_elf::ElfFile,
     zcore_fs::vfs::INode,
-    zircon_object::{util::elf_loader::*, vm::*, ZxError},
 };
 
-mod abi;
+mod proc_init_info;
 
 /// Linux ELF Program Loader.
 pub struct LinuxElfLoader {
@@ -191,7 +191,7 @@ impl LinuxElfLoader {
         let mut sp = stack_bottom + stack_vmo.len();
         debug!("load stack bottom: {:#x}", stack_bottom);
 
-        let info = abi::ProcInitInfo {
+        let info = proc_init_info::ProcInitInfo {
             args,
             envs,
             auxv: {
@@ -203,52 +203,55 @@ impl LinuxElfLoader {
                     // PIE and non-PIE), AT_BASE = 0 per Linux convention.
                     // Interpreter loading is handled by the recursive
                     // self.load() call above, which sets its own AT_BASE.
-                    map.insert(abi::AT_BASE, 0);
-                    map.insert(abi::AT_ENTRY, entry);
+                    map.insert(proc_init_info::AT_BASE, 0);
+                    map.insert(proc_init_info::AT_ENTRY, entry);
                     if let Some(phdr_vaddr) = elf.get_phdr_vaddr() {
                         // Relocate PHDR address by the load base.
                         // get_phdr_vaddr() returns the ELF virtual address
                         // of the program headers (from PT_PHDR or inferred
                         // from the first LOAD segment).
-                        map.insert(abi::AT_PHDR, base + phdr_vaddr as usize);
+                        map.insert(proc_init_info::AT_PHDR, base + phdr_vaddr as usize);
                     }
                 }
                 #[cfg(target_arch = "riscv64")]
                 if let Some(phdr_vaddr) = elf.get_phdr_vaddr() {
-                    map.insert(abi::AT_PHDR, phdr_vaddr as usize);
+                    map.insert(proc_init_info::AT_PHDR, phdr_vaddr as usize);
                 }
                 #[cfg(target_arch = "aarch64")]
                 {
                     // For static-pie (DYN type), AT_BASE = 0 (no interpreter).
                     // For non-PIE (EXEC type), AT_BASE = load base.
                     if is_pie {
-                        map.insert(abi::AT_BASE, 0);
+                        map.insert(proc_init_info::AT_BASE, 0);
                     } else {
-                        map.insert(abi::AT_BASE, base);
+                        map.insert(proc_init_info::AT_BASE, base);
                     }
-                    map.insert(abi::AT_ENTRY, entry);
+                    map.insert(proc_init_info::AT_ENTRY, entry);
                     if let Some(phdr_vaddr) = elf.get_phdr_vaddr() {
                         // Relocate PHDR address by the load base
-                        map.insert(abi::AT_PHDR, base + phdr_vaddr as usize);
+                        map.insert(proc_init_info::AT_PHDR, base + phdr_vaddr as usize);
                     }
                 }
-                map.insert(abi::AT_PHENT, elf.header.pt2.ph_entry_size() as usize);
-                map.insert(abi::AT_PHNUM, elf.header.pt2.ph_count() as usize);
-                map.insert(abi::AT_PAGESZ, PAGE_SIZE);
+                map.insert(
+                    proc_init_info::AT_PHENT,
+                    elf.header.pt2.ph_entry_size() as usize,
+                );
+                map.insert(proc_init_info::AT_PHNUM, elf.header.pt2.ph_count() as usize);
+                map.insert(proc_init_info::AT_PAGESZ, PAGE_SIZE);
                 // AT_RANDOM: value is a placeholder; push_at() replaces it
                 // with the actual stack address of the 16 random bytes.
-                map.insert(abi::AT_RANDOM, 0);
+                map.insert(proc_init_info::AT_RANDOM, 0);
                 // User/group identity — always root (uid=0, gid=0)
-                map.insert(abi::AT_UID, 0);
-                map.insert(abi::AT_EUID, 0);
-                map.insert(abi::AT_GID, 0);
-                map.insert(abi::AT_EGID, 0);
+                map.insert(proc_init_info::AT_UID, 0);
+                map.insert(proc_init_info::AT_EUID, 0);
+                map.insert(proc_init_info::AT_GID, 0);
+                map.insert(proc_init_info::AT_EGID, 0);
                 // Clock ticks per second (matches Linux default of 100 Hz)
-                map.insert(abi::AT_CLKTCK, 100);
+                map.insert(proc_init_info::AT_CLKTCK, 100);
                 // Not running in secure mode (no setuid/setgid)
-                map.insert(abi::AT_SECURE, 0);
+                map.insert(proc_init_info::AT_SECURE, 0);
                 // Hardware capabilities (0 = no special capabilities)
-                map.insert(abi::AT_HWCAP, 0);
+                map.insert(proc_init_info::AT_HWCAP, 0);
                 map
             },
         };

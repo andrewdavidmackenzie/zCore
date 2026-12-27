@@ -5,16 +5,16 @@
 //! resource handle with root access.
 
 use crate::handle::RawHandle;
-use zircon_abi::syscall;
+use abi::raw;
 
 /// Write bytes to the serial console.
 pub fn write(data: &[u8]) {
-    syscall::debug_write(data);
+    raw::debug_write(data);
 }
 
 /// Write a string to the serial console.
 pub fn print(msg: &str) {
-    syscall::debug_print(msg);
+    raw::debug_print(msg);
 }
 
 /// Read bytes from the serial console.
@@ -22,5 +22,5 @@ pub fn print(msg: &str) {
 /// Requires a resource handle with root access (obtained from the
 /// bootstrap channel). Returns the number of bytes read, or an error.
 pub fn read(resource: RawHandle, buf: &mut [u8]) -> Result<usize, i32> {
-    syscall::debug_read(resource, buf)
+    raw::debug_read(resource, buf)
 }
