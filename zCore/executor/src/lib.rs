@@ -62,6 +62,9 @@ mod context;
 mod executor;
 pub mod future;
 pub mod lock_order;
+
+/// Crate-root re-exports for the most common executor operations.
+pub use future::{preempt_yield, yield_now};
 mod runtime;
 pub mod task_collection;
 mod waker_page;
