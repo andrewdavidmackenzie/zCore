@@ -677,6 +677,8 @@ core-tests: core-tests-build
 style-checks:
 	@echo "==> CI soft-fail audit..."
 	@tools/scripts/check-ci-softfail.sh
+	@echo "==> Runner-arch audit (QEMU lanes must run same-ISA)..."
+	@python3 tools/scripts/check-runner-arch.py
 	@echo "==> Clippy (all selections + personalities)..."
 	cargo check-style
 
