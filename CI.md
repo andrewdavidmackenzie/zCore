@@ -59,6 +59,21 @@ Two hosted pools and two self-hosted runners serve CI:
    **no x86_64-targeted macOS lanes** — no Intel Macs exist, so such
    builds could never be executed; x86_64 is built natively on
    ubuntu instead.
+6. **QEMU boot lanes must run same-ISA — enforced.** An x86_64 guest
+   on an ARM64 host (or aarch64 guest on x86_64 hosted runners) is
+   cross-ISA TCG: roughly an order of magnitude slower than
+   same-ISA. Rule 1 says this "wherever possible";
+   `tools/scripts/check-runner-arch.py` (wired into `make
+   style-checks` and therefore pre-push + CI) makes it a hard gate —
+   it scans every job and matrix `include:` entry that runs a
+   `qemu-system-<arch>` binary and fails the build on a cross-ISA
+   `runs-on`. riscv64 is exempt (no riscv64 runners exist; any host
+   is equally emulated). Corollary: compile-only lanes
+   (bare-metal builds, clippy, unit tests) are host-arch-agnostic
+   and never checked — the Mini is fine for those regardless of the
+   target arch. Deliberate exceptions must carry an inline
+   `# runner-arch: exception <reason>` marker on the offending
+   `runs-on`/include line (#1115).
 
 ## Job inventory
 
