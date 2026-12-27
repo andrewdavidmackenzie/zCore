@@ -21,11 +21,11 @@
 #   D2_NET=0        do not attach a virtio-net NIC (default: attached)
 #   D2_HOSTPORT=N   hostfwd tcp:127.0.0.1:N -> guest:22 (default: none)
 #   D2_MEM=2G       guest RAM
-#   D2_SMP=4        guest vCPUs (default 4). Under TCG, 8 vCPUs contend on
-#                   the host and make the whole boot ~1.2x slower
-#                   (Bootup 70 s vs 57 s measured); 1-2 vCPUs are faster
-#                   still (31 s at 1) but the virtio-blk completion path
-#                   then stalls, so the script defaults to 4.
+#   D2_SMP=N        guest vCPUs (default: the board config's cores
+#                   — 8 on qemu-x86_64). Under TCG, 8 vCPUs contend
+#                   on the host (Bootup 70 s vs 57 s at 4 measured);
+#                   set D2_SMP=4 on TCG-constrained hosts. KVM runs
+#                   the full 8 without contention.
 #
 # Exit: 0 = image built and (if seconds>0) Bootup completed; 1 otherwise.
 # The serial log is left at target/fuchsia-d2/<product>-<arch>.log (and .clean).
@@ -84,6 +84,13 @@ done
 mkdir -p "$LOG_DIR"
 
 MODEL="fuchsia-bringup.qemu-$ARCH"
+# #523: the SMP default follows the board config (single source of
+# truth — 8 on qemu-x86_64), like every other lane. D2_SMP overrides;
+# 4 is the old TCG-contention default, kept for constrained hosts.
+D2_BOARD_X86="${D2_BOARD:-qemu-x86_64}"
+if [ -z "${D2_SMP:-}" ]; then
+    D2_SMP="$(bash -c ". \"$REPO_ROOT/tools/scripts/get-target-cores.sh\" && get_target_cores \"$D2_BOARD_X86\"")"
+fi
 if [ "$ARCH" = aarch64 ]; then
     # #1113: D2_BOARD selects the board (default: the GICv2 TCG
     # board). qemu-aarch64-gicv3 is the HVF-compatible board
@@ -149,7 +156,7 @@ if [ "$ARCH" = x86_64 ]; then
     . "$REPO_ROOT/tools/scripts/find-ovmf.sh"
     OVMF="$(find_ovmf)"
     qemu-system-x86_64 $D2_ACCEL -m "${D2_MEM:-2G}" -no-reboot -display none -nographic \
-        -monitor none -smp "${D2_SMP:-4}" -machine q35 -cpu Skylake-Client,-check \
+        -monitor none -smp "${D2_SMP}" -machine q35 -cpu Skylake-Client,-check \
         -serial "file:$LOG" \
         -drive if=pflash,format=raw,readonly=on,file="$OVMF" \
         -drive "format=raw,file=$BOOT_IMG" \
@@ -174,7 +181,7 @@ else
         QEMU_ACCEL_CPU=""
     fi
     qemu-system-aarch64 $D2_ACCEL -m "${D2_MEM:-2G}" -no-reboot -display none \
-        -monitor none -smp "${D2_SMP:-4}" \
+        -monitor none -smp "${D2_SMP}" \
         -machine "$AARCH64_MACHINE" -cpu "${D2_CPU:-${QEMU_ACCEL_CPU:-cortex-a72}}" \
         -kernel "$KERNEL" -initrd "$ART/fuchsia.zbi" \
         -serial "file:$LOG" \
