@@ -8,7 +8,6 @@ edition = "2018"
 zcore-fs = { path = "../zcore-fs" }
 spin = "0.9"
 log = "0.4"
-lazy_static = { version = "1.4", features = ["spin_no_std"] }
 
 [dev-dependencies]
 zcore-ramfs = { path = "../zcore-ramfs" }
