@@ -29,6 +29,8 @@ rm -f $LOG $LLDB_LOG $MON_DUMP $SYM $FIFO $MON
 if [ -z "$OVMF" ]; then echo "OVMF not found"; exit 1; fi
 
 qemu-system-x86_64 -m 4G -display none -no-reboot \
+$QEMU_ACCEL \
+
     -machine q35 -smp 8 \
     -cpu qemu64,+rdrand,+rdtscp,+sse3,+ssse3,+sse4.1,+sse4.2,+popcnt,+cx16 \
     -serial file:$LOG \

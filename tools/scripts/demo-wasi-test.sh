@@ -12,6 +12,13 @@
 
 set -euo pipefail
 
+# #1101: request the best available acceleration (KVM on
+# capable hosts; TCG on CI runners). QEMU_ACCEL=none forces TCG.
+QEMU_ACCEL_CPU=""
+source "$(dirname "$0")/qemu-accel.sh" "aarch64"
+accel_banner
+
+
 CONFIG="${1:?Usage: $0 <product.board> <arch>}"
 ARCH="${2:?Usage: $0 <product.board> <arch>}"
 BOARD="${CONFIG##*.}"
@@ -25,6 +32,8 @@ case "$ARCH" in
   aarch64)
     QEMU_BASE_CMD=(
       qemu-system-aarch64
+$QEMU_ACCEL \
+
       -m 2G -smp "$CORES" -display none -no-reboot -nographic
       -machine virt -cpu cortex-a72
       -serial mon:stdio

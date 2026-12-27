@@ -122,6 +122,8 @@ for i in $(seq 1 "$RUNS"); do
     python3 "$REPO_ROOT/tools/scripts/sparse-to-raw.py" "$SPARSE" "$disk" >/dev/null
 
     qemu-system-aarch64 -m 2G -no-reboot -display none \
+$QEMU_ACCEL \
+
         -monitor "unix:$mon,server,nowait" -smp 4 \
         -machine "virt,highmem-ecam=off" -cpu cortex-a72 \
         -kernel "$KERNEL" -initrd "$ZBI" \

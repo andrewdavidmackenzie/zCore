@@ -127,8 +127,16 @@ debug-qemu: build
 	@echo "    Connect with: make debug-lldb"
 	@echo "    Kernel symbols: $(KERNEL)"
 	@ROOTFS_IMG=$$(cargo xtask rootfs-image -m $(CONFIG) --print-path); \
+	ARCH="$(TARGET_ARCH)"; \
+	if [ ! -f tools/scripts/qemu-accel.sh ]; then D="$$(echo)"; \
+	  bash -c 'source tools/scripts/qemu-accel.sh "$$0"' "$$ARCH" || true; \
+	else \
+	  bash -c 'source tools/scripts/qemu-accel.sh "$$ARCH"' || true; \
+	fi 2>/dev/null; \
+	ACCEL="$${QEMU_ACCEL:--accel tcg}"; CPU="$${QEMU_ACCEL_CPU:-cortex-a72}"; \
 	qemu-system-aarch64 -m 2G -display none -no-reboot -nographic \
-		-machine virt -cpu cortex-a72 -smp $(QEMU_CORES) \
+		$$ACCEL \
+		-machine virt -cpu $$CPU -smp $(QEMU_CORES) \
 		-kernel $(KERNEL_BIN) \
 		-serial mon:stdio \
 		-initrd "$$ROOTFS_IMG" \
@@ -161,7 +169,10 @@ debug-x86-qemu:
 	tools/x86-bootimage/target/release/x86-bootimage \
 		target/$(DEBUG_X86_CONFIG)/release/kernel \
 		target/$(DEBUG_X86_CONFIG)/release/kernel-zircon.img $$RAMDISK_ARGS; \
+	bash -c 'source tools/scripts/qemu-accel.sh x86_64' || true; \
+	ACCEL="$${QEMU_ACCEL:--accel tcg}"; \
 	qemu-system-x86_64 -m 2G -display none -no-reboot -nographic \
+		$$ACCEL \
 		-machine q35 -smp $(X86_CORES) -cpu qemu64,+rdrand \
 		-serial mon:stdio \
 		-drive if=pflash,format=raw,readonly=on,file="$$OVMF" \
@@ -176,7 +187,10 @@ debug-x86-core-tests: core-tests-build
 	@echo "    Connect with: make debug-x86-gdb"
 	@echo "    Kernel symbols: target/core-tests.qemu-x86_64/release/kernel"
 	@. tools/scripts/find-ovmf.sh && OVMF=$$(find_ovmf) && \
+	bash -c 'source tools/scripts/qemu-accel.sh x86_64' || true; \
+	ACCEL="$${QEMU_ACCEL:--accel tcg}"; \
 	qemu-system-x86_64 -m 4G -display none -no-reboot -nographic \
+		$$ACCEL \
 		-machine q35 -smp $(X86_CORES) \
 		-cpu qemu64,+rdrand,+rdtscp,+sse3,+ssse3,+sse4.1,+sse4.2,+popcnt,+cx16 \
 		-serial mon:stdio \
@@ -589,7 +603,7 @@ core-tests: core-tests-build
 	@# boot-test.sh pattern). #1093: print KVM/HVF vs TCG clearly —
 	@# a lane's wall time is dominated by which acceleration QEMU got.
 	@ACCEL=""; ACCEL_CPU=""; \
-	if [ "$(CORE_TESTS_ARCH)" = aarch64 ] && [ -f tools/scripts/qemu-accel.sh ]; then \
+	if [ -f tools/scripts/qemu-accel.sh ]; then \
 		ARCH=$(CORE_TESTS_ARCH) bash -c 'source tools/scripts/qemu-accel.sh "$$ARCH" "$(if $(filter qemu-aarch64-gicv3,$(CORE_TESTS_BOARD)),virtual-timer)" 2>/dev/null; accel_banner; echo "ACCEL=$${QEMU_ACCEL:-}"; echo "ACCEL_CPU=$${QEMU_ACCEL_CPU:-}"' > $(CORE_TESTS_LOG).accel 2>&1 || true; \
 		ACCEL=$$(sed -n 's/^ACCEL=//p' $(CORE_TESTS_LOG).accel | tail -1); \
 		ACCEL_CPU=$$(sed -n 's/^ACCEL_CPU=//p' $(CORE_TESTS_LOG).accel | tail -1); \
@@ -610,6 +624,7 @@ core-tests: core-tests-build
 		. tools/scripts/find-ovmf.sh; \
 		OVMF=$$(find_ovmf); \
 		( exec qemu-system-x86_64 -m 4G -display none -no-reboot -nographic \
+			$${ACCEL:--accel tcg} \
 			-machine q35 -smp $(X86_CORES) \
 			-cpu qemu64,+rdrand,+rdtscp,+sse3,+ssse3,+sse4.1,+sse4.2,+popcnt,+cx16 \
 			-serial mon:stdio \
