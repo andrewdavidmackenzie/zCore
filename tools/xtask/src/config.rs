@@ -937,6 +937,30 @@ mod tests {
     }
 
     #[test]
+    fn fuchsia_bringup_supported_boards_is_at_document_root() {
+        // #1126 review: `supported-boards` sat AFTER the
+        // [board-cmdline] section header, so TOML nested it inside
+        // that table — ProductConfig::supported_boards parsed as
+        // None and the pairing validation NEVER ran for this
+        // product. This pins the root placement (validation active)
+        // and the validated gicv3 pairing.
+        let product = ProductConfig::load("fuchsia-bringup");
+        let supported = product
+            .supported_boards
+            .expect("supported-boards must be at the toml document root");
+        for board in ["qemu-x86_64", "qemu-aarch64", "qemu-aarch64-gicv3"] {
+            assert!(supported.contains(&board.to_string()), "missing {board}");
+            // The pairing must now PASS validation (it panicked or
+            // silently skipped before the fix).
+            Selection::parse(&format!("fuchsia-bringup.{board}"));
+        }
+        // And a bad pairing must be rejected now that validation runs.
+        assert!(
+            std::panic::catch_unwind(|| Selection::parse("fuchsia-bringup.qemu-riscv64")).is_err()
+        );
+    }
+
+    #[test]
     fn core_tests_supports_both_qemu_boards() {
         for name in ["core-tests.qemu-x86_64", "core-tests.qemu-aarch64"] {
             Selection::parse(name);
