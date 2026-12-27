@@ -1,0 +1,15 @@
+# Vendored from crates.io `naive-timer 0.2.0`.
+# Local modification (issue #1048): `add` returns a `TimerHandle`
+# and `Timer::cancel` removes an armed entry eagerly. The upstream
+# crate documents cancellation as unsupported; see src/lib.rs header
+# and CHANGELOG.md for the delta.
+
+[package]
+name = "naive-timer"
+version = "0.2.0"
+edition = "2021"
+description = "A minimal naive timer for embedded (no_std) platforms, with cancellation"
+license = "MIT"
+authors = ["Runji Wang <wangrunji0408@163.com>"]
+
+[dependencies]
