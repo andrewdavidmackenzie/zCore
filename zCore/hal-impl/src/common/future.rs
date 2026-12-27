@@ -6,27 +6,6 @@ use core::{future::Future, pin::Pin};
 
 use crate::timer;
 
-#[must_use = "`yield_now()` does nothing unless polled/`await`-ed"]
-#[derive(Default)]
-pub(super) struct YieldFuture {
-    flag: bool,
-}
-
-impl Future for YieldFuture {
-    type Output = ();
-
-    fn poll(mut self: Pin<&mut Self>, cx: &mut Context) -> Poll<Self::Output> {
-        if self.flag {
-            Poll::Ready(())
-        } else {
-            self.flag = true;
-            cx.waker().wake_by_ref();
-            Poll::Pending
-        }
-    }
-}
-
-/// Like YieldFuture but defers re-queueing via the YIELD_PENDING flag
 /// so the executor scans for new notifications first (fairness:
 /// newly-notified tasks get priority over the yielding one).
 ///
@@ -44,29 +23,6 @@ impl Future for YieldFuture {
 /// a double re-queue is harmless (on_task_notified/on_yaw check
 /// queue membership before pushing). The libos cfg already
 /// self-waked.
-#[must_use = "`preempt_yield()` does nothing unless polled/`await`-ed"]
-#[derive(Default)]
-pub(super) struct PreemptYieldFuture {
-    flag: bool,
-}
-
-impl Future for PreemptYieldFuture {
-    type Output = ();
-
-    fn poll(mut self: Pin<&mut Self>, cx: &mut Context) -> Poll<Self::Output> {
-        if self.flag {
-            Poll::Ready(())
-        } else {
-            self.flag = true;
-            #[cfg(not(feature = "libos"))]
-            executor::set_yield_pending();
-            // #967: the durable re-queue — see the struct docs.
-            cx.waker().wake_by_ref();
-            Poll::Pending
-        }
-    }
-}
-
 #[must_use = "`sleep_until()` does nothing unless polled/`await`-ed"]
 pub struct SleepFuture {
     deadline: Duration,

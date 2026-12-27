@@ -1,28 +1,16 @@
 use core::time::Duration;
 
 pub use super::future::SleepFuture;
-use super::future::YieldFuture;
+// YieldFuture/PreemptYieldFuture moved to executor::future (zero HW
+// deps — pure executor self-wake patterns). Re-exported here so
+// existing `hal_impl::thread::yield_now()` callers keep working;
+// new code should use `executor::yield_now()` directly.
+pub use executor::future::preempt_yield;
+pub use executor::future::{yield_now, PreemptYieldFuture, YieldFuture};
 
 /// Sleeps until the specified of time.
 pub async fn sleep_until(deadline: Duration) {
     SleepFuture::new(deadline).await
-}
-
-/// Yields execution back to the async runtime.
-pub async fn yield_now() {
-    YieldFuture::default().await
-}
-
-/// Preemptive yield: yields execution and ensures the current task
-/// goes to the BACK of the scheduler queue, after any newly-notified
-/// tasks. Used by the timer interrupt handler to give child threads
-/// a fair chance to run.
-///
-/// Unlike `yield_now()` (which self-wakes via the waker, potentially
-/// getting re-polled immediately), this sets a flag that the executor
-/// uses to defer re-queueing until after scanning for new notifications.
-pub async fn preempt_yield() {
-    super::future::PreemptYieldFuture::default().await
 }
 
 /// Whether the trap handler for `reason` already yields the thread
