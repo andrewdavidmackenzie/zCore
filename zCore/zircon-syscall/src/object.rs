@@ -1040,6 +1040,10 @@ impl Syscall<'_> {
                     )?;
                 }
                 // Return per-CPU stats records for all online CPUs.
+                // #1097: derive the online flag from actual CPU
+                // bring-up, not from num_cpus() — the latter counts
+                // ACPI-ENUMERATED processors, including APs that
+                // failed to start.
                 let num_cpus = hal_impl::cpu::num_cpus();
                 let entry_size = core::mem::size_of::<CpuStatsInfo>();
                 let max_entries = buffer_size / entry_size;
@@ -1049,7 +1053,11 @@ impl Syscall<'_> {
                         hal_impl::cpu_sched_stats(i);
                     let entry = CpuStatsInfo {
                         cpu_number: i as u32,
-                        flags: 1, // ZX_INFO_CPU_STATS_FLAG_ONLINE
+                        flags: if hal_impl::cpu::cpu_is_online(i) {
+                            1 // ZX_INFO_CPU_STATS_FLAG_ONLINE
+                        } else {
+                            0
+                        },
                         context_switches: ctx_switches,
                         reschedules,
                         preempts,
@@ -1100,6 +1108,8 @@ impl Syscall<'_> {
                     )?;
                 }
                 // Return per-CPU stats records for all online CPUs.
+                // #1097: derive the online flag from actual CPU
+                // bring-up (see Topic::CpuStats above).
                 let num_cpus = hal_impl::cpu::num_cpus();
                 let entry_size = core::mem::size_of::<GuestStatsInfo>();
                 let max_entries = buffer_size / entry_size;
@@ -1107,7 +1117,11 @@ impl Syscall<'_> {
                 for i in 0..count {
                     let entry = GuestStatsInfo {
                         cpu_number: i as u32,
-                        flags: 1,
+                        flags: if hal_impl::cpu::cpu_is_online(i) {
+                            1
+                        } else {
+                            0
+                        },
                         ..Default::default()
                     };
                     let mut ptr = UserOutPtr::<GuestStatsInfo>::from_addr_size(

@@ -43,6 +43,12 @@ hal_fn_def! {
         /// device tree) at boot. Returns 1 in libos/single-CPU mode.
         pub fn num_cpus() -> usize { 1 }
 
+        /// #1097: whether the given CPU (index) actually started.
+        /// `num_cpus()` counts discovered processors; an AP that
+        /// fails to start stays offline. Returns true in
+        /// libos/single-CPU mode.
+        pub fn cpu_is_online(_cpu: usize) -> bool { true }
+
         /// Shutdown/reboot the machine.
         pub fn reset() -> !;
     }

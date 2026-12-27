@@ -45,6 +45,13 @@ hal_fn_impl! {
             NUM_CPUS.load(Ordering::Relaxed)
         }
 
+        fn cpu_is_online(cpu: usize) -> bool {
+            // #1097: the executor's online set is marked by
+            // BSP/AP bring-up completion; num_cpus() counts
+            // ACPI-ENUMERATED CPUs including never-started APs.
+            executor::is_cpu_online(cpu as u8)
+        }
+
         fn reset() -> ! {
             info!("shutdown...");
             loop {
