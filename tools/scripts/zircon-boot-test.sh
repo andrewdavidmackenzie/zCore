@@ -116,9 +116,14 @@ launch_qemu() {
   case "$ARCH" in
     aarch64)
       local append_args="ROOTPROC=${rootproc} LOG=${LOG:-warn}"
+      # #1108: -machine follows the board; qemu-accel.sh picks
+      # HVF/KVM/MTTCG with a hosted-runner-safe TCG fallback.
+      source "$(dirname "$0")/qemu-aarch64-args.sh"
+      set_qemu_aarch64_args "$ARCH" "$BOARD" "$(pwd)"
       qemu-system-aarch64 \
+        $QEMU_ACCEL \
         -m 2G -display none -no-reboot -nographic \
-        -machine virt -cpu cortex-a72 -smp "$CORES" \
+        -machine "$AARCH64_MACHINE" -cpu "${QEMU_ACCEL_CPU:-cortex-a72}" -smp "$CORES" \
         -serial mon:stdio \
         -kernel "$KERNEL_BIN" \
         -initrd "$ROOTFS_IMG" \

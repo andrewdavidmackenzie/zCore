@@ -20,13 +20,20 @@ TIMEOUT="${RUST_TESTS_TIMEOUT:-120}"
 source "$(dirname "$0")/get-target-cores.sh"
 CORES=$(get_target_cores "$BOARD")
 
+# #1108: -machine follows the board (gicv3 boards need
+# gic-version=3) and qemu-accel.sh picks HVF/KVM/MTTCG with a
+# hosted-runner-safe TCG fallback.
+source "$(dirname "$0")/qemu-aarch64-args.sh"
+set_qemu_aarch64_args "$ARCH" "$BOARD" "$(pwd)"
+
 case "$ARCH" in
   aarch64)
     KERNEL="target/${CONFIG}/release/kernel.bin"
     QEMU_CMD=(
       qemu-system-aarch64
+      $QEMU_ACCEL
       -m 2G -display none -no-reboot -nographic
-      -machine virt -cpu cortex-a72 -smp "$CORES"
+      -machine "$AARCH64_MACHINE" -cpu "${QEMU_ACCEL_CPU:-cortex-a72}" -smp "$CORES"
       -kernel "$KERNEL"
       -serial mon:stdio
     )

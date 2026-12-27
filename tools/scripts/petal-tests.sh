@@ -17,7 +17,10 @@
 set -euo pipefail
 
 ARCH="${1:?Usage: $0 <arch>}"
-CONFIG="petal-tests.qemu-${ARCH}"
+# #1108: CONFIG selectable — the gicv3 (HVF-accelerated) variant is
+# petal-tests.qemu-aarch64-gicv3.
+CONFIG="${PETAL_TESTS_CONFIG:-petal-tests.qemu-${ARCH}}"
+BOARD="${CONFIG##*.}"
 KERNEL_DIR="target/${CONFIG}/release"
 TIMEOUT="${PETAL_TESTS_TIMEOUT:-1800}"
 # Private log directory per run: two concurrent runs on the same host
@@ -67,10 +70,15 @@ if [ "$ARCH" = "x86_64" ]; then
   )
 else
   KERNEL="$KERNEL_DIR/kernel.bin"
+  # #1108: -machine follows the board; qemu-accel.sh picks
+  # HVF/KVM/MTTCG with a hosted-runner-safe TCG fallback.
+  source "$(dirname "$0")/qemu-aarch64-args.sh"
+  set_qemu_aarch64_args "$ARCH" "$BOARD" "$(pwd)"
   QEMU_CMD=(
     qemu-system-aarch64
+    $QEMU_ACCEL
     -m 2G -display none -no-reboot -nographic
-    -machine virt -cpu cortex-a72 -smp "$CORES"
+    -machine "$AARCH64_MACHINE" -cpu "${QEMU_ACCEL_CPU:-cortex-a72}" -smp "$CORES"
     -serial mon:stdio
     -kernel "$KERNEL"
     -initrd "$ROOTFS_IMG"

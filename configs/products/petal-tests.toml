@@ -16,4 +16,9 @@ rootfs-contents = "petal"
 extra-cmdline = ["kernel.enable-debugging-syscalls=true"]
 
 # The petal rootfs and runner work on the QEMU boards.
-supported-boards = ["qemu-aarch64", "qemu-x86_64"]
+supported-boards = ["qemu-aarch64", "qemu-aarch64-gicv3", "qemu-x86_64"]
+
+# #1108: the GICv3/HVF board runs the virtual timer (HVF hides EL2 and
+# traps physical-timer MSR) and selects the GICv3 driver at runtime.
+[board-cmdline]
+qemu-aarch64-gicv3 = ["timer=virtual", "gic=v3"]
