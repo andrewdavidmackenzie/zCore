@@ -49,6 +49,9 @@ skip_package = true
 [dependencies]
 zerocopy = { version = "0.8", default-features = false, features = ["derive"] }
 hal = { path = "../hal" }
+# #1048: vendored with the cancel API. Needed on ALL targets — the
+# libos scheduler reuses TimerHandle for its seq-id queue too.
+naive-timer = { path = "../../vendor/naive-timer" }
 log = "0.4"
 spin = "0.9"
 cfg-if = "1.0"
@@ -64,7 +67,6 @@ bitmap-allocator = { version = "0.4", optional = true }
 
 # Bare-metal mode
 [target.'cfg(target_os = "none")'.dependencies]
-naive-timer = "0.2.0"
 # Frame/heap allocators (moved from kernel)
 bitmap-allocator = "0.4"
 

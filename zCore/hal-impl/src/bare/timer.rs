@@ -261,7 +261,10 @@ hal_fn_impl! {
             drain_deferred_callbacks()
         }
 
-        fn timer_set(deadline: Duration, callback: Box<dyn FnOnce(Duration) + Send + Sync>) {
+        fn timer_set(
+            deadline: Duration,
+            callback: Box<dyn FnOnce(Duration) + Send + Sync>,
+        ) -> naive_timer::TimerHandle {
             debug!("Set timer at: {:?}", deadline);
 
             // Disable interrupts first, then acquire the lock.
@@ -271,10 +274,10 @@ hal_fn_impl! {
             // re-entry). Matches Fuchsia's IrqSave guard pattern.
             let irq_was_on = crate::interrupt::intr_get();
             crate::interrupt::intr_off();
-            {
+            let handle = {
                 let mut timer = NAIVE_TIMER.lock();
                 // #862 diagnostics: count executed callbacks.
-                timer.add(deadline, move |now| {
+                let handle = timer.add(deadline, move |now| {
                     EXPIRE_COUNT.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
                     callback(now);
                 });
@@ -286,6 +289,26 @@ hal_fn_impl! {
                 // NOTE: no hardware arming here — the periodic tick
                 // (see timer_tick) fires deadlines within one period;
                 // cross-CPU one-shot arming was the frozen-idle bug.
+                handle
+            };
+            if irq_was_on {
+                crate::interrupt::intr_on();
+            }
+            handle
+        }
+
+        fn timer_cancel(handle: naive_timer::TimerHandle) {
+            // Same lock discipline as timer_set: the timer IRQ takes
+            // this lock, so interrupts go off first (same-CPU
+            // deadlock prevention).
+            let irq_was_on = crate::interrupt::intr_get();
+            crate::interrupt::intr_off();
+            {
+                let mut timer = NAIVE_TIMER.lock();
+                // #1048: eagerly remove the armed entry so it never
+                // expires. A `false` return (already expired or
+                // cancelled) is fine — idempotent by design.
+                timer.cancel(handle);
             }
             if irq_was_on {
                 crate::interrupt::intr_on();
