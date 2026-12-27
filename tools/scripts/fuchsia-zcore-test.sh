@@ -154,28 +154,21 @@ fi
 
 echo "fuchsia-zcore-test: arch=$ARCH boot=$DISPLAY_ARTIFACT timeout=${TIMEOUT}s"
 
-# #1093 convention + #1099 review: pass the accelerator EXPLICITLY.
-# QEMU's own default is TCG even when /dev/kvm exists (KVM requires
-# -accel kvm / -enable-kvm), so a bare invocation silently runs TCG
-# while /dev/kvm-based banners misreport KVM. Default here to the
-# actual behavior (TCG) so the banner can never lie; QEMU_ACCEL=kvm
-# opts into real KVM; QEMU_ACCEL=none is an accepted alias for TCG
-# (matches the other lanes' force-TCG override).
-# The array is always populated: no empty-expansion edge under
-# `set -u` (CodeRabbit #1099).
-ACCEL_ARGS=(-accel tcg)
-ACCEL_LABEL="TCG (explicit default — matches QEMU's own default)"
-if [ "${QEMU_ACCEL:-}" = "kvm" ]; then
-    ACCEL_ARGS=(-accel kvm)
-    ACCEL_LABEL="KVM (explicit, QEMU_ACCEL=kvm)"
-elif [ "${QEMU_ACCEL:-}" = "none" ]; then
-    ACCEL_LABEL="TCG (forced by QEMU_ACCEL=none)"
+# #1101: request the best available acceleration (KVM on capable
+# hosts — ~10-30x faster than TCG; CI runners without /dev/kvm get
+# TCG, identical to the previous default). QEMU_ACCEL=none forces TCG
+# for timing-sensitive runs. The helper's banner prints what QEMU got.
+QEMU_ACCEL_CPU=""
+if [ "$ARCH" = x86_64 ]; then
+    source "$SCRIPT_DIR/qemu-accel.sh" "x86_64"
+else
+    source "$SCRIPT_DIR/qemu-accel.sh" "$ARCH"
 fi
-echo "fuchsia-zcore-test: ACCELERATION: $ACCEL_LABEL"
+accel_banner
 
 "$QEMU" \
     -m 2G -no-reboot -display none -smp "$CORES" \
-    "${ACCEL_ARGS[@]}" \
+    $QEMU_ACCEL \
     "${QEMU_ARCH_ARGS[@]}" \
     -drive if=none,id=hd0,file="$DISK",format=raw \
     -device virtio-blk-pci,drive=hd0 \
