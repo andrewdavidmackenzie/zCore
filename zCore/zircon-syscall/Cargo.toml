@@ -12,7 +12,6 @@ description = "Zircon syscalls implementation"
 
 deny-page-fault = []
 elf = ["zircon-object/elf"]
-libos = []
 
 [package.metadata.cargo-all-features]
 # Depends on hal-impl (default-features = false) with no libos feature
