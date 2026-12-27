@@ -30,7 +30,7 @@ extern crate alloc;
 pub mod sys {
     pub use zircon_abi::consts::*;
     pub use zircon_abi::errors::*;
-    pub use zircon_abi::syscall::*;
+    pub use zircon_abi::raw::*;
     // Re-export types, excluding HandleValue which is already in syscall.
     pub use zircon_abi::types::{
         ChannelCallArgs, ExceptionContext, ExceptionHeader, ExceptionReport, HandleBasicInfo,

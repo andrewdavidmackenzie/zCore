@@ -4,7 +4,7 @@ use alloc::vec::Vec;
 
 use crate::handle::RawHandle;
 use crate::{impl_handle_based, Handle, HandleBased, Status};
-use zircon_abi::syscall;
+use zircon_abi::raw;
 
 /// A Zircon channel endpoint.
 ///
@@ -20,7 +20,7 @@ impl Channel {
     pub fn create() -> Result<(Channel, Channel), Status> {
         let mut h0: RawHandle = 0;
         let mut h1: RawHandle = 0;
-        Status::ok(syscall::zx_channel_create(0, &mut h0, &mut h1))?;
+        Status::ok(raw::zx_channel_create(0, &mut h0, &mut h1))?;
         Ok((
             Channel(Handle::from_syscall(h0)),
             Channel(Handle::from_syscall(h1)),
@@ -37,7 +37,7 @@ impl Channel {
         // raw value leaves an invalid Handle whose drop is a no-op (the
         // kernel consumed them).
         let raws: Vec<RawHandle> = handles.iter_mut().map(|h| h.take()).collect();
-        Status::ok(syscall::zx_channel_write(
+        Status::ok(raw::zx_channel_write(
             self.raw_handle(),
             0,
             bytes,
@@ -47,7 +47,7 @@ impl Channel {
 
     /// Write a message (bytes only, no handles) to the channel.
     pub fn write_bytes(&self, bytes: &[u8]) -> Result<(), Status> {
-        Status::ok(syscall::zx_channel_write(self.raw_handle(), 0, bytes, &[]))
+        Status::ok(raw::zx_channel_write(self.raw_handle(), 0, bytes, &[]))
     }
 
     /// Read a message from the channel.
@@ -60,7 +60,7 @@ impl Channel {
         // #536: read raw values, then wrap the received ones — no
         // in-place reinterpretation.
         let mut raws: Vec<RawHandle> = alloc::vec![0; handles.len()];
-        Status::ok(syscall::zx_channel_read(
+        Status::ok(raw::zx_channel_read(
             self.raw_handle(),
             0,
             bytes,
@@ -84,7 +84,7 @@ impl Channel {
     pub fn read_bytes(&self, bytes: &mut [u8]) -> Result<usize, Status> {
         let mut actual_bytes: u32 = 0;
         let mut actual_handles: u32 = 0;
-        Status::ok(syscall::zx_channel_read(
+        Status::ok(raw::zx_channel_read(
             self.raw_handle(),
             0,
             bytes,

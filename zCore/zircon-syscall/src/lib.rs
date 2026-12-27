@@ -41,7 +41,6 @@ mod handle;
 #[cfg(feature = "hypervisor")]
 mod hypervisor;
 mod iob;
-mod object;
 mod pager;
 mod port;
 mod resource;
@@ -56,6 +55,7 @@ mod test_syscalls;
 mod time;
 mod vmar;
 mod vmo;
+mod zx_object;
 
 /// Zircon pseudo-handle for the current thread (`zx_thread_self()`).
 const ZX_PSEUDO_HANDLE_THREAD_SELF: HandleValue = 0xFFFF_0001;

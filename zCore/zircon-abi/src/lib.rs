@@ -27,4 +27,4 @@ pub mod types;
 pub mod zbi;
 
 #[cfg(feature = "userspace")]
-pub mod syscall;
+pub mod raw;
