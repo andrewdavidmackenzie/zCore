@@ -276,7 +276,10 @@ pub fn run_userstart(zbi: impl AsRef<[u8]>, cmdline: &str) -> Arc<Process> {
     // handles by type instead of by positional index.
     let handles = alloc::vec![
         Handle::new(proc.clone(), Rights::DEFAULT_PROCESS), // PA_PROC_SELF
-        Handle::new(proc.vmar(), Rights::DEFAULT_VMAR | Rights::IO), // PA_VMAR_ROOT
+        Handle::new(
+            proc.vmar(),
+            Rights::DEFAULT_VMAR | Rights::IO | Rights::EXECUTE,
+        ), // PA_VMAR_ROOT
         Handle::new(job, Rights::DEFAULT_JOB),              // PA_JOB_DEFAULT
         Handle::new(resource, Rights::DEFAULT_RESOURCE),    // PA_RESOURCE
         Handle::new(zbi_vmo, Rights::DEFAULT_VMO),          // PA_VMO_BOOTDATA,0
@@ -783,9 +786,19 @@ pub fn run_fuchsia_userboot(zbi: impl AsRef<[u8]>, _cmdline: &str) -> Arc<Proces
     let handle = Handle::new(user_channel, Rights::DEFAULT_CHANNEL);
 
     let proc_handle = || Handle::new(proc.clone(), Rights::DEFAULT_PROCESS);
-    let vmar_handle = || Handle::new(proc.vmar(), Rights::DEFAULT_VMAR | Rights::IO);
+    let vmar_handle = || {
+        Handle::new(
+            proc.vmar(),
+            Rights::DEFAULT_VMAR | Rights::IO | Rights::EXECUTE,
+        )
+    };
     let thread_handle = || Handle::new(thread.clone(), Rights::DEFAULT_THREAD);
-    let image_vmar_handle = || Handle::new(image_vmar.clone(), Rights::DEFAULT_VMAR | Rights::IO);
+    let image_vmar_handle = || {
+        Handle::new(
+            image_vmar.clone(),
+            Rights::DEFAULT_VMAR | Rights::IO | Rights::EXECUTE,
+        )
+    };
     let log_handle = || Handle::new(log.clone(), log_rights);
 
     // Message 1 — process capability:
