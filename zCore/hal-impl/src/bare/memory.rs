@@ -11,10 +11,15 @@
 
 use crate::heap::Heap;
 use core::ops::Range;
-use hal::PhysAddr;
+use hal::{PhysAddr, PAGE_SIZE};
 use lock::IrqLock;
 
-const PAGE_BITS: usize = 12;
+/// log2(PAGE_SIZE) — derived from the same cfg-selected constant so
+/// 2^PAGE_BITS == PAGE_SIZE holds for every page size (4096 → 12,
+/// 16384 → 14 on aarch64-macOS libos). Previously hardcoded to 12,
+/// which mis-computed frame numbers/addresses under a 16K PAGE_SIZE.
+const PAGE_BITS: usize = PAGE_SIZE.ilog2() as usize;
+const _: () = assert!(1 << PAGE_BITS == PAGE_SIZE);
 
 // ============================================================
 // Bitmap frame allocator + buddy heap allocator (all bare metal)
