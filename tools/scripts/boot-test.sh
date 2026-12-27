@@ -75,6 +75,7 @@ case "$ARCH" in
     OVMF=$(find_ovmf) || exit 1
     QEMU_CMD=(
       qemu-system-x86_64
+      $QEMU_ACCEL
       -m 2G -display none -no-reboot -nographic
       -machine q35 -smp "$CORES" -cpu qemu64,+rdrand
       -serial mon:stdio
@@ -87,6 +88,7 @@ case "$ARCH" in
     IMAGE="$ROOTFS_IMG"
     QEMU_CMD=(
       qemu-system-riscv64
+      $QEMU_ACCEL
       -m 2G -display none -no-reboot -nographic
       -machine virt -smp "$CORES"
       -kernel "$KERNEL"

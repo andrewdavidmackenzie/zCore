@@ -43,6 +43,12 @@ hal_fn_def! {
         /// device tree) at boot. Returns 1 in libos/single-CPU mode.
         pub fn num_cpus() -> usize { 1 }
 
+        /// #1097: whether the given CPU (index) actually started.
+        /// `num_cpus()` counts discovered processors; an AP that
+        /// fails to start stays offline. Returns true in
+        /// libos/single-CPU mode.
+        pub fn cpu_is_online(_cpu: usize) -> bool { true }
+
         /// Shutdown/reboot the machine.
         pub fn reset() -> !;
     }
@@ -298,7 +304,24 @@ hal_fn_def! {
 
         /// Set a new timer. After `deadline`, the `callback` will be called.
         /// TODO: use `Instant` as the type of `deadline`.
-        pub fn timer_set(deadline: Duration, callback: Box<dyn FnOnce(Duration) + Send + Sync>);
+        ///
+        /// Returns the [`naive_timer::TimerHandle`] identifying the
+        /// armed entry; pass it to [`timer_cancel`] to remove it.
+        /// #1048: callers that replace or cancel a pending deadline
+        /// MUST cancel the old entry, or it stays armed in the timer
+        /// heap and fires as silent stale overhead.
+        pub fn timer_set(deadline: Duration, callback: Box<dyn FnOnce(Duration) + Send + Sync>) -> naive_timer::TimerHandle;
+
+        /// Cancel a timer previously armed by [`timer_set`].
+        ///
+        /// Returns via the handle's own API (the bare-metal
+        /// `Timer::cancel` reports whether the entry was still
+        /// armed); idempotent — cancelling an expired or already
+        /// cancelled handle is a no-op. Default: no-op (implementations
+        /// without a cancellable timer).
+        pub fn timer_cancel(handle: naive_timer::TimerHandle) {
+            let _ = handle;
+        }
 
         /// Check timers, call when timer interrupt happened.
         pub(crate) fn timer_tick();

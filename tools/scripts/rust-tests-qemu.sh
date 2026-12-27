@@ -26,6 +26,24 @@ CORES=$(get_target_cores "$BOARD")
 source "$(dirname "$0")/qemu-aarch64-args.sh"
 set_qemu_aarch64_args "$ARCH" "$BOARD" "$(pwd)"
 
+# #1101: the shared helper is aarch64-focused and leaves x86_64 on
+# TCG; request acceleration there too (KVM on capable hosts; CI
+# runners without /dev/kvm get TCG — identical to the previous
+# behavior). QEMU_ACCEL=none still forces TCG.
+if [ "$ARCH" = x86_64 ]; then
+    QEMU_ACCEL_CPU=""
+    # Re-apply the caller's documented override (none/hvf/kvm) only
+    # if the aarch64 helper already consumed it into
+    # _QEMU_ACCEL_OVERRIDE (replacing QEMU_ACCEL with flag-form
+    # output); otherwise keep the caller's original value intact
+    # (#1101 review).
+    if [ -n "${_QEMU_ACCEL_OVERRIDE:-}" ]; then
+        QEMU_ACCEL="$_QEMU_ACCEL_OVERRIDE"
+    fi
+    source "$(dirname "$0")/qemu-accel.sh" "x86_64"
+    accel_banner
+fi
+
 case "$ARCH" in
   aarch64)
     KERNEL="target/${CONFIG}/release/kernel.bin"
@@ -62,6 +80,7 @@ case "$ARCH" in
     fi
     QEMU_CMD=(
       qemu-system-x86_64
+      $QEMU_ACCEL
       -m 4G -display none -no-reboot -nographic
       # +rdrand: the kernel CPRNG executes RDRAND; qemu64 lacks it by
       # default and the instruction raises #UD (found by wiring the
@@ -76,6 +95,7 @@ case "$ARCH" in
     KERNEL="target/${CONFIG}/release/kernel.bin"
     QEMU_CMD=(
       qemu-system-riscv64
+      $QEMU_ACCEL
       -m 2G -display none -no-reboot -nographic
       -machine virt -smp "$CORES"
       -bios default

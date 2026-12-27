@@ -127,7 +127,10 @@ hal_fn_impl! {
                 .unwrap()
         }
 
-        fn timer_set(deadline: Duration, callback: Box<dyn FnOnce(Duration) + Send + Sync>) {
+        fn timer_set(
+            deadline: Duration,
+            callback: Box<dyn FnOnce(Duration) + Send + Sync>,
+        ) -> naive_timer::TimerHandle {
             // Arms the callback on the shared single-thread deadline
             // scheduler. This bounds timer threads to exactly one for
             // the whole process: previously every call spawned a
@@ -136,10 +139,9 @@ hal_fn_impl! {
             // re-arm on every poll — thread count grew with
             // registration rate × remaining deadline (#857).
             //
-            // Canceled or replaced deadlines leave a stale *queue
-            // entry* (not a thread) that fires at its original
-            // deadline and no-ops in the callback (Weak upgrade /
-            // deadline check), which is harmless.
+            // #1048: the returned handle lets callers cancel/replace
+            // a pending entry instead of leaving it armed as stale
+            // overhead until its original deadline.
             //
             // Teardown safety (#852): the worker touches only the
             // leaked scheduler state and the callbacks themselves —
@@ -159,6 +161,22 @@ hal_fn_impl! {
             // possibly-earlier deadline (no-op if it is busy running
             // callbacks — it re-checks the queue afterwards).
             sched.cond.notify_one();
+            // The seq is this scheduler's unique entry id — reuse the
+            // vendored handle type so both backends share one API.
+            naive_timer::TimerHandle::from_id(seq)
+        }
+
+        fn timer_cancel(handle: naive_timer::TimerHandle) {
+            // #1048: remove the armed entry from the shared queue.
+            // Idempotent — an expired or unknown id is a no-op.
+            let sched = scheduler();
+            let mut state = sched.state.lock().unwrap();
+            let id = handle.id();
+            let v = core::mem::take(&mut state.queue).into_vec();
+            let kept: std::vec::Vec<TimerEntry> =
+                v.into_iter().filter(|e| e.seq != id).collect();
+            state.queue = kept.into_iter().collect();
+            drop(state);
         }
     }
 }

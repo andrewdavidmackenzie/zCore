@@ -35,6 +35,25 @@ PRODUCT="${1:-core}"
 SECONDS_BUDGET="${2:-300}"
 REPO_ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 ARCH="${D2_ARCH:-x86_64}"
+
+# #1101: request the best available acceleration (KVM/HVF when the
+# host has it; TCG otherwise). QEMU_ACCEL=none forces TCG for
+# timing-sensitive runs; D2_ACCEL=<flags> overrides entirely.
+# aarch64 defers its default to the boot branch below — the board
+# decides there (#1113: the gicv3 board is HVF-capable, gicv2 is not).
+if [ -z "${D2_ACCEL:-}" ] && [ "$ARCH" = x86_64 ]; then
+    # qemu-accel.sh enables errexit/pipefail for its own body; this
+    # script previously ran with only nounset, so restore its options
+    # after sourcing (a failed `kill` on an early QEMU exit must not
+    # abort before the markers are printed).
+    set +e
+    set +o pipefail 2>/dev/null || true
+    QEMU_ACCEL_CPU=""
+    # shellcheck source=tools/scripts/qemu-accel.sh
+    . "$REPO_ROOT/tools/scripts/qemu-accel.sh" "$ARCH"
+    accel_banner
+    D2_ACCEL="$QEMU_ACCEL"
+fi
 case "$ARCH" in
     x86_64|aarch64) ;;
     *)
@@ -129,7 +148,7 @@ if [ "$ARCH" = x86_64 ]; then
     # shellcheck source=tools/scripts/find-ovmf.sh
     . "$REPO_ROOT/tools/scripts/find-ovmf.sh"
     OVMF="$(find_ovmf)"
-    qemu-system-x86_64 -m "${D2_MEM:-2G}" -no-reboot -display none -nographic \
+    qemu-system-x86_64 $D2_ACCEL -m "${D2_MEM:-2G}" -no-reboot -display none -nographic \
         -monitor none -smp "${D2_SMP:-4}" -machine q35 -cpu Skylake-Client,-check \
         -serial "file:$LOG" \
         -drive if=pflash,format=raw,readonly=on,file="$OVMF" \
@@ -140,17 +159,20 @@ if [ "$ARCH" = x86_64 ]; then
         < /dev/null >"$LOG_DIR/$PRODUCT.qemu" 2>&1 &
 else
     # #1113: -machine follows the board (gic-version=3 for the gicv3
-    # board) and qemu-accel.sh picks the acceleration — HVF
-    # auto-selects for the gicv3 (virtual-timer) board on arm64
-    # macOS, TCG elsewhere. The gicv2 board stays on TCG (its
-    # kernel cannot run accelerated: gic-400 driver + physical
-    # timer).
-    source "$REPO_ROOT/tools/scripts/qemu-aarch64-args.sh"
-    set_qemu_aarch64_args aarch64 "$AARCH64_BOARD" "$REPO_ROOT"
-    qemu-system-aarch64 -m "${D2_MEM:-2G}" -no-reboot -display none \
+    # board). #1101/#1121: D2_ACCEL=<flags> overrides entirely;
+    # otherwise the board selects the acceleration — the gicv3
+    # (virtual-timer) board auto-selects HVF on arm64 macOS; the
+    # gicv2 board stays on TCG (its kernel cannot run accelerated:
+    # gic-400 driver + physical timer).
+    if [ -z "${D2_ACCEL:-}" ]; then
+        # shellcheck source=tools/scripts/qemu-aarch64-args.sh
+        source "$REPO_ROOT/tools/scripts/qemu-aarch64-args.sh"
+        set_qemu_aarch64_args aarch64 "$AARCH64_BOARD" "$REPO_ROOT"
+        D2_ACCEL="$QEMU_ACCEL"
+    fi
+    qemu-system-aarch64 $D2_ACCEL -m "${D2_MEM:-2G}" -no-reboot -display none \
         -monitor none -smp "${D2_SMP:-4}" \
-        -machine "$AARCH64_MACHINE" -cpu "${QEMU_ACCEL_CPU:-cortex-a72}" \
-        $QEMU_ACCEL \
+        -machine "$AARCH64_MACHINE" -cpu "${D2_CPU:-${QEMU_ACCEL_CPU:-cortex-a72}}" \
         -kernel "$KERNEL" -initrd "$ART/fuchsia.zbi" \
         -serial "file:$LOG" \
         -drive if=none,id=sysd,"file=$DISK",format=raw \

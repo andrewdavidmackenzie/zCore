@@ -151,6 +151,13 @@ impl Executor {
             // finish parks in WFI and shutdown hangs with the suite
             // fully completed (the aarch64 rust-tests "freeze": every
             // module ran, the exit code was never taken).
+            //
+            // TODO(test): no direct regression test — the invariant
+            // ("shutdown is observed even with parked tasks left")
+            // needs a QEMU suite whose runner parks tasks then exits;
+            // every rust-tests/product run exercises it today (the
+            // lane hanging here IS the regression signal) — see the
+            // #976 audit and #1032.
             if crate::runtime::shutdown_requested() {
                 return;
             }
@@ -251,6 +258,13 @@ impl Executor {
                 // racing this window either sees halted=true and
                 // sends the IPI (breaking the hlt below), or its
                 // notified bit is found by the scan itself.
+                //
+                // TODO(test): covered indirectly — the QEMU
+                // park/wake stress (zircon-tests bringup_residuals,
+                // #1117) hammers the exact race window this dance
+                // closes; a direct test would need to pin the
+                // interleaving, which the stress's N×R rounds do
+                // statistically. See #976/#1032.
                 crate::set_cpu_halted(self.task_collection_cpu(), true);
                 // Before going idle, do one more take_task() to catch
                 // notifications that arrived during the previous task's

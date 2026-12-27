@@ -28,6 +28,13 @@ define_count_helper!(Timer);
 struct TimerInner {
     deadline: Option<Duration>,
     slack: Duration,
+    /// #1048: the handle of the entry currently armed in the
+    /// backend timer (NAIVE_TIMER on bare-metal, the scheduler
+    /// queue in libos). `None` when nothing is armed. Cancelled in
+    /// `set` (replacement) and `cancel` — previously the old entry
+    /// stayed armed and fired as silent stale overhead (~190
+    /// callbacks/s on a D3 boot).
+    handle: Option<hal_impl::TimerHandle>,
 }
 
 /// Slack specifies how much a timer or event is allowed to deviate from its deadline.
@@ -75,18 +82,28 @@ impl Timer {
     /// If the deadline is already in the past (or zero), the timer fires
     /// immediately by asserting SIGNALED synchronously.
     pub fn set(self: &Arc<Self>, deadline: Duration, slack: Duration) {
-        let fire_now = {
+        let (fire_now, stale_handle) = {
             let mut inner = self.inner.lock();
             inner.slack = slack;
+            // #1048: the previous entry (if any) must be cancelled —
+            // `timer_set` below arms a fresh one. Taking it out under
+            // the lock keeps concurrent `set`/`cancel` callers from
+            // double-cancelling; the backend cancel itself runs
+            // outside `inner` (it takes the NAIVE_TIMER lock; see the
+            // lock-ordering note in `cancel`).
+            let stale_handle = inner.handle.take();
             let now = hal_impl::timer::timer_now();
             if deadline <= now {
                 inner.deadline = None;
-                true
+                (true, stale_handle)
             } else {
                 inner.deadline = Some(deadline);
-                false
+                (false, stale_handle)
             }
         };
+        if let Some(h) = stale_handle {
+            hal_impl::timer::timer_cancel(h);
+        }
         // Signal operations are done outside the lock to avoid
         // potential deadlocks with signal handler callbacks.
         if fire_now {
@@ -103,10 +120,23 @@ impl Timer {
             // `drain_deferred_callbacks` after the lock is released.
             let deferred: Arc<dyn Fn(core::time::Duration) + Send + Sync> =
                 Arc::new(move |now| weak.upgrade().map(|timer| timer.touch(now)).unwrap_or(()));
-            hal_impl::timer::timer_set(
+            let handle = hal_impl::timer::timer_set(
                 deadline,
                 Box::new(move |now| hal_impl::timer::defer_timer_callback(deferred, now)),
             );
+            // Store the new handle so a later set/cancel can cancel
+            // it. If a concurrent `set` already replaced it, the
+            // inner.handle we take here is the NEWER one — the
+            // cancel above ran under the same lock ordering, so the
+            // loser's handle is simply stale-but-cancelled-later (the
+            // backend cancel is idempotent).
+            let stale = {
+                let mut inner = self.inner.lock();
+                inner.handle.replace(handle)
+            };
+            if let Some(h) = stale {
+                hal_impl::timer::timer_cancel(h);
+            }
         }
     }
 
@@ -114,9 +144,17 @@ impl Timer {
     ///
     /// Clears `Signal::SIGNALED` if it was asserted.
     pub fn cancel(&self) {
-        {
+        let stale_handle = {
             let mut inner = self.inner.lock();
             inner.deadline = None;
+            inner.handle.take()
+        };
+        // #1048: actually remove the armed backend entry. Runs
+        // outside `inner` — `timer_cancel` takes the NAIVE_TIMER
+        // lock, and `inner` (IrqLock) must never be held across it
+        // (timer callbacks re-take `inner` from IRQ context).
+        if let Some(h) = stale_handle {
+            hal_impl::timer::timer_cancel(h);
         }
         self.base.signal_clear(Signal::SIGNALED);
     }
@@ -142,6 +180,10 @@ impl Timer {
             if now >= deadline {
                 self.base.signal_set(Signal::SIGNALED);
                 inner.deadline = None;
+                // #1048: the entry has now expired in the backend —
+                // drop the stale handle (a later cancel of it is a
+                // harmless no-op, but don't leave it looking armed).
+                inner.handle = None;
             }
         }
     }

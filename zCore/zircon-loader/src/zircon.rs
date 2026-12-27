@@ -933,9 +933,26 @@ async fn run_user(thread: CurrentThread) {
         // The details are available in the `trapframe` crate on crates.io.
         #[cfg(all(target_arch = "aarch64", target_os = "none"))]
         program_watchpoints(&thread.inner().debug_watchpoints());
+        // #983: x86_64 mirrors aarch64's program/clear pattern — arm
+        // the thread's hardware watchpoints ONLY in user mode. A
+        // watchpoint armed across kernel code (page-fault handlers,
+        // guarded user-buffer copies that write through watched USER
+        // addresses, IRQ handling) wedges QEMU TCG's vCPU inside
+        // cpu_check_watchpoint: the kernel-mode access never completes
+        // and no #DB is delivered (host-sampler evidence in #983).
+        // Real hardware and KVM deliver a kernel-mode #DB instead;
+        // zCore does not implement kernel-mode debug delivery (#799),
+        // so disarming in the kernel is Fuchsia-faithful too: the
+        // watchpoint fires on the USER access, the #DB arrives as
+        // TrapReason::HardwareBreakpoint, and the exception is
+        // delivered normally.
+        #[cfg(all(target_arch = "x86_64", target_os = "none"))]
+        ctx.debug_regs_leave_kernel();
         ctx.enter_uspace();
         #[cfg(all(target_arch = "aarch64", target_os = "none"))]
         clear_watchpoints();
+        #[cfg(all(target_arch = "x86_64", target_os = "none"))]
+        UserContext::debug_regs_enter_kernel();
 
         // Back from the userspace: the trap reason is fresh here.
         let trap_reason = ctx.trap_reason();
