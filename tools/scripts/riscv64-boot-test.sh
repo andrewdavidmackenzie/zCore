@@ -19,6 +19,13 @@ BOARD="${CONFIG##*.}"
 source "$(dirname "$0")/get-target-cores.sh"
 CORES=$(get_target_cores "$BOARD")
 
+# Auto-detect KVM/HVF acceleration (falls back to TCG; CI runners
+# without /dev/kvm get TCG — identical to the previous behavior).
+# #1101: request acceleration instead of silently running TCG.
+QEMU_ACCEL_CPU=""
+source "$(dirname "$0")/qemu-accel.sh" "$ARCH"
+accel_banner
+
 TIMEOUT=30
 
 if ! command -v qemu-system-riscv64 &>/dev/null; then
@@ -40,6 +47,7 @@ echo "==> Booting riscv64 in QEMU..."
 OUTPUT=$(mktemp)
 
 qemu-system-riscv64 \
+  $QEMU_ACCEL \
   -m 2G -smp "$CORES" -display none -no-reboot -nographic \
   -machine virt -bios default \
   -serial mon:stdio \

@@ -19,6 +19,18 @@ set -euo pipefail
 source "$(dirname "$0")/get-target-cores.sh"
 CORES=$(get_target_cores "aarch64")
 
+# #1101: request the best available acceleration (KVM on aarch64
+# hosts; TCG elsewhere — CI runners unchanged). QEMU_ACCEL=none
+# forces TCG.
+QEMU_ACCEL_CPU=""
+source "$(dirname "$0")/qemu-accel.sh" "aarch64"
+accel_banner
+if [ -n "${QEMU_ACCEL_CPU:-}" ]; then
+  CPU_ARG=(-cpu "$QEMU_ACCEL_CPU")
+else
+  CPU_ARG=(-cpu cortex-a72)
+fi
+
 TIMEOUT=30
 
 if ! command -v qemu-system-aarch64 &>/dev/null; then
@@ -120,7 +132,7 @@ QEMU_IN="$TMPD/qemu_in"
 touch "$OUTPUT"
 mkfifo "$QEMU_IN"
 
-qemu-system-aarch64 -M virt -cpu cortex-a72 -m 2G -smp "$CORES" \
+qemu-system-aarch64 $QEMU_ACCEL -M virt "${CPU_ARG[@]}" -m 2G -smp "$CORES" \
   -drive if=pflash,format=raw,readonly=on,file="$EDK2" \
   -drive if=pflash,format=raw,file="$VARS" \
   -drive format=raw,file="$ESP" \

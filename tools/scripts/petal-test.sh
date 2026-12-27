@@ -24,7 +24,20 @@ CONFIG="zircon-hello.qemu-${ARCH}"
 source "$(dirname "$0")/get-target-cores.sh"
 CORES=$(get_target_cores "qemu-${ARCH}")
 
+# Auto-detect KVM/HVF acceleration (falls back to TCG; CI runners
+# without /dev/kvm get TCG — identical to the previous behavior).
+# #1101: request acceleration instead of silently running TCG.
+QEMU_ACCEL_CPU=""
+source "$(dirname "$0")/qemu-accel.sh" "$ARCH"
+accel_banner
+
 echo "==> Building petal $BIN for $ARCH..."
+
+if [ -n "${QEMU_ACCEL_CPU:-}" ]; then
+  CPU_ARG=(-cpu "$QEMU_ACCEL_CPU")
+else
+  CPU_ARG=(-cpu cortex-a72)
+fi
 
 case "$ARCH" in
   aarch64)
@@ -32,8 +45,9 @@ case "$ARCH" in
     KERNEL="target/${CONFIG}/release/kernel.bin"
     QEMU_CMD=(
       qemu-system-aarch64
+      $QEMU_ACCEL
       -m 2G -display none -no-reboot -nographic
-      -machine virt -cpu cortex-a72 -smp "$CORES"
+      -machine virt "${CPU_ARG[@]}" -smp "$CORES"
       -serial mon:stdio
     )
     ;;
@@ -45,6 +59,7 @@ case "$ARCH" in
     OVMF=$(find_ovmf) || exit 1
     QEMU_CMD=(
       qemu-system-x86_64
+      $QEMU_ACCEL
       -m 4G -display none -no-reboot -nographic
       -machine q35 -cpu max,-x2apic -smp "$CORES"
       -serial mon:stdio
@@ -56,6 +71,7 @@ case "$ARCH" in
     KERNEL="target/${CONFIG}/release/kernel.bin"
     QEMU_CMD=(
       qemu-system-riscv64
+      $QEMU_ACCEL
       -m 2G -display none -no-reboot -nographic
       -machine virt -smp "$CORES"
       -bios default

@@ -34,6 +34,16 @@ LOG="${PETAL_TESTS_LOG:-$LOG_DIR/qemu.log}"
 source "$(dirname "$0")/get-target-cores.sh"
 CORES=$(get_target_cores "qemu-${ARCH}")
 
+# #1101: request acceleration on x86_64 hosts (KVM; CI runners
+# without /dev/kvm get TCG — identical to the previous behavior).
+# QEMU_ACCEL=none still forces TCG. aarch64 resolves its accel below
+# via qemu-aarch64-args.sh (#1108).
+if [ "$ARCH" = x86_64 ]; then
+    QEMU_ACCEL_CPU=""
+    source "$(dirname "$0")/qemu-accel.sh" "x86_64"
+    accel_banner
+fi
+
 case "$ARCH" in
   aarch64) ;;
   x86_64) ;;
@@ -62,6 +72,7 @@ if [ "$ARCH" = "x86_64" ]; then
   OVMF=$(find_ovmf) || exit 1
   QEMU_CMD=(
     qemu-system-x86_64
+    $QEMU_ACCEL
     -m 4G -display none -no-reboot -nographic
     -machine q35 -cpu max,-x2apic -smp "$CORES"
     -serial mon:stdio

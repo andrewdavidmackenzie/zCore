@@ -29,6 +29,16 @@ CORES=$(get_target_cores "$BOARD")
 # Resolve the rootfs image for the selection's product manifest.
 ROOTFS_IMG=$(cargo xtask rootfs-image -m "$CONFIG" --print-path)
 
+# #1101: request acceleration on x86_64 hosts (KVM; CI runners
+# without /dev/kvm get TCG — identical to the previous behavior).
+# QEMU_ACCEL=none still forces TCG. aarch64 resolves its accel inside
+# the case arm below via qemu-aarch64-args.sh (#1108).
+if [ "$ARCH" = x86_64 ]; then
+    QEMU_ACCEL_CPU=""
+    source "$(dirname "$0")/qemu-accel.sh" "x86_64"
+    accel_banner
+fi
+
 case "$ARCH" in
   aarch64)
     KERNEL="target/${CONFIG}/release/kernel.bin"
@@ -67,6 +77,7 @@ case "$ARCH" in
     OVMF=$(find_ovmf) || exit 1
     QEMU_CMD=(
       qemu-system-x86_64
+      $QEMU_ACCEL
       -m 2G -smp "$CORES" -display none -no-reboot -nographic
       -machine q35 -cpu qemu64,+rdrand
       -serial mon:stdio

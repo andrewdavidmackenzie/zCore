@@ -32,6 +32,16 @@ fi
 source "$(dirname "$0")/get-target-cores.sh"
 CORES=$(get_target_cores "$BOARD")
 
+# #1101: request acceleration on x86_64 hosts (KVM; CI runners
+# without /dev/kvm get TCG — identical to the previous behavior).
+# QEMU_ACCEL=none still forces TCG. aarch64 resolves its accel inside
+# launch_qemu via qemu-aarch64-args.sh (#1108).
+if [ "$ARCH" = x86_64 ]; then
+    QEMU_ACCEL_CPU=""
+    source "$(dirname "$0")/qemu-accel.sh" "x86_64"
+    accel_banner
+fi
+
 # Per-architecture configuration.
 case "$ARCH" in
   aarch64)
@@ -138,6 +148,7 @@ launch_qemu() {
         return 1
       fi
       qemu-system-x86_64 \
+        $QEMU_ACCEL \
         -m 4G -display none -no-reboot -nographic \
         -machine q35 -smp "$CORES" \
         -cpu qemu64,+rdrand,+rdtscp,+sse3,+ssse3,+sse4.1,+sse4.2,+popcnt,+cx16 \
