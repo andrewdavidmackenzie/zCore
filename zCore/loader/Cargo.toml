@@ -2,7 +2,7 @@
 name = "loader"
 version = "0.1.0"
 edition = "2021"
-description = "Zircon user program loader and runner."
+description = "Kernel-side boot image loader: builds the first user process from a ZBI or rootfs."
 
 [dependencies]
 zerocopy = { version = "0.8", default-features = false, features = ["derive"] }

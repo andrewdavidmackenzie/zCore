@@ -9,7 +9,6 @@
 //! aarch64/riscv64 — a 128 MiB `.bss` on aarch64 shifts the image over
 //! the initrd and breaks early page-table setup).
 
-use crate::heap::Heap;
 use core::ops::Range;
 use hal::{PhysAddr, PAGE_SIZE};
 use lock::IrqLock;
@@ -262,3 +261,8 @@ mod bitmap {
 pub use bitmap::{
     frame_alloc, frame_dealloc, init, insert_regions, stack_arena_alloc, stack_arena_dealloc,
 };
+
+/// Private buddy-system heap allocator (moved from hal-impl/src/heap.rs).
+/// Only the global allocator in this module uses it.
+mod heap;
+pub(crate) use heap::Heap;

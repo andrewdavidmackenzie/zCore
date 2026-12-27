@@ -6,7 +6,7 @@ use core::ptr::NonNull;
 use core::{fmt, ptr};
 
 /// A heap that uses buddy system with configurable order.
-pub struct Heap<const ORDER: usize> {
+pub(crate) struct Heap<const ORDER: usize> {
     // buddy system with max order of `ORDER - 1`
     free_list: [LinkedList; ORDER],
 
