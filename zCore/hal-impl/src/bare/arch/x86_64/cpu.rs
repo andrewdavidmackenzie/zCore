@@ -46,10 +46,15 @@ hal_fn_impl! {
         }
 
         fn cpu_is_online(cpu: usize) -> bool {
-            // #1097: the executor's online set is marked by
-            // BSP/AP bring-up completion; num_cpus() counts
-            // ACPI-ENUMERATED CPUs including never-started APs.
-            executor::is_cpu_online(cpu as u8)
+            // #1097: the executor's online set is keyed by hardware
+            // CPU id (APIC ID on x86_64) and marked by BSP/AP bring-up
+            // completion; the syscall layer passes the dense record
+            // index. Translate through the SMP map so sparse APIC IDs
+            // report correctly (contiguous IDs behave identically).
+            match super::smp::logical_to_apic(cpu) {
+                Some(apic) => executor::is_cpu_online(apic),
+                None => false,
+            }
         }
 
         fn reset() -> ! {

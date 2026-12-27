@@ -96,9 +96,6 @@ pub fn secondary_init() {
     vm::init();
     info!("cpu {} drivers init ...", crate::cpu::cpu_id());
     drivers::intc_init().unwrap();
-    // #1097: this AP completed bring-up — mark it online so per-CPU
-    // info records report it accurately.
-    executor::mark_cpu_online(crate::cpu::cpu_id());
     let plic = crate::device_registry::all_irq()
         .find("riscv-plic")
         .expect("IRQ device 'riscv-plic' not initialized!");
@@ -108,5 +105,9 @@ pub fn secondary_init() {
         plic.name()
     );
     plic.init_hart();
+    // #1097: this AP completed bring-up — mark it online so per-CPU
+    // info records report it accurately. Must run after every bring-up
+    // failure path (PLIC lookup + init) per mark_cpu_online's contract.
+    executor::mark_cpu_online(crate::cpu::cpu_id());
 }
 pub mod platform;
