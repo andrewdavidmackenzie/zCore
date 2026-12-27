@@ -185,6 +185,15 @@ fn cpu_online(cpu_id: u8) -> bool {
         != 0
 }
 
+/// #1097: whether `cpu_id` actually started (its executor completed
+/// bring-up and called `mark_cpu_online`). `num_cpus()` counts
+/// ACPI-ENUMERATED processors, which includes APs that never started;
+/// per-CPU records must derive their online flag from THIS, not from
+/// `num_cpus()`.
+pub fn is_cpu_online(cpu_id: u8) -> bool {
+    cpu_online(cpu_id)
+}
+
 /// Global shutdown request, set by the kernel's shutdown path (the
 /// `run_executor` wrapper once its future completes). Checked by
 /// `run_until_idle`'s loop so the caller regains control even while

@@ -15,6 +15,11 @@ hal_fn_impl! {
             (MPIDR_EL1.get() & 0x3) as usize
         }
 
+        fn cpu_is_online(cpu: usize) -> bool {
+            // #1097: marked by primary/secondary bring-up completion.
+            executor::is_cpu_online(cpu as u8)
+        }
+
         fn cpu_frequency() -> u16 {
             0
         }

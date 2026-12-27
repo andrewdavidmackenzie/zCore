@@ -280,6 +280,10 @@ pub fn primary_init() {
         crate::imp::memory::stack_arena_dealloc,
     );
     executor::init_runtimes(&cpu_ids);
+    // #1097: the primary is online the moment its runtime exists —
+    // per-CPU info records derive their online flag from this
+    // (x86_64 already marks the BSP; aarch64/riscv now match).
+    executor::mark_cpu_online(crate::cpu::cpu_id());
     // Register the executor's context switch as the KernelMutex yield
     // function so contending tasks yield to the lock holder instead of
     // spinning (see #829). Must run after the runtimes exist.
@@ -361,6 +365,9 @@ pub fn secondary_init() {
     drivers::init_secondary_gic();
     // Enable the per-core timer
     timer::init();
+    // #1097: this AP completed bring-up — mark it online so per-CPU
+    // info records report it accurately.
+    executor::mark_cpu_online(cpu::cpu_id());
     info!("secondary core {} initialized", cpu::cpu_id());
 }
 
