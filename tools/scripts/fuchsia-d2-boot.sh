@@ -40,6 +40,12 @@ ARCH="${D2_ARCH:-x86_64}"
 # host has it; TCG otherwise). QEMU_ACCEL=none forces TCG for
 # timing-sensitive runs; D2_ACCEL=<flags> overrides entirely.
 if [ -z "${D2_ACCEL:-}" ]; then
+    # qemu-accel.sh enables errexit/pipefail for its own body; this
+    # script previously ran with only nounset, so restore its options
+    # after sourcing (a failed `kill` on an early QEMU exit must not
+    # abort before the markers are printed).
+    set +e
+    set +o pipefail 2>/dev/null || true
     QEMU_ACCEL_CPU=""
     # shellcheck source=tools/scripts/qemu-accel.sh
     . "$REPO_ROOT/tools/scripts/qemu-accel.sh" "$ARCH"
@@ -144,7 +150,8 @@ if [ "$ARCH" = x86_64 ]; then
 else
     qemu-system-aarch64 $D2_ACCEL -m "${D2_MEM:-2G}" -no-reboot -display none \
         -monitor none -smp "${D2_SMP:-4}" \
-        -machine "virt,highmem-ecam=off" ${D2_CPU:-${QEMU_ACCEL_CPU:-cortex-a72}} \
+        -machine "virt,highmem-ecam=off" \
+        -cpu "${D2_CPU:-${QEMU_ACCEL_CPU:-cortex-a72}}" \
         -kernel "$KERNEL" -initrd "$ART/fuchsia.zbi" \
         -serial "file:$LOG" \
         -drive if=none,id=sysd,"file=$DISK",format=raw \

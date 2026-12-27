@@ -32,6 +32,14 @@ set_qemu_aarch64_args "$ARCH" "$BOARD" "$(pwd)"
 # behavior). QEMU_ACCEL=none still forces TCG.
 if [ "$ARCH" = x86_64 ]; then
     QEMU_ACCEL_CPU=""
+    # Re-apply the caller's documented override (none/hvf/kvm) only
+    # if the aarch64 helper already consumed it into
+    # _QEMU_ACCEL_OVERRIDE (replacing QEMU_ACCEL with flag-form
+    # output); otherwise keep the caller's original value intact
+    # (#1101 review).
+    if [ -n "${_QEMU_ACCEL_OVERRIDE:-}" ]; then
+        QEMU_ACCEL="$_QEMU_ACCEL_OVERRIDE"
+    fi
     source "$(dirname "$0")/qemu-accel.sh" "x86_64"
     accel_banner
 fi

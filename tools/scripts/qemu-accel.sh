@@ -77,7 +77,10 @@ case "$OS:$ARCH" in
     fi
     ;;
   Linux:x86_64)
-    if [ -e /dev/kvm ] && [ -w /dev/kvm ]; then
+    # #1101 review: KVM cannot execute a foreign-architecture guest —
+    # only select it when the HOST is x86_64 too (an aarch64 Linux
+    # host with /dev/kvm must keep x86_64 guests on TCG).
+    if [ -e /dev/kvm ] && [ -w /dev/kvm ] && [ "$(uname -m)" = "x86_64" ]; then
         QEMU_ACCEL_CPU="host"
         QEMU_ACCEL="-accel kvm"
     else

@@ -41,6 +41,7 @@ case "$ARCH" in
     KERNEL="target/${CONFIG}/release/kernel.bin"
     QEMU_BASE_CMD=(
       qemu-system-aarch64
+      $QEMU_ACCEL
       -m 2G -display none -no-reboot -nographic
       -machine virt "${CPU_ARG[@]}" -smp "$CORES"
       -serial mon:stdio

@@ -14,6 +14,9 @@ set -euo pipefail
 
 CONFIG="${1:-busybox.qemu-riscv64}"
 BOARD="${CONFIG##*.}"
+# #1101 review: this script never defines ARCH (the callers pass only
+# the selection); the accel helper needs it.
+ARCH="riscv64"
 
 # Read core count from board config
 source "$(dirname "$0")/get-target-cores.sh"
