@@ -362,7 +362,7 @@ hal_fn_impl! {
                 let armed = LAST_ARMED_NANOS.load(Ordering::Relaxed);
                 let gap_us = armed.saturating_sub(now.as_nanos() as u64) / 1000;
                 // IRQ context: never take the console lock here.
-                crate::console::console_write_fmt_early(format_args!(
+                crate::hal_fn::console::console_write_fmt_early(format_args!(
                     "[timer] ticks={} expired={} armed_gap={}us now={:?}\n",
                     n, expired, gap_us, now
                 ));

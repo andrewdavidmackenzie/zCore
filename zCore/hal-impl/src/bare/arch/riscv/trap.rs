@@ -1,5 +1,6 @@
+use crate::common::ipi::IpiReason;
 use crate::thread::{get_current_thread, set_current_thread};
-use crate::{IpiReason, MMUFlags};
+use crate::MMUFlags;
 use alloc::vec::Vec;
 use hal::TrapReason;
 use riscv::register::scause;

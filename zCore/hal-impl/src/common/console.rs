@@ -129,15 +129,7 @@ pub async fn console_read(buf: &mut [u8]) -> usize {
 
 // --- Console window size ---
 
-/// The POSIX `winsize` structure.
-#[repr(C)]
-#[derive(Clone, Copy, Default)]
-pub struct ConsoleWinSize {
-    pub ws_row: u16,
-    pub ws_col: u16,
-    pub ws_xpixel: u16,
-    pub ws_ypixel: u16,
-}
+pub use hal::ConsoleWinSize;
 
 /// Returns the size information of the console, see [`ConsoleWinSize`].
 pub fn console_win_size() -> ConsoleWinSize {

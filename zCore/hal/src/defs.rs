@@ -63,3 +63,13 @@ impl From<CachePolicy> for u32 {
         val as u32
     }
 }
+
+/// Console window size (the POSIX `winsize` structure, for TIOCGWINSZ).
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+pub struct ConsoleWinSize {
+    pub ws_row: u16,
+    pub ws_col: u16,
+    pub ws_xpixel: u16,
+    pub ws_ypixel: u16,
+}

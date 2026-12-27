@@ -44,11 +44,15 @@ pub use common::aarch64_exception::*;
 /// Physical-frame handle from the common frame allocator (bare metal).
 pub use common::mem::PhysFrame;
 pub use common::vm::{clear_active_page_table, set_active_page_table, switch_to_kernel_page_table};
-pub use common::{addr, console, context, defs::*, ipi::*, user};
+pub use common::{addr, context, defs::*, user};
 pub use config::KernelConfig;
 // #1048: the timer-entry handle shared by the bare-metal and libos
 // backends; object's Timer stores it to cancel replaced/
 // cancelled deadlines.
+// Re-export the console dispatch module at the crate root — callers use
+// `hal_impl::console::console_write_str()` etc. (the hal_fn interface path).
+pub use crate::hal_fn::console;
+
 pub use imp::{
     boot::{primary_init, primary_init_early, secondary_init},
     *,

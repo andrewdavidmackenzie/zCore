@@ -31,7 +31,7 @@ pub mod vm;
 pub use addr::{DevVAddr, PhysAddr, VirtAddr};
 pub use config::KernelConfig;
 pub use context::{TrapReason, UserContextField};
-pub use defs::{CachePolicy, MMUFlags, PAGE_SIZE};
+pub use defs::{CachePolicy, ConsoleWinSize, MMUFlags, PAGE_SIZE};
 pub use device::{DeviceError, DeviceResult};
 pub use kernel_handler::KernelHandler;
 pub use scheme::{

@@ -194,10 +194,6 @@ hal_fn_def! {
         pub fn ipi_reason() -> Vec<usize>;
     }
 
-    pub mod console {
-        pub fn console_write_early(_s: &str) {}
-    }
-
     /// Thread spawning.
     pub mod thread: common::thread {
         /// Spawn a new thread.
@@ -396,5 +392,15 @@ hal_fn_def! {
         pub fn vdso_constants() -> VdsoConstants {
             vdso_constants_template()
         }
+    }
+
+    /// Console output and input. Defaults route to the generic
+    /// console layer (common/console.rs); `console_write_early` is
+    /// arch-specific (each arch writes to its own UART/framebuffer
+    /// — see bare/arch/*/mod.rs's hal_fn_impl!).
+    pub mod console: common::console {
+        /// Write a string to the console — the early/lock-free path,
+        /// safe from interrupt context and panic paths. ARCH-SPECIFIC.
+        pub fn console_write_early(s: &str);
     }
 }
