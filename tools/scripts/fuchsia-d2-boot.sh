@@ -39,7 +39,9 @@ ARCH="${D2_ARCH:-x86_64}"
 # #1101: request the best available acceleration (KVM/HVF when the
 # host has it; TCG otherwise). QEMU_ACCEL=none forces TCG for
 # timing-sensitive runs; D2_ACCEL=<flags> overrides entirely.
-if [ -z "${D2_ACCEL:-}" ]; then
+# aarch64 defers its default to the boot branch below — the board
+# decides there (#1113: the gicv3 board is HVF-capable, gicv2 is not).
+if [ -z "${D2_ACCEL:-}" ] && [ "$ARCH" = x86_64 ]; then
     # qemu-accel.sh enables errexit/pipefail for its own body; this
     # script previously ran with only nounset, so restore its options
     # after sourcing (a failed `kill` on an early QEMU exit must not
@@ -82,7 +84,15 @@ done
 mkdir -p "$LOG_DIR"
 
 MODEL="fuchsia-bringup.qemu-$ARCH"
-echo "fuchsia-d2-boot: building zCore ($ARCH) with $ART/fuchsia.zbi"
+if [ "$ARCH" = aarch64 ]; then
+    # #1113: D2_BOARD selects the board (default: the GICv2 TCG
+    # board). qemu-aarch64-gicv3 is the HVF-compatible board
+    # (timer=virtual — the physical-timer MSR traps under HVF) and
+    # makes the D2 boot loop ~5x faster on arm64 macOS.
+    AARCH64_BOARD="${D2_BOARD:-qemu-aarch64}"
+    MODEL="fuchsia-bringup.$AARCH64_BOARD"
+fi
+echo "fuchsia-d2-boot: building zCore ($MODEL) with $ART/fuchsia.zbi"
 (
     cd "$REPO_ROOT" &&
     USERSPACE_ZBI="$ART/fuchsia.zbi" \
@@ -148,10 +158,21 @@ if [ "$ARCH" = x86_64 ]; then
         "${NET_ARGS[@]}" "${GPU_ARGS[@]}" \
         < /dev/null >"$LOG_DIR/$PRODUCT.qemu" 2>&1 &
 else
+    # #1113: -machine follows the board (gic-version=3 for the gicv3
+    # board). #1101/#1121: D2_ACCEL=<flags> overrides entirely;
+    # otherwise the board selects the acceleration — the gicv3
+    # (virtual-timer) board auto-selects HVF on arm64 macOS; the
+    # gicv2 board stays on TCG (its kernel cannot run accelerated:
+    # gic-400 driver + physical timer).
+    if [ -z "${D2_ACCEL:-}" ]; then
+        # shellcheck source=tools/scripts/qemu-aarch64-args.sh
+        source "$REPO_ROOT/tools/scripts/qemu-aarch64-args.sh"
+        set_qemu_aarch64_args aarch64 "$AARCH64_BOARD" "$REPO_ROOT"
+        D2_ACCEL="$QEMU_ACCEL"
+    fi
     qemu-system-aarch64 $D2_ACCEL -m "${D2_MEM:-2G}" -no-reboot -display none \
         -monitor none -smp "${D2_SMP:-4}" \
-        -machine "virt,highmem-ecam=off" \
-        -cpu "${D2_CPU:-${QEMU_ACCEL_CPU:-cortex-a72}}" \
+        -machine "$AARCH64_MACHINE" -cpu "${D2_CPU:-${QEMU_ACCEL_CPU:-cortex-a72}}" \
         -kernel "$KERNEL" -initrd "$ART/fuchsia.zbi" \
         -serial "file:$LOG" \
         -drive if=none,id=sysd,"file=$DISK",format=raw \
