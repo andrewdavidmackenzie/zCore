@@ -27,8 +27,20 @@ log = "warn"
 rootfs-contents = "fuchsia"
 extra-cmdline = ["kernel.fuchsia-userboot=true"]
 
+# Boards this product is known to run on. NOTE TOML structure: this
+# key MUST sit at the document root — before any [section] header.
+# It previously lived after [board-cmdline], silently becoming a key
+# inside that table: ProductConfig::supported_boards parsed as None
+# and the product×board validation in Selection::parse never ran
+# (any board paired with this product, including typos). Found via
+# the #1126 CodeRabbit review.
+supported-boards = ["qemu-x86_64", "qemu-aarch64", "qemu-aarch64-gicv3"]
+
 # #1058: the GICv3/HVF board runs the virtual timer (HVF hides EL2 and
 # traps physical-timer MSR) and selects the GICv3 driver at runtime.
+# #1113: the gicv3 board is validated for the D2 boot path (fxfs
+# mounts, base drivers load; the full-boot HVF OOM is tracked on
+# #862) — it must be pairable with this product.
 [board-cmdline]
 qemu-aarch64-gicv3 = ["timer=virtual", "gic=v3"]
 
@@ -36,4 +48,3 @@ qemu-aarch64-gicv3 = ["timer=virtual", "gic=v3"]
 # (x86_64 from bringup.x64-balanced, aarch64 from
 # bringup.qemu-arm64-balanced); the xtask resolves the directory from
 # the build's target arch.
-supported-boards = ["qemu-x86_64", "qemu-aarch64"]

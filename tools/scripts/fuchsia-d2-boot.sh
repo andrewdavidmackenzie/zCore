@@ -159,16 +159,19 @@ if [ "$ARCH" = x86_64 ]; then
         < /dev/null >"$LOG_DIR/$PRODUCT.qemu" 2>&1 &
 else
     # #1113: -machine follows the board (gic-version=3 for the gicv3
-    # board). #1101/#1121: D2_ACCEL=<flags> overrides entirely;
-    # otherwise the board selects the acceleration — the gicv3
-    # (virtual-timer) board auto-selects HVF on arm64 macOS; the
-    # gicv2 board stays on TCG (its kernel cannot run accelerated:
-    # gic-400 driver + physical timer).
+    # board). The helper derives BOTH the machine and the accel:
+    # D2_ACCEL=<flags> (if the user set it) overrides the accel
+    # entirely, but the machine is still derived — AARCH64_MACHINE
+    # must never be unset (set -u would abort the launch). With a
+    # user accel, the CPU stays the default cortex-a72: the helper's
+    # `host` pairs only with its own -accel hvf/kvm (#1126 review).
+    # shellcheck source=tools/scripts/qemu-aarch64-args.sh
+    source "$REPO_ROOT/tools/scripts/qemu-aarch64-args.sh"
+    set_qemu_aarch64_args aarch64 "$AARCH64_BOARD" "$REPO_ROOT"
     if [ -z "${D2_ACCEL:-}" ]; then
-        # shellcheck source=tools/scripts/qemu-aarch64-args.sh
-        source "$REPO_ROOT/tools/scripts/qemu-aarch64-args.sh"
-        set_qemu_aarch64_args aarch64 "$AARCH64_BOARD" "$REPO_ROOT"
         D2_ACCEL="$QEMU_ACCEL"
+    else
+        QEMU_ACCEL_CPU=""
     fi
     qemu-system-aarch64 $D2_ACCEL -m "${D2_MEM:-2G}" -no-reboot -display none \
         -monitor none -smp "${D2_SMP:-4}" \
