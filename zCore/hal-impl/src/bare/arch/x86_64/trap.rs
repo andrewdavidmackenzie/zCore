@@ -72,7 +72,14 @@ pub(super) const _X86_INT_APIC_ERROR: usize = X86_INT_LOCAL_APIC_BASE + 0x2;
 /// pending timer always outranks the stuck bit, so the next tick
 /// wakes the executor loop and runs the self-heal below, which EOIs
 /// the wedged bit and restores normal delivery.
+///
+/// TODO(test): the class invariant (wakeup < timer) is load-bearing
+/// for the self-heal — pinned at compile time below (#976/#1032).
 pub(super) const X86_INT_IPI_WAKEUP: usize = 0x80;
+
+// The self-heal in `super_timer` requires the timer to outrank the
+// wake IPI (a wedged wake-IPI bit must not block the timer vector).
+const _: () = assert!(X86_INT_IPI_WAKEUP >> 4 < X86_INT_APIC_TIMER >> 4);
 
 // ISA IRQ numbers
 pub(super) const _X86_ISA_IRQ_PIT: usize = 0;
@@ -114,6 +121,15 @@ pub(super) fn super_timer() {
         }
         wedged
     });
+    // TODO(test): the heal itself has no direct regression test —
+    // the wedge (an accepted-but-never-EOI'd wake IPI) has no known
+    // deterministic trigger ("still under investigation" — #862's
+    // remaining layer), so a test cannot inject it from the guest.
+    // Coverage today: (a) the priority-class invariant the heal
+    // depends on is structural (see X86_INT_IPI_WAKEUP), (b) the
+    // wake-IPI path itself is hammered by the QEMU park/wake stress
+    // (#1117 bringup_residuals), and (c) a wedged CPU recovers within
+    // one tick under the stress. See #976/#1032.
     // Log after the guard drops — see interrupt.rs for the
     // unbounded-console-poll rationale.
     if wedged {
