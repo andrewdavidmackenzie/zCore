@@ -58,15 +58,17 @@ CORES="$(get_target_cores "$BOARD")"
 # hosts, TCG on CI runners). aarch64: qemu-aarch64-args.sh keeps the
 # GICv2 TCG board on TCG (its gic-400 kernel cannot boot accelerated)
 # and derives -machine from the board toml. QEMU_ACCEL=none forces
-# TCG for timing-sensitive runs.
+# TCG for timing-sensitive runs. The aarch64 helper prints its own
+# accel banner (it sources qemu-accel.sh in a subshell — accel_banner
+# is not defined in this shell).
 QEMU_ACCEL_CPU=""
 if [ "$ARCH" = x86_64 ]; then
     source "$SCRIPT_DIR/qemu-accel.sh" "x86_64"
+    accel_banner
 else
     source "$SCRIPT_DIR/qemu-aarch64-args.sh"
     set_qemu_aarch64_args "$ARCH" "$BOARD" "$ZCORE_ROOT"
 fi
-accel_banner
 
 MACHINE="fuchsia-bringup.$BOARD"
 PREBUILT="$ZCORE_ROOT/prebuilt/fuchsia/$ARCH"

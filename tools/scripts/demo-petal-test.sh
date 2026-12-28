@@ -22,10 +22,11 @@ TIMEOUT=30
 # pattern). The generic helper would select KVM/HVF for aarch64
 # regardless of board, but the GICv2 TCG board's kernel cannot run
 # accelerated — qemu-aarch64-args.sh keeps it on TCG and derives
-# -machine from the board toml. QEMU_ACCEL=none forces TCG.
+# -machine from the board toml. QEMU_ACCEL=none forces TCG. The
+# helper prints its own accel banner (it sources qemu-accel.sh in a
+# subshell — accel_banner is not defined in this shell).
 source "$(dirname "$0")/qemu-aarch64-args.sh"
 set_qemu_aarch64_args "$ARCH" "$BOARD" "$(pwd)"
-accel_banner
 
 # Read core count from board config
 source "$(dirname "$0")/get-target-cores.sh"
