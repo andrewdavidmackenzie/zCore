@@ -944,7 +944,7 @@ and vDSO from #121 first.
 
 ---
 
-### `rboot/` -- Legacy x86_64 UEFI Bootloader (Git Submodule)
+### `rboot/` -- Legacy x86_64 UEFI Bootloader (Vendored C tests)
 
 **Purpose:** Former UEFI bootloader for x86_64. Points to
 `https://github.com/rcore-os/rboot.git`.
@@ -956,14 +956,14 @@ for UEFI support via the `bootloader` crate.
 
 ---
 
-## Git Submodules
+## Vendored C testss
 
-### `tests/libc-test/` -- musl libc Test Suite (Git Submodule)
+### `kernel/tests/libc-test/` -- musl libc Test Suite (Vendored C tests)
 
 **Purpose:** The musl libc conformance test suite (C project). Used to validate
 zCore's Linux syscall compatibility.
 
-**Points to:** `https://github.com/rcore-os/libc-test`
+**Vendored from:** `https://github.com/rcore-os/libc-test (vendored)`
 
 **Status:** Actively used in CI. The `test.yml` workflow runs libc functional
 tests in QEMU via `tools/scripts/libc-test.sh`.

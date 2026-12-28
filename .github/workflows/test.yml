@@ -285,7 +285,7 @@ jobs:
 
   zircon-boot-test:
     name: Zircon Boot Test (aarch64)
-    # arm64 pool (see CI.md): hosted ubuntu-24.04-arm + hosted macOS
+    # arm64 pool (see docs/CI.md): hosted ubuntu-24.04-arm + hosted macOS
     # + the self-hosted Mini all carry the arm64 label; GitHub picks
     # whichever is free. Fork PRs map to the hosted-only ARM label so
     # untrusted code never runs on the Mini.
@@ -407,7 +407,7 @@ jobs:
 
   rust-tests-qemu:
     name: Rust Zircon Tests (${{ matrix.arch }})
-    # aarch64 uses the arm64 pool (see CI.md); x86_64 stays on
+    # aarch64 uses the arm64 pool (see docs/CI.md); x86_64 stays on
     # ubuntu-latest where the desktop competes. Fork PRs map to
     # hosted-only labels.
     runs-on: ${{ (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository) && (matrix.runner == 'ubuntu-latest' && 'ubuntu-24.04' || matrix.runner) || matrix.runner }}
@@ -483,7 +483,7 @@ jobs:
 
   petal-tests-qemu:
     name: Petal User-Mode Tests (${{ matrix.arch }})
-    # aarch64 uses the arm64 pool (see CI.md); x86_64 stays on
+    # aarch64 uses the arm64 pool (see docs/CI.md); x86_64 stays on
     # ubuntu-latest. Fork PRs map to hosted-only labels.
     runs-on: ${{ (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository) && (matrix.runner == 'ubuntu-latest' && 'ubuntu-24.04' || matrix.runner) || matrix.runner }}
     timeout-minutes: 45
@@ -655,7 +655,7 @@ jobs:
 
   fuchsia-test-aarch64:
     name: Fuchsia Test (aarch64)
-    # arm64 pool (see CI.md): hosted ubuntu-24.04-arm + hosted macOS
+    # arm64 pool (see docs/CI.md): hosted ubuntu-24.04-arm + hosted macOS
     # + the self-hosted Mini. Fork PRs map to the hosted-only ARM
     # label. No container (macOS pool members can't take one).
     runs-on: ubuntu-24.04-arm
