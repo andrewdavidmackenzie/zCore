@@ -69,6 +69,12 @@ trap cleanup EXIT
 
 # Same QEMU recipe as the board (configs/boards/qemu-x86_64.toml): q35,
 # Skylake-Client TCG, 8 CPUs, 2G, UEFI via OVMF, PS/2 keyboard present.
+# #1101: request the best available acceleration (KVM on capable hosts;
+# CI runners without /dev/kvm get TCG — identical to the previous
+# behavior). QEMU_ACCEL=none forces TCG for timing-sensitive runs.
+QEMU_ACCEL_CPU=""
+source "$REPO_ROOT/tools/scripts/qemu-accel.sh" "x86_64"
+accel_banner
 source "$REPO_ROOT/tools/scripts/find-ovmf.sh"
 OVMF="$(find_ovmf)"
 
@@ -84,6 +90,7 @@ else
 fi
 
 "${LAUNCH[@]}" qemu-system-x86_64 -m 2G -no-reboot \
+    $QEMU_ACCEL \
     -display none -nographic -smp 8 -machine q35 -cpu Skylake-Client,-check \
     -serial "file:$LOG" \
     -monitor "unix:$MON,server,nowait" \

@@ -28,6 +28,17 @@ fi
 QPID_CURRENT=0
 trap 'kill -9 "$QPID_CURRENT" 2>/dev/null; rmdir "$LOCK" 2>/dev/null || true' EXIT
 
+# #1101: request the best available acceleration (KVM on capable
+# hosts, HVF/TCG elsewhere) before the capture loop. Resolve it in a
+# child bash — plain `source` would also import the helper's
+# `set -euo pipefail`, which could stop the loop when a `kill`/`wait`
+# fails on an already-dead QEMU.
+ACCEL_VARS="$(bash -c 'source "$1" aarch64 >/dev/null 2>&1; printf "%s\n%s\n" "${QEMU_ACCEL:-}" "${QEMU_ACCEL_CPU:-}"' _ "$REPO_ROOT/tools/scripts/qemu-accel.sh")"
+QEMU_ACCEL="$(sed -n 1p <<<"$ACCEL_VARS")"
+QEMU_ACCEL_CPU="$(sed -n 2p <<<"$ACCEL_VARS")"
+ACCEL="${QEMU_ACCEL:--accel tcg}"
+ACCEL_CPU="${QEMU_ACCEL_CPU:-cortex-a72}"
+
 if [ ! -x "$KERNEL" ] || [ ! -x "$ELF" ]; then
     echo "build first: USERSPACE_ZBI=$ZBI cargo xtask bin -m $MODEL" >&2
     exit 1
@@ -122,8 +133,9 @@ for i in $(seq 1 "$RUNS"); do
     python3 "$REPO_ROOT/tools/scripts/sparse-to-raw.py" "$SPARSE" "$disk" >/dev/null
 
     qemu-system-aarch64 -m 2G -no-reboot -display none \
+        $ACCEL \
         -monitor "unix:$mon,server,nowait" -smp 4 \
-        -machine "virt,highmem-ecam=off" -cpu cortex-a72 \
+        -machine "virt,highmem-ecam=off" -cpu "$ACCEL_CPU" \
         -kernel "$KERNEL" -initrd "$ZBI" \
         -serial "file:$log" \
         -drive if=none,id=sysd,"file=$disk",format=raw \

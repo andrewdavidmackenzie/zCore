@@ -18,6 +18,16 @@ ARCH="${2:?Usage: $0 <product.board> <arch>}"
 BOARD="${CONFIG##*.}"
 TIMEOUT=30
 
+# #1101/#1108: board-aware acceleration selection (the petal-tests.sh
+# pattern). The generic helper would select KVM/HVF for aarch64
+# regardless of board, but the GICv2 TCG board's kernel cannot run
+# accelerated — qemu-aarch64-args.sh keeps it on TCG and derives
+# -machine from the board toml. QEMU_ACCEL=none forces TCG. The
+# helper prints its own accel banner (it sources qemu-accel.sh in a
+# subshell — accel_banner is not defined in this shell).
+source "$(dirname "$0")/qemu-aarch64-args.sh"
+set_qemu_aarch64_args "$ARCH" "$BOARD" "$(pwd)"
+
 # Read core count from board config
 source "$(dirname "$0")/get-target-cores.sh"
 CORES=$(get_target_cores "$BOARD")
@@ -26,8 +36,9 @@ case "$ARCH" in
   aarch64)
     QEMU_BASE_CMD=(
       qemu-system-aarch64
+      $QEMU_ACCEL
       -m 2G -smp "$CORES" -display none -no-reboot -nographic
-      -machine virt -cpu cortex-a72
+      -machine "$AARCH64_MACHINE" -cpu "${QEMU_ACCEL_CPU:-cortex-a72}"
       -serial mon:stdio
     )
     ;;
