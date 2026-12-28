@@ -52,6 +52,22 @@ esac
 # Guest vCPUs come from the board definition (the kernel's ZCORE_MAX_CPUS).
 CORES="$(get_target_cores "$BOARD")"
 
+# #1101/#1108: board-aware acceleration selection, resolved here so
+# the aarch64 QEMU args below can use the board's machine + accel CPU
+# (the petal-tests.sh pattern). x86_64: plain helper (KVM on capable
+# hosts, TCG on CI runners). aarch64: qemu-aarch64-args.sh keeps the
+# GICv2 TCG board on TCG (its gic-400 kernel cannot boot accelerated)
+# and derives -machine from the board toml. QEMU_ACCEL=none forces
+# TCG for timing-sensitive runs.
+QEMU_ACCEL_CPU=""
+if [ "$ARCH" = x86_64 ]; then
+    source "$SCRIPT_DIR/qemu-accel.sh" "x86_64"
+else
+    source "$SCRIPT_DIR/qemu-aarch64-args.sh"
+    set_qemu_aarch64_args "$ARCH" "$BOARD" "$ZCORE_ROOT"
+fi
+accel_banner
+
 MACHINE="fuchsia-bringup.$BOARD"
 PREBUILT="$ZCORE_ROOT/prebuilt/fuchsia/$ARCH"
 OUT="$ZCORE_ROOT/target/$MACHINE/release"
@@ -96,7 +112,7 @@ if [ "$ARCH" = aarch64 ]; then
     [ -f "$KERNEL" ] || die "missing $KERNEL"
     DISPLAY_ARTIFACT="$KERNEL"
     QEMU_ARCH_ARGS+=(
-        -machine virt,highmem-ecam=off -cpu cortex-a72
+        -machine "$AARCH64_MACHINE" -cpu "${QEMU_ACCEL_CPU:-cortex-a72}"
         -kernel "$KERNEL"
     )
 else
@@ -153,18 +169,6 @@ else
 fi
 
 echo "fuchsia-zcore-test: arch=$ARCH boot=$DISPLAY_ARTIFACT timeout=${TIMEOUT}s"
-
-# #1101: request the best available acceleration (KVM on capable
-# hosts — ~10-30x faster than TCG; CI runners without /dev/kvm get
-# TCG, identical to the previous default). QEMU_ACCEL=none forces TCG
-# for timing-sensitive runs. The helper's banner prints what QEMU got.
-QEMU_ACCEL_CPU=""
-if [ "$ARCH" = x86_64 ]; then
-    source "$SCRIPT_DIR/qemu-accel.sh" "x86_64"
-else
-    source "$SCRIPT_DIR/qemu-accel.sh" "$ARCH"
-fi
-accel_banner
 
 "$QEMU" \
     -m 2G -no-reboot -display none -smp "$CORES" \

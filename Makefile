@@ -127,16 +127,12 @@ debug-qemu: build
 	@echo "    Connect with: make debug-lldb"
 	@echo "    Kernel symbols: $(KERNEL)"
 	@ROOTFS_IMG=$$(cargo xtask rootfs-image -m $(CONFIG) --print-path); \
-	ARCH="$(TARGET_ARCH)"; \
-	if [ ! -f tools/scripts/qemu-accel.sh ]; then D="$$(echo)"; \
-	  bash -c 'source tools/scripts/qemu-accel.sh "$$0"' "$$ARCH" || true; \
-	else \
-	  bash -c 'source tools/scripts/qemu-accel.sh "$$ARCH"' || true; \
-	fi 2>/dev/null; \
-	ACCEL="$${QEMU_ACCEL:--accel tcg}"; CPU="$${QEMU_ACCEL_CPU:-cortex-a72}"; \
+	ACCEL_VARS=$$(bash -c 'source tools/scripts/qemu-accel.sh "$$0" >/dev/null 2>&1; printf "%s\n%s\n" "$${QEMU_ACCEL:--accel tcg}" "$${QEMU_ACCEL_CPU:-}"' aarch64); \
+	ACCEL=$$(printf '%s\n' "$$ACCEL_VARS" | sed -n 1p); \
+	ACCEL_CPU=$$(printf '%s\n' "$$ACCEL_VARS" | sed -n 2p); \
 	qemu-system-aarch64 -m 2G -display none -no-reboot -nographic \
 		$$ACCEL \
-		-machine virt -cpu $$CPU -smp $(QEMU_CORES) \
+		-machine virt -cpu $${ACCEL_CPU:-cortex-a72} -smp $(QEMU_CORES) \
 		-kernel $(KERNEL_BIN) \
 		-serial mon:stdio \
 		-initrd "$$ROOTFS_IMG" \
@@ -169,8 +165,7 @@ debug-x86-qemu:
 	tools/x86-bootimage/target/release/x86-bootimage \
 		target/$(DEBUG_X86_CONFIG)/release/kernel \
 		target/$(DEBUG_X86_CONFIG)/release/kernel-zircon.img $$RAMDISK_ARGS; \
-	bash -c 'source tools/scripts/qemu-accel.sh x86_64' || true; \
-	ACCEL="$${QEMU_ACCEL:--accel tcg}"; \
+	ACCEL=$$(bash -c 'source tools/scripts/qemu-accel.sh x86_64 >/dev/null 2>&1; printf "%s" "$${QEMU_ACCEL:--accel tcg}"'); \
 	qemu-system-x86_64 -m 2G -display none -no-reboot -nographic \
 		$$ACCEL \
 		-machine q35 -smp $(X86_CORES) -cpu qemu64,+rdrand \
@@ -187,8 +182,7 @@ debug-x86-core-tests: core-tests-build
 	@echo "    Connect with: make debug-x86-gdb"
 	@echo "    Kernel symbols: target/core-tests.qemu-x86_64/release/kernel"
 	@. tools/scripts/find-ovmf.sh && OVMF=$$(find_ovmf) && \
-	bash -c 'source tools/scripts/qemu-accel.sh x86_64' || true; \
-	ACCEL="$${QEMU_ACCEL:--accel tcg}"; \
+	ACCEL=$$(bash -c 'source tools/scripts/qemu-accel.sh x86_64 >/dev/null 2>&1; printf "%s" "$${QEMU_ACCEL:--accel tcg}"'); \
 	qemu-system-x86_64 -m 4G -display none -no-reboot -nographic \
 		$$ACCEL \
 		-machine q35 -smp $(X86_CORES) \

@@ -28,9 +28,16 @@ rm -f $LOG $LLDB_LOG $MON_DUMP $SYM $FIFO $MON
 . tools/scripts/find-ovmf.sh && OVMF=$(find_ovmf)
 if [ -z "$OVMF" ]; then echo "OVMF not found"; exit 1; fi
 
-qemu-system-x86_64 -m 4G -display none -no-reboot \
-$QEMU_ACCEL \
+# #1101: request the best available acceleration (KVM on capable
+# hosts). Resolve it in a child bash — the helper is bash-only
+# (`set -euo pipefail`, bash conditionals) and sourcing it would
+# import those options into this zsh session. ${=...} at the launch
+# site: zsh does not word-split unquoted expansions, so "-accel kvm"
+# must be split into two QEMU arguments explicitly.
+QEMU_ACCEL="$(bash -c 'source "$1" x86_64 >/dev/null 2>&1; printf "%s" "${QEMU_ACCEL:--accel tcg}"' _ "$(dirname "$0")/qemu-accel.sh")"
 
+qemu-system-x86_64 -m 4G -display none -no-reboot \
+    ${=QEMU_ACCEL} \
     -machine q35 -smp 8 \
     -cpu qemu64,+rdrand,+rdtscp,+sse3,+ssse3,+sse4.1,+sse4.2,+popcnt,+cx16 \
     -serial file:$LOG \

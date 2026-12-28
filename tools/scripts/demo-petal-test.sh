@@ -13,17 +13,19 @@
 
 set -euo pipefail
 
-# #1101: request the best available acceleration (KVM on
-# capable hosts; TCG on CI runners). QEMU_ACCEL=none forces TCG.
-QEMU_ACCEL_CPU=""
-source "$(dirname "$0")/qemu-accel.sh" "aarch64"
-accel_banner
-
-
 CONFIG="${1:?Usage: $0 <product.board> <arch>}"
 ARCH="${2:?Usage: $0 <product.board> <arch>}"
 BOARD="${CONFIG##*.}"
 TIMEOUT=30
+
+# #1101/#1108: board-aware acceleration selection (the petal-tests.sh
+# pattern). The generic helper would select KVM/HVF for aarch64
+# regardless of board, but the GICv2 TCG board's kernel cannot run
+# accelerated — qemu-aarch64-args.sh keeps it on TCG and derives
+# -machine from the board toml. QEMU_ACCEL=none forces TCG.
+source "$(dirname "$0")/qemu-aarch64-args.sh"
+set_qemu_aarch64_args "$ARCH" "$BOARD" "$(pwd)"
+accel_banner
 
 # Read core count from board config
 source "$(dirname "$0")/get-target-cores.sh"
@@ -33,10 +35,9 @@ case "$ARCH" in
   aarch64)
     QEMU_BASE_CMD=(
       qemu-system-aarch64
-$QEMU_ACCEL \
-
+      $QEMU_ACCEL
       -m 2G -smp "$CORES" -display none -no-reboot -nographic
-      -machine virt -cpu cortex-a72
+      -machine "$AARCH64_MACHINE" -cpu "${QEMU_ACCEL_CPU:-cortex-a72}"
       -serial mon:stdio
     )
     ;;

@@ -83,14 +83,6 @@ done
 
 mkdir -p "$LOG_DIR"
 
-MODEL="fuchsia-bringup.qemu-$ARCH"
-# #523: the SMP default follows the board config (single source of
-# truth — 8 on qemu-x86_64), like every other lane. D2_SMP overrides;
-# 4 is the old TCG-contention default, kept for constrained hosts.
-D2_BOARD_X86="${D2_BOARD:-qemu-x86_64}"
-if [ -z "${D2_SMP:-}" ]; then
-    D2_SMP="$(bash -c ". \"$REPO_ROOT/tools/scripts/get-target-cores.sh\" && get_target_cores \"$D2_BOARD_X86\"")"
-fi
 if [ "$ARCH" = aarch64 ]; then
     # #1113: D2_BOARD selects the board (default: the GICv2 TCG
     # board). qemu-aarch64-gicv3 is the HVF-compatible board
@@ -98,6 +90,23 @@ if [ "$ARCH" = aarch64 ]; then
     # makes the D2 boot loop ~5x faster on arm64 macOS.
     AARCH64_BOARD="${D2_BOARD:-qemu-aarch64}"
     MODEL="fuchsia-bringup.$AARCH64_BOARD"
+    CORES_BOARD="$AARCH64_BOARD"
+else
+    MODEL="fuchsia-bringup.qemu-$ARCH"
+    CORES_BOARD="${D2_BOARD:-qemu-x86_64}"
+fi
+# #523: the SMP default follows the board the kernel BUILDS for (the
+# single source of truth — 8 on qemu-x86_64, 4 on qemu-aarch64), like
+# every other lane; resolving it from the x86 default gave an aarch64
+# boot -smp 8, which that board documents as panic-prone. D2_SMP
+# overrides. The lookup runs from REPO_ROOT — get-target-cores
+# resolves configs/boards relative to the CWD and silently returns 1
+# otherwise — and the board name goes in as a positional argument,
+# never interpolated into the script text. Fallback 4: the old
+# TCG-contention default, for a failed lookup.
+if [ -z "${D2_SMP:-}" ]; then
+    D2_SMP="$(cd "$REPO_ROOT" && bash -c '. tools/scripts/get-target-cores.sh && get_target_cores "$1"' _ "$CORES_BOARD")"
+    [ -n "$D2_SMP" ] || D2_SMP=4
 fi
 echo "fuchsia-d2-boot: building zCore ($MODEL) with $ART/fuchsia.zbi"
 (
