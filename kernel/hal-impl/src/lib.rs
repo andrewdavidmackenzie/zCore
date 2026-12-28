@@ -47,7 +47,10 @@ pub(crate) use kernel_handler::KHANDLER;
 pub use common::aarch64_exception::*;
 /// Physical-frame handle from the common frame allocator (bare metal).
 pub use common::mem::PhysFrame;
-pub use common::vm::{clear_active_page_table, set_active_page_table, switch_to_kernel_page_table};
+pub use common::vm::{
+    clear_active_page_table, release_quarantined_page_tables, set_active_page_table,
+    switch_to_kernel_page_table,
+};
 pub use common::{addr, context, defs::*, user};
 pub use config::KernelConfig;
 // #1048: the timer-entry handle shared by the bare-metal and libos

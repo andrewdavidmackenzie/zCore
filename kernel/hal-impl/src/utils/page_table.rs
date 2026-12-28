@@ -70,12 +70,21 @@ impl<L: PageTableLevel, PTE: GenericPTE> Drop for PageTableImpl<L, PTE> {
     fn drop(&mut self) {
         let table_phys = self.root.paddr();
         if self.owns_root && table_phys.0 != 0 {
-            crate::common::vm::wait_for_page_table_release(table_phys);
+            // #1103 (hunt-75): transfer the frames to the release
+            // path — they must never be freed while a CPU still has
+            // the table loaded in CR3. The old code spun 1000
+            // iterations and freed anyway: the recycled zero-filled
+            // root made every kernel-half walk on the straggler CPU
+            // fault, corrupting kernel state mid-teardown. The
+            // release path waits under a deadline, then quarantines
+            // the frames for the executor drain hook to release.
+            let intrm_tables = core::mem::take(&mut self.intrm_tables);
+            let root = core::mem::replace(&mut self.root, PhysFrame::empty());
+            crate::common::vm::release_page_table(table_phys, root, intrm_tables);
         }
-        // Fields (root, intrm_tables) are dropped after this,
-        // which frees the physical frames via PhysFrame::drop.
-        // (For a borrowed wrapper the root has `allocated: false`,
-        // so its drop is a no-op — the real owner keeps the frame.)
+        // (For a borrowed wrapper the root is now the `empty()`
+        // sentinel — not allocated — so its drop is a no-op and the
+        // real owner keeps the frame.)
     }
 }
 
