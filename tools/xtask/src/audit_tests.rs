@@ -1,6 +1,6 @@
 //! Audit the 1:1 correspondence between Rust `core_tests` and C++ `core-tests-standalone`.
 //!
-//! This module parses both the C++ test list (`tests/fuchsia-core-tests-from-binary.txt`)
+//! This module parses both the C++ test list (`kernel/tests/fuchsia-core-tests-from-binary.txt`)
 //! and the Rust test source files (`kernel/tests/src/core_tests/*.rs`) to verify:
 //!
 //! 1. Every C++ test has exactly one Rust test with a matching `/// C++: TEST(Suite, Name)`
@@ -196,14 +196,14 @@ pub struct AuditResult {
     pub stubs: Vec<(String, String, String)>, // (file, fn_name, cpp_ref) — unimplemented!() tests
     pub ignored_tests: Vec<(String, String, String)>, // #[ignore] tests
     pub petal_ported: usize,                  // Tests ported to petal user-mode binary
-    pub unported: Vec<String>, // C++ tests intentionally not ported (see tests/core-tests-unported.txt)
+    pub unported: Vec<String>, // C++ tests intentionally not ported (see kernel/tests/core-tests-unported.txt)
     pub unported_with_rust: Vec<String>, // unported-list entries that DO have a Rust counterpart (inconsistent)
 }
 
 /// Run the full audit. Returns `Ok(result)` or `Err(message)` if something
 /// is fundamentally wrong (files not found, etc.).
 pub fn audit(project_dir: &Path) -> Result<AuditResult, String> {
-    let cpp_path = project_dir.join("tests/fuchsia-core-tests-from-binary.txt");
+    let cpp_path = project_dir.join("kernel/tests/fuchsia-core-tests-from-binary.txt");
     let core_tests_dir = project_dir.join("kernel/tests/src/core_tests");
 
     if !cpp_path.exists() {
@@ -270,7 +270,7 @@ pub fn audit(project_dir: &Path) -> Result<AuditResult, String> {
 
     // Load tests ported to petal (user-mode) — excluded from "missing" check
     let petal_ported: std::collections::HashSet<String> = {
-        let petal_file = project_dir.join("tests/petal-ported-tests.txt");
+        let petal_file = project_dir.join("kernel/tests/petal-ported-tests.txt");
         if petal_file.exists() {
             std::fs::read_to_string(petal_file)
                 .unwrap_or_default()
@@ -288,7 +288,7 @@ pub fn audit(project_dir: &Path) -> Result<AuditResult, String> {
     // from the "missing" check, but reported and cross-checked so the
     // list cannot silently mask a real port.
     let unported: Vec<String> = {
-        let unported_file = project_dir.join("tests/core-tests-unported.txt");
+        let unported_file = project_dir.join("kernel/tests/core-tests-unported.txt");
         if unported_file.exists() {
             std::fs::read_to_string(unported_file)
                 .unwrap_or_default()
@@ -405,7 +405,7 @@ pub fn print_and_check(result: &AuditResult) -> bool {
         for t in &result.unported_with_rust {
             println!("    {t}");
         }
-        println!("    (remove them from tests/core-tests-unported.txt)");
+        println!("    (remove them from kernel/tests/core-tests-unported.txt)");
         ok = false;
     }
 
