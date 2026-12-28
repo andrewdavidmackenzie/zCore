@@ -146,11 +146,10 @@ pub fn release_page_table(
 
     // Slow path — a CPU still has the table loaded. Log entry: this
     // is a diagnostic event, not expected behavior.
+    let entry_mask = active_cpus_for_table(table_phys);
     crate::hal_fn::console::console_write_fmt_early(format_args!(
         "[pt-release] cpu{}: table @ phys {:#x} still active on mask {:#x} at drop — waiting\n",
-        my_cpu,
-        table_phys.0,
-        active_cpus_for_table(table_phys)
+        my_cpu, table_phys.0, entry_mask
     ));
     let now = crate::timer::timer_now();
     let deadline = now + core::time::Duration::from_millis(QUARANTINE_WAIT_MS);
