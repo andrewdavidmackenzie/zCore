@@ -4,7 +4,7 @@ This document describes development strategies for
 zCore and reminds developers of important conventions.
 
 > This is a draft. Feedback is welcome on GitHub
-> [discussions](https://github.com/rcore-os/zCore/discussions/356).
+> [discussions](https://github.com/rcore-os/kernel/discussions/356).
 
 ## Contents
 

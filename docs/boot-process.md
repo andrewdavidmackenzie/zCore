@@ -55,7 +55,7 @@ Sub-issues:
 TODO: Update the list of issues above based on recent work.
 
 After platform-specific initialization, all paths converge at
-`primary_main()` in `zCore/src/main.rs`, which branches into either
+`primary_main()` in `kernel/src/main.rs`, which branches into either
 Linux or Zircon flavour mode.
 
 ---
@@ -392,7 +392,7 @@ debugging needed. Example: `lldb -- target/debug/zcore /bin/busybox sh`
 
 ## Common Post-Boot Path
 
-All platforms converge at `primary_main()` in `zCore/src/main.rs`:
+All platforms converge at `primary_main()` in `kernel/src/main.rs`:
 
 | Step | Function                               | Description                                  |
 |------|----------------------------------------|----------------------------------------------|
@@ -480,7 +480,7 @@ Kernel
   ├── Starts userstart thread
   │
   v
-Userstart (userspace, zCore/userstart/)
+Userstart (userspace, kernel/userstart/)
   ├── Reads bootstrap handles via zx_channel_read
   ├── Maps ZBI VMO, parses bootfs
   ├── Finds init program (e.g., bin/hello)

@@ -1090,7 +1090,7 @@ clean:
 	rm -f  *.asm
 	# Legacy locations (can be removed once all local checkouts are migrated)
 	rm -rf rootfs
-	rm -rf zCore/disk
+	rm -rf kernel/disk
 	find zCore -maxdepth 1 -name "*.img" -delete
 	find zCore -maxdepth 1 -name "*.bin" -delete
 

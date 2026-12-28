@@ -10,7 +10,7 @@
 
 arch = "x86_64"
 cores = 8
-linker-script = "zCore/hal-impl/src/bare/arch/x86_64/platform/linker.ld"
+linker-script = "kernel/hal-impl/src/bare/arch/x86_64/platform/linker.ld"
 drivers = ["apic", "ps2-keyboard", "fb-console"]
 boot-method = "usb"
 flash-method = "usb"

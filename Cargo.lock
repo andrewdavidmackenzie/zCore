@@ -626,7 +626,7 @@ dependencies = [
  "pc-keyboard",
  "pci_types",
  "riscv 0.9.0",
- "spin 0.9.4",
+ "spin",
  "virtio-drivers",
  "x2apic",
  "x86_64",
@@ -690,7 +690,7 @@ dependencies = [
  "raw-cpuid 10.6.0",
  "riscv 0.8.0",
  "slab",
- "spin 0.9.4",
+ "spin",
  "tock-registers",
  "woke",
  "x86_64",
@@ -910,7 +910,7 @@ dependencies = [
  "raw-cpuid 11.6.0",
  "riscv 0.9.0",
  "sbi-rt",
- "spin 0.9.4",
+ "spin",
  "tempfile",
  "tock-registers",
  "trapframe",
@@ -1059,7 +1059,7 @@ dependencies = [
  "log",
  "nix",
  "object",
- "spin 0.9.4",
+ "spin",
  "tests",
  "zcore-fs",
  "zcore-sfs",
@@ -1079,9 +1079,6 @@ name = "lazy_static"
 version = "1.4.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e2abad23fbc42b3700f2f279844dc832adb2b2eb069b2df918f455c4e18cc646"
-dependencies = [
- "spin 0.5.2",
-]
 
 [[package]]
 name = "libc"
@@ -1133,7 +1130,7 @@ dependencies = [
  "linux-syscall",
  "log",
  "object",
- "spin 0.9.4",
+ "spin",
 ]
 
 [[package]]
@@ -1151,7 +1148,7 @@ dependencies = [
  "log",
  "numeric-enum-macro",
  "object",
- "spin 0.9.4",
+ "spin",
  "xmas-elf",
  "zcore-devfs",
  "zcore-fs",
@@ -1204,7 +1201,7 @@ dependencies = [
  "cortex-a",
  "log",
  "riscv 0.7.0",
- "spin 0.9.4",
+ "spin",
  "tock-registers",
  "x86_64",
 ]
@@ -1326,7 +1323,7 @@ dependencies = [
  "log",
  "numeric-enum-macro",
  "serial_test",
- "spin 0.9.4",
+ "spin",
  "xmas-elf",
  "zerocopy 0.8.59",
 ]
@@ -1841,12 +1838,6 @@ dependencies = [
 
 [[package]]
 name = "spin"
-version = "0.5.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "6e63cff320ae2c57904679ba7cb63280a3dc4613885beafb148ee7bf9aa9042d"
-
-[[package]]
-name = "spin"
 version = "0.9.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7f6002a767bff9e83f8eeecf883ecb8011875a21ae8da43bffb817a57e78cc09"
@@ -1912,7 +1903,7 @@ dependencies = [
  "log",
  "numeric-enum-macro",
  "object",
- "spin 0.9.4",
+ "spin",
 ]
 
 [[package]]
@@ -1953,7 +1944,7 @@ dependencies = [
  "lock",
  "log",
  "object",
- "spin 0.9.4",
+ "spin",
  "syscall",
  "xmas-elf",
 ]
@@ -2351,7 +2342,7 @@ dependencies = [
 name = "zcore-devfs"
 version = "0.1.0"
 dependencies = [
- "spin 0.9.4",
+ "spin",
  "zcore-fs",
 ]
 
@@ -2360,7 +2351,7 @@ name = "zcore-fs"
 version = "0.1.0"
 dependencies = [
  "libc",
- "spin 0.9.4",
+ "spin",
  "tempfile",
 ]
 
@@ -2368,9 +2359,8 @@ dependencies = [
 name = "zcore-mountfs"
 version = "0.1.0"
 dependencies = [
- "lazy_static",
  "log",
- "spin 0.9.4",
+ "spin",
  "zcore-fs",
  "zcore-ramfs",
 ]
@@ -2380,7 +2370,7 @@ name = "zcore-ramfs"
 version = "0.1.0"
 dependencies = [
  "log",
- "spin 0.9.4",
+ "spin",
  "zcore-fs",
 ]
 
@@ -2390,7 +2380,7 @@ version = "0.1.0"
 dependencies = [
  "bitvec",
  "log",
- "spin 0.9.4",
+ "spin",
  "static_assertions",
  "tempfile",
  "zcore-fs",

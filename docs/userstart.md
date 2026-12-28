@@ -183,7 +183,7 @@ component_manager is the first "real" Fuchsia program. It:
 
 zCore's implementation lives in `loader/src/zircon.rs`. The main entry point
 is `run_userstart()` (line 288), called from `primary_main()` in
-`zCore/src/main.rs:60` via the backward-compatible alias `run_userboot()`.
+`kernel/src/main.rs:60` via the backward-compatible alias `run_userboot()`.
 
 ### Current implementation
 

@@ -24,7 +24,7 @@ excluded standalone projects and 2 git submodules.
 These are the Rust crates listed in the root `Cargo.toml` workspace `members`
 array.
 
-### `zCore/` -- Main Kernel Binary
+### `kernel/` -- Main Kernel Binary
 
 **Purpose:** The top-level kernel binary that ties everything together. This is
 the entry point for kernel execution -- it boots the hardware, initializes
@@ -74,7 +74,7 @@ Consider renaming in a future cleanup issue.
 - OS flavour selection (Zircon is always the base; Linux is additive)
 
 Zircon is always compiled as the base kernel. The `linux` cargo feature adds
-Linux syscall emulation on top. In `zCore/kernel/src/main.rs`, `boot_init()`
+Linux syscall emulation on top. In `kernel/src/main.rs`, `boot_init()`
 selects the init process based on the `PERSONALITY=` command line parameter.
 Linux calls `linux_loader::linux::run()` with a rootfs; Zircon calls
 `zircon_loader::zircon::run_userboot()` with a ZBI. Both flavours can
@@ -103,7 +103,7 @@ implemented ON TOP of Zircon primitives, not alongside. This is architectural
 debt from the research/educational origins.
 
 
-The flavour-specific code in `zCore/src/` is small: `fs.rs` (rootfs vs
+The flavour-specific code in `kernel/src/` is small: `fs.rs` (rootfs vs
 ZBI), the startup branch in `main.rs`, and boot option parsing in `utils.rs`.
 These could be abstracted behind a trait like `OsFlavour::start()`. The
 real blocker is that both flavours share `zircon-object` as the common
@@ -124,7 +124,7 @@ Linux compat -- ideally it would be a userspace server.
 
 
 It is a HAL implementation (hal-impl/src/libos/), but the feature also
-affects code outside the HAL: `zCore/src/main.rs` (no_std toggle), `fs.rs`
+affects code outside the HAL: `kernel/src/main.rs` (no_std toggle), `fs.rs`
 (HostFS vs SFS), `utils.rs` (std::env::args), `logging.rs` (chrono timestamps),
 and `loader/` (run_fncall vs run). There are ~44 occurrences across 15 files.
 About 30% could be eliminated with better abstraction boundaries, but the rest
@@ -132,7 +132,7 @@ are inherent to the two fundamentally different execution environments (std vs
 no_std, real HW vs host OS).
 
 
-`zCore/src/platform/` contains **pre-HAL bootstrap** code: assembly boot (page
+`kernel/src/platform/` contains **pre-HAL bootstrap** code: assembly boot (page
 tables, MMU enable), linker scripts (.ld), and entry points that must live in
 the binary crate. hal-impl's `bare/arch/aarch64/` handles the **post-boot
 runtime** HAL (interrupts, timers, trap handling, memory mapping). The split
@@ -150,7 +150,7 @@ context. However, you're right that `entry.rs` (the Rust code after assembly)
 and `consts.rs` COULD be moved into hal-impl with some refactoring.
 See [#77](https://github.com/andrewdavidmackenzie/zCore/issues/77). Explore moving
 all possible platform code into hal-impl, leaving only the minimal binary-
-crate-required bits (linker scripts, assembly stubs) in `zCore/src/platform/`.
+crate-required bits (linker scripts, assembly stubs) in `kernel/src/platform/`.
 
 
 The HAL uses `hal_fn_def!` / `hal_fn_impl!` macros instead of traits.
@@ -206,14 +206,14 @@ devices with caching when available.
 - `*.json` -- Custom Rust bare-metal target specs per architecture
 - `disk/` -- EFI boot disk for aarch64 UEFI
 
-`zCore/disk/` exists on disk as a build artifact (gitignored). It contains
+`kernel/disk/` exists on disk as a build artifact (gitignored). It contains
 `EFI/Boot/bootaa64.efi` and `EFI/Boot/Boot.json`. It's created during the
-aarch64 UEFI boot build path in the legacy `zCore/Makefile`. Currently the
+aarch64 UEFI boot build path in the legacy `kernel/Makefile`. Currently the
 xtask-based build uses a different boot method (`-kernel` flag to QEMU, not
 UEFI), so this directory is less relevant for the current build flow.
 
 
-Yes, `zCore/disk/` is only used by the legacy `zCore/Makefile` UEFI boot path.
+Yes, `kernel/disk/` is only used by the legacy `kernel/Makefile` UEFI boot path.
 It could be moved to `target/aarch64/release/disk/` or eliminated entirely
 since the xtask-based build uses `-kernel` (direct kernel load) not UEFI.
 See [#79](https://github.com/andrewdavidmackenzie/zCore/issues/79).
@@ -235,7 +235,7 @@ Contains driver traits (`Scheme`, `UartScheme`, `IrqScheme`, etc.), common types
 `KernelHandler` trait, `TrapReason`/`UserContextField` enums, and device error
 types. Zero architecture-specific code -- this is the pure abstraction layer.
 
-**Directory:** `zCore/hal/`
+**Directory:** `kernel/hal/`
 
 ### `hal-impl/` (package name: `hal-impl`) -- HAL Implementation
 
@@ -247,7 +247,7 @@ two execution modes (bare-metal vs libos). Implements the traits defined in `hal
 `hal_fn_impl!`) that declares the full HAL interface and allows pluggable
 implementations per platform.
 
-See the detailed explanation under the zCore/ section above (the "Explain more
+See the detailed explanation under the kernel/ section above (the "Explain more
 the HAL" TODO). In short: zero-cost (no vtable, monomorphized), clean free-
 function call syntax, only one impl compiled per platform. Downsides: opaque to
 IDE, non-standard. A trait approach would work but would require threading a
@@ -399,7 +399,7 @@ TODO Describe this more, including the "scheme" concept
 
 ---
 
-### `zCore/object/` -- Zircon Kernel Object Library
+### `kernel/object/` -- Zircon Kernel Object Library
 
 **Purpose:** Implements all Zircon kernel objects -- the fundamental
 abstractions of Google's Fuchsia/Zircon microkernel. This is the core of zCore,
@@ -461,14 +461,14 @@ The `hypervisor` feature enables `Guest` and `Vcpu` kernel objects for running
 virtual machines, plus 7 Zircon syscalls (guest_create, vcpu_create,
 vcpu_resume, etc.). It depends on the `rvm` crate (RISC-V Virtual Machine).
 However, the `rvm` dependency is **commented out** in both `zircon-
-object/Cargo.toml` and `zCore/syscall/Cargo.toml`. The feature flag is defined
+object/Cargo.toml` and `kernel/syscall/Cargo.toml`. The feature flag is defined
 as empty (`hypervisor = []`). The code exists but **will not compile** without
 uncommenting and updating the rvm dependency. **The feature is currently non-
 functional.**
 
 
-Yes, there is real code: `zCore/object/src/hypervisor/guest.rs` and `vcpu.rs`
-define `Guest` and `Vcpu` structs with methods. `zCore/syscall/src/hypervisor.rs`
+Yes, there is real code: `kernel/object/src/hypervisor/guest.rs` and `vcpu.rs`
+define `Guest` and `Vcpu` structs with methods. `kernel/syscall/src/hypervisor.rs`
 has 7 syscall handlers. But this code cannot compile because
 the `rvm` crate dependency is commented out. Removing the feature flag and code
 would lose ~200 lines but they're currently dead code. Could be preserved
@@ -600,12 +600,12 @@ reaches through to both layers.
 
 ---
 
-### `zCore/syscall/` -- Zircon Syscall Dispatch
+### `kernel/syscall/` -- Zircon Syscall Dispatch
 
 Note: `zircon-syscall` is a separate library crate (not merged into the `zcore`
 binary crate) because `linux-object`, `linux-syscall`, and `loader` all depend
 on it. Making it a sub-package of the `zcore` binary would create a circular
-dependency. It is co-located under `zCore/` for organizational clarity.
+dependency. It is co-located under `kernel/` for organizational clarity.
 
 
 **Purpose:** Implements the Fuchsia Zircon kernel ABI -- translates raw syscall
@@ -668,7 +668,7 @@ feature-gated)
 
 **Workspace dependencies:** `zircon-object`, `hal-impl`
 
-Confirmed: `zCore/syscall/Cargo.toml` depends on `zircon-object` and `kernel-
+Confirmed: `kernel/syscall/Cargo.toml` depends on `zircon-object` and `kernel-
 hal` only. No dependency on the `zCore` binary crate. The dependency flows one
 way: `zCore` -> `loader` -> `zircon-syscall`. Syscall numbers come from `zx-
 syscall-numbers.h` (compiled at build time via `build.rs`), not from any
@@ -800,7 +800,7 @@ need new drivers. See [#87](https://github.com/andrewdavidmackenzie/zCore/issues
 Yes. QEMU virt-aarch64 provides a **PL011 UART** at physical address
 **0x0900_0000** (region size 0x1000). IRQ 33 through the GIC. The PL011 driver
 at `drivers/src/uart/uart_pl011.rs` handles it. The base address is configured
-in `zCore/src/platform/aarch64/entry.rs:9` as `uart_base: 0x0900_0000` in
+in `kernel/src/platform/aarch64/entry.rs:9` as `uart_base: 0x0900_0000` in
 `KernelConfig`.
 
 

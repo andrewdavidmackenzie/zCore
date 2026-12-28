@@ -198,7 +198,7 @@ When working on issue #21 (or any batch-fix task):
 
 ## Rust Zircon test suite (zircon-tests)
 
-The Rust test suite in `zCore/tests/` is a **faithful 1:1 port** of the
+The Rust test suite in `kernel/tests/` is a **faithful 1:1 port** of the
 Fuchsia C++ `core-tests-standalone` binary. Every Rust test must exercise
 the **exact same Zircon kernel code paths** as the corresponding C++ test.
 
