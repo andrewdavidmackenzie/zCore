@@ -56,13 +56,72 @@ pub fn active_cpus_for_table(table_phys: PhysAddr) -> u64 {
     mask
 }
 
-/// Wait until no CPU has the given page table loaded.
-/// Sends IPI wakeups to CPUs that have it, which will cause them
-/// to re-enter the executor and eventually switch address spaces.
+/// A page table whose frames could not be freed at drop time because
+/// a CPU still had it loaded in CR3 (#1103, hunt-75): the frames are
+/// held here until [`release_quarantined_page_tables`] observes no
+/// active users. NEVER freed under a live CR3 — a freed root frame is
+/// recycled zero-filled by the frame allocator, and the straggler
+/// CPU's kernel-half walks then fault on every access: the hunt-75
+/// specimen (kernel `.bss` "unmapped" mid-teardown, `rip=0x0`
+/// instruction-fetch faults, `Heap::dealloc` faulting on its own
+/// free-list metadata).
+struct QuarantinedPageTable {
+    table_phys: PhysAddr,
+    /// The root frame followed by the intermediate tables.
+    frames: alloc::vec::Vec<crate::mem::PhysFrame>,
+    /// When the last "still held" line was logged for this table —
+    /// the release hook runs on every executor pass, so the reminder
+    /// is throttled.
+    last_logged: core::time::Duration,
+}
+
+/// Page tables quarantined at drop time because a CPU still had them
+/// loaded. Guarded by a spin lock; only touched from task context
+/// (page-table Drop and the executor drain hook). `Vec::new` is const,
+/// so the static needs no init.
+static QUARANTINED_PAGE_TABLES: spin::Mutex<alloc::vec::Vec<QuarantinedPageTable>> =
+    spin::Mutex::new(alloc::vec::Vec::new());
+
+/// Number of quarantined tables — lets the executor drain hook skip
+/// the lock entirely in the (overwhelmingly common) empty case.
+static QUARANTINE_COUNT: AtomicUsize = AtomicUsize::new(0);
+
+/// How long a page-table Drop actively waits for straggler CPUs
+/// before quarantining the frames (#1103). IPI re-pokes run at
+/// [`QUARANTINE_POKE_MS`] cadence inside the window. Generous vs. the
+/// scheduler's needs (a preemption cycle is ~10ms); short enough that
+/// teardown is not stalled by it in the pathological case — the
+/// quarantine keeps the memory valid, so releasing late is free.
+const QUARANTINE_WAIT_MS: u64 = 2_000;
+const QUARANTINE_POKE_MS: u64 = 100;
+
+/// Release a page table's frames (root + intermediate tables) —
+/// called from `PageTableImpl::Drop`, which transfers ownership here
+/// because the frames must never be freed while a CPU still has the
+/// table loaded in CR3.
 ///
-/// Called from PageTableImpl::Drop before freeing page table memory.
+/// In a correct kernel the fast path is the ONLY path: a mid-poll
+/// task holds a strong process reference, so its address space cannot
+/// reach Drop while any CPU runs it — `ThreadSwitchFuture::poll`
+/// switches CR3 back to the kernel table and clears tracking before
+/// its process reference goes away. A non-empty mask at Drop time is
+/// therefore already a kernel bug: the old code's give-up after 1000
+/// spin iterations silently freed the frames anyway, converting that
+/// bug into unattributable memory corruption (hunt-75).
+///
+/// The slow path makes the anomaly loud and harmless: it waits under
+/// a wall-clock deadline with IPI re-pokes (matching the
+/// `tlb_shootdown` protocol — a spin count varies with emulation
+/// speed, and under KVM 1000 spins complete in microseconds while the
+/// IPI'd target needs a full preemption cycle), logs attribution, and
+/// on timeout QUARANTINES the frames for deferred release instead of
+/// freeing them under a live CR3.
 #[cfg(not(feature = "libos"))]
-pub fn wait_for_page_table_release(table_phys: PhysAddr) {
+pub fn release_page_table(
+    table_phys: PhysAddr,
+    root: crate::mem::PhysFrame,
+    intrm_tables: alloc::vec::Vec<crate::mem::PhysFrame>,
+) {
     // Switch THIS CPU away first if it has the table loaded.
     let my_cpu = crate::cpu::cpu_index();
     if ACTIVE_PAGE_TABLE[my_cpu].load(Ordering::Acquire) == table_phys.0 {
@@ -77,32 +136,117 @@ pub fn wait_for_page_table_release(table_phys: PhysAddr) {
         switch_to_kernel_page_table();
     }
 
-    // IPI other CPUs and spin-wait for them to release.
-    for _ in 0..1000 {
+    let mut frames = intrm_tables;
+    frames.insert(0, root);
+
+    if active_cpus_for_table(table_phys) == 0 {
+        drop(frames);
+        return;
+    }
+
+    // Slow path — a CPU still has the table loaded. Log entry: this
+    // is a diagnostic event, not expected behavior.
+    crate::hal_fn::console::console_write_fmt_early(format_args!(
+        "[pt-release] cpu{}: table @ phys {:#x} still active on mask {:#x} at drop — waiting\n",
+        my_cpu,
+        table_phys.0,
+        active_cpus_for_table(table_phys)
+    ));
+    let now = crate::timer::timer_now();
+    let deadline = now + core::time::Duration::from_millis(QUARANTINE_WAIT_MS);
+    let mut last_poke = now;
+    loop {
         let mask = active_cpus_for_table(table_phys);
         if mask == 0 {
+            drop(frames);
             return;
         }
-        // Send IPI to each CPU that still has this table.
-        // The IPI breaks the CPU out of HLT, causing it to re-enter
-        // the executor which will pick a new task and switch CR3.
-        #[cfg(not(feature = "libos"))]
-        for cpu in 0..MAX_CORE_NUM {
-            if mask & (1 << cpu) != 0 && cpu != crate::cpu::cpu_index() {
-                let _ = crate::interrupt::send_ipi(cpu, 0);
+        let now = crate::timer::timer_now();
+        if now >= deadline {
+            // Quarantine: hold the frames until the straggler leaves.
+            // Lock-free write: this Drop context may hold page-table
+            // or VMO locks, and a blocking logger could wedge on a
+            // console lock held by the (already anomalous) straggler.
+            crate::hal_fn::console::console_write_fmt_early(format_args!(
+                "[pt-release] cpu{}: QUARANTINING table @ phys {:#x} — \
+                 cpus {:#x} still hold it in CR3; frames held until released\n",
+                my_cpu, table_phys.0, mask
+            ));
+            QUARANTINED_PAGE_TABLES.lock().push(QuarantinedPageTable {
+                table_phys,
+                frames,
+                last_logged: now,
+            });
+            QUARANTINE_COUNT.fetch_add(1, Ordering::Release);
+            return;
+        }
+        if now >= last_poke + core::time::Duration::from_millis(QUARANTINE_POKE_MS) {
+            last_poke = now;
+            // Send IPI to each CPU that still has this table.
+            // The IPI breaks the CPU out of HLT, causing it to re-enter
+            // the executor which will pick a new task and switch CR3.
+            for cpu in 0..MAX_CORE_NUM {
+                if mask & (1 << cpu) != 0 && cpu != crate::cpu::cpu_index() {
+                    let _ = crate::interrupt::send_ipi(cpu, 0);
+                }
             }
         }
         core::hint::spin_loop();
     }
-    // After 1000 iterations, give up. This shouldn't happen in
-    // practice — the IPI wakes the CPU which re-enters the executor
-    // and picks a new task (with a different page table).
+}
+
+/// Release quarantined page tables once their straggler CPUs have
+/// switched away. Called from the executor drain hook (task context,
+/// no VM locks held) on every CPU: the frame allocator lock is all
+/// the release path takes.
+#[cfg(not(feature = "libos"))]
+pub fn release_quarantined_page_tables() {
+    if QUARANTINE_COUNT.load(Ordering::Acquire) == 0 {
+        return;
+    }
+    let mut q = QUARANTINED_PAGE_TABLES.lock();
+    let mut i = 0;
+    while i < q.len() {
+        let mask = active_cpus_for_table(q[i].table_phys);
+        if mask == 0 {
+            let entry = q.swap_remove(i);
+            drop(entry.frames);
+            QUARANTINE_COUNT.fetch_sub(1, Ordering::Release);
+            crate::hal_fn::console::console_write_fmt_early(format_args!(
+                "[pt-release] released quarantined table @ phys {:#x}\n",
+                entry.table_phys.0
+            ));
+        } else {
+            // Still held: throttled reminder so a permanently wedged
+            // holder is attributed, not silent. A table that never
+            // releases leaks its frames — the intended trade: a leak
+            // is diagnosable, a premature free is corruption.
+            let now = crate::timer::timer_now();
+            if now >= q[i].last_logged + core::time::Duration::from_secs(5) {
+                q[i].last_logged = now;
+                crate::hal_fn::console::console_write_fmt_early(format_args!(
+                    "[pt-release] quarantined table @ phys {:#x} still held by cpus {:#x}\n",
+                    q[i].table_phys.0, mask
+                ));
+            }
+            i += 1;
+        }
+    }
 }
 
 #[cfg(feature = "libos")]
-pub fn wait_for_page_table_release(_table_phys: PhysAddr) {
-    // No-op in libos mode — no real page tables.
+pub fn release_page_table(
+    _table_phys: PhysAddr,
+    root: crate::mem::PhysFrame,
+    intrm_tables: alloc::vec::Vec<crate::mem::PhysFrame>,
+) {
+    // No real page tables in libos mode — free the handles normally.
+    drop(root);
+    drop(intrm_tables);
 }
+
+#[cfg(feature = "libos")]
+pub fn release_quarantined_page_tables() {}
 
 /// #967: cross-CPU TLB shootdown for live address-space PTE changes.
 ///

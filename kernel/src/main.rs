@@ -83,6 +83,13 @@ pub extern "Rust" fn primary_core_init(config: hal_impl::KernelConfig) -> ! {
         // drain itself may run under a caller's VMO lock and must not
         // drop them inline.
         object::vm::release_orphaned_mappings();
+        // Release quarantined page tables (#1103): frames held back at
+        // drop time because a CPU still had the dying table loaded in
+        // CR3. Releasing here keeps the straggler CPU safe (its table
+        // stays valid until it switches away) while bounding the
+        // frame hold. Empty in normal operation (an atomic count
+        // check), so the per-pass cost is one load.
+        hal_impl::release_quarantined_page_tables();
         // NOTE: deferred interrupt deliveries (#943/#C5) are NOT
         // drained here — the port push can contend the port IrqLock
         // with a task parked inside the port's signal callbacks
