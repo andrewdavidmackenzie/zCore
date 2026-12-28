@@ -7,7 +7,7 @@
 //!
 //! Because we will store values in their pthread structure.
 
-use super::UserContext;
+use super::*;
 use core::arch::global_asm;
 
 extern "sysv64" {
@@ -230,7 +230,7 @@ syscall_fn_return:
 
 #[cfg(test)]
 mod tests {
-    use crate::*;
+    use super::*;
     use core::arch::global_asm;
 
     #[cfg(target_os = "macos")]
