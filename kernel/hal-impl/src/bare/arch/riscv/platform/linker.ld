@@ -1,6 +1,6 @@
 OUTPUT_ARCH(riscv)
 ENTRY(_start)
-INCLUDE zCore/hal-impl/src/bare/arch/riscv/platform/kernel-vars.ld
+INCLUDE kernel/hal-impl/src/bare/arch/riscv/platform/kernel-vars.ld
 
 /* Force the linker to keep kernel entry points even with --gc-sections.
    These are called via extern "Rust" declarations resolved at link time. */
