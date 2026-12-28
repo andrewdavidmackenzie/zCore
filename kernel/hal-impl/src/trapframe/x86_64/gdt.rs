@@ -11,10 +11,9 @@ use x86_64::structures::gdt::{Descriptor, SegmentSelector};
 use x86_64::structures::DescriptorTablePointer;
 use x86_64::{PrivilegeLevel, VirtAddr};
 
-#[cfg(not(feature = "ioport_bitmap"))]
+// zCore uses its own IOPB implementation (bare/arch/x86_64/ioport.rs);
+// the upstream trapframe `ioport_bitmap` feature is dropped (#1112).
 type TSS = x86_64::structures::tss::TaskStateSegment;
-#[cfg(feature = "ioport_bitmap")]
-type TSS = super::ioport::TSSWithPortBitmap;
 
 /// Init TSS & GDT.
 pub fn init() {
@@ -29,10 +28,6 @@ pub fn init() {
         Descriptor::SystemSegment(tss0, tss1) => (tss0, tss1),
         _ => unreachable!(),
     };
-    // Extreme hack: the segment limit assumed by x86_64 does not include the port bitmap.
-    #[cfg(feature = "ioport_bitmap")]
-    let tss0 = (tss0 & !0xFFFF) | (size_of::<TSS>() as u64);
-
     unsafe {
         // get current GDT
         let gdtp = sgdt();

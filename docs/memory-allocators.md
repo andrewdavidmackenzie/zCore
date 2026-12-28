@@ -7,7 +7,6 @@ zCore runs two kinds of allocators, and the distinction is not "vendor vs in-tre
 | Directory | Crate | Role | Used? |
 |---|---|---|---|
 | `vendor/buddy_system_allocator` | [`buddy_system_allocator`] (vendored via `[patch.crates-io]`, `kernel/hal-impl/Cargo.toml:70`) | **kernel heap** — the `#[global_allocator]` for all bare-metal boards (x86\_64, aarch64, riscv64) | yes, every bare-metal product |
-| `vendor/trapframe` | [`trapframe`] | aarch64/x86\_64/riscv trap-frame save/restore — not an allocator, kept for the D2 story | yes |
 
 `bitmap_allocator` itself (`BitAlloc`, `BitAlloc4K`, etc.) is *not* vendored — it is a `crates.io` dependency used as the frame side of the pair.
 

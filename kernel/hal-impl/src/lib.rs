@@ -23,6 +23,11 @@ mod hal_fn;
 mod kernel_handler;
 mod utils;
 
+/// Trap/switch machinery, absorbed from the vendored `trapframe`
+/// crate (#1112). Compiled on all targets: the context types are
+/// target-independent, the asm entry points are per-arch.
+pub mod trapframe;
+
 pub mod device_registry;
 
 cfg_if! {

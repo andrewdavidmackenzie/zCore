@@ -20,8 +20,8 @@
 //! - `tpidr_el0` = small integer (thread slot index), NOT a pointer
 //! - We store the UserContext pointer in TSD[6] (offset 48)
 
+use crate::trapframe::UserContext;
 use core::arch::global_asm;
-use trapframe::UserContext;
 
 extern "C" {
     /// Dummy entry point (not used -- SIGSYS handler replaces this).

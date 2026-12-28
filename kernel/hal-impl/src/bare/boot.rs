@@ -25,7 +25,7 @@ hal_fn_impl! {
             super::arch::vm::save_kernel_page_table();
 
             info!("Primary CPU {} init: calling trapframe::init()...", crate::cpu::cpu_id());
-            unsafe { trapframe::init() };
+            unsafe { crate::trapframe::init() };
             info!("trapframe::init() completed");
             // Verify GDT selectors were initialized
             #[cfg(target_arch = "x86_64")]
@@ -62,7 +62,7 @@ hal_fn_impl! {
             }
             #[cfg(not(target_arch = "x86_64"))]
             unsafe {
-                trapframe::init()
+                crate::trapframe::init()
             };
             super::arch::secondary_init();
             // now can print

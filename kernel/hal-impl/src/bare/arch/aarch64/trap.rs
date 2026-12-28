@@ -1,8 +1,8 @@
+use crate::trapframe::TrapFrame;
 use crate::{Info, Kind, MMUFlags, Source};
 use cortex_a::registers::FAR_EL1;
 use hal::TrapReason;
 use tock_registers::interfaces::Readable;
-use trapframe::TrapFrame;
 
 /// Read ESR_EL1 — the syndrome of the exception currently being
 /// handled. The loader's user-mode breakpoint path uses it to

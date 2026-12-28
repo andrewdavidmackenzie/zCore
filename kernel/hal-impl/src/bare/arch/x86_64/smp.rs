@@ -399,7 +399,7 @@ extern "C" fn ap_entry() -> ! {
         // (fatal #GP) or FXSAVE-switch live AVX state.
         let xsave_active = crate::context::xsave_supported();
         Cr4::update(|f| {
-            if trapframe::has_fsgsbase() {
+            if crate::trapframe::has_fsgsbase() {
                 f.insert(Cr4Flags::FSGSBASE);
             }
             f.insert(Cr4Flags::OSFXSR);
@@ -1205,7 +1205,10 @@ pub fn init_ap_gdt_idt() {
             in("edx") edx);
 
         // Set LSTAR to the syscall entry point (same for all CPUs).
-        extern "C" {
+        // "sysv64" to match the declaration in the trapframe module —
+        // both blocks refer to the same asm symbol, so the ABI tags
+        // must agree now that they share a crate (#1112).
+        extern "sysv64" {
             fn syscall_entry();
         }
         LStar::write(VirtAddr::new(syscall_entry as *const () as u64));
@@ -1218,7 +1221,7 @@ pub fn init_ap_gdt_idt() {
         Efer::update(|efer| efer.insert(EferFlags::SYSTEM_CALL_EXTENSIONS));
 
         // Enable FSGSBASE if CPU supports it.
-        if trapframe::has_fsgsbase() {
+        if crate::trapframe::has_fsgsbase() {
             Cr4::update(|cr4| cr4.insert(Cr4Flags::FSGSBASE));
         }
     }
