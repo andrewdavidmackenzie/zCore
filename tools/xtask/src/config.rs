@@ -20,7 +20,7 @@
 //! it to `cargo build --target <path>`. The JSON is named after the full
 //! selection (`<product>.<board>`) so cargo keeps an independent build
 //! directory per selection — flavour, features, and `ZCORE_CMDLINE` are
-//! compile-time inputs (see `zCore/hal-impl/build.rs`).
+//! compile-time inputs (see `kernel/hal-impl/build.rs`).
 
 use serde_derive::Deserialize;
 use std::{

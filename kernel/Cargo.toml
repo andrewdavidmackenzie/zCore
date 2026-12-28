@@ -73,16 +73,16 @@ board-raspi400 = ["hal-impl/board-raspi400"]
 log = "0.4"
 cfg-if = "1.0"
 spin = "0.9.4"
-hal-impl = { path = "../hal-impl", default-features = false }
-object = { path = "../object" }
-loader = { path = "../loader" }
-linux-loader = { path = "../linux-loader", optional = true }
-linux-object = { path = "../linux-object", optional = true }
+hal-impl = { path = "hal-impl", default-features = false }
+object = { path = "object" }
+loader = { path = "loader" }
+linux-loader = { path = "linux-loader", optional = true }
+linux-object = { path = "linux-object", optional = true }
 
-executor = { path = "../executor" }
-zcore-fs = { path = "../vfs/zcore-fs" }
-zcore-sfs = { path = "../vfs/zcore-sfs" }
-tests = { path = "../tests", default-features = false, optional = true }
+executor = { path = "executor" }
+zcore-fs = { path = "vfs/zcore-fs" }
+zcore-sfs = { path = "vfs/zcore-sfs" }
+tests = { path = "tests", default-features = false, optional = true }
 
 # LibOS mode
 [target.'cfg(not(target_os = "none"))'.dependencies]

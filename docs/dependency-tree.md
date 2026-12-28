@@ -46,7 +46,7 @@ DeviceList<T>, and exposes `all_block()`,
 `all_uart()` etc. to the rest of the kernel.
 
 
-zCore/object/
+kernel/object/
  +-- hal-impl/
 
 The main frame and heap allocators are
@@ -71,8 +71,8 @@ direct driver access for Linux device emulation.
 
  
 
-zCore/syscall/
- +-- zCore/object/
+kernel/syscall/
+ +-- kernel/object/
  +-- hal-impl/       (default-features=false)
 
 
@@ -131,7 +131,7 @@ build.
 
 LEVEL 5 (final kernel binary)
 ========================================
-zCore/ (binary)
+kernel/ (binary)
  +-- hal-impl/
  +-- object/
  +-- loader/

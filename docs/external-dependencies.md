@@ -15,7 +15,7 @@ by role.
 These are large, complex crates that provide significant functionality to
 zCore. A change or update in any of these would have broad impact.
 
-**`rcore-fs` family** (vendored in `zCore/vfs/`, originally from `rcore-os/rcore-fs`
+**`rcore-fs` family** (vendored in `kernel/vfs/`, originally from `rcore-os/rcore-fs`
 rev `1a3246b`) Virtual filesystem framework from the rCore project. Five crates:
   - `rcore-fs` -- VFS trait definitions. Used by
     `linux-object`, `linux-syscall`, `kernel`, `zircon-loader`, `xtask`.

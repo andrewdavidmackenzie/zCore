@@ -73,7 +73,7 @@ build artifacts: gitignored (under `target/`) and wiped by
 
 | Path                           | Generator     |
 |--------------------------------|---------------|
-| `zCore/src/platform/riscv/`    | `zCore/`      |
+| `kernel/src/platform/riscv/`    | `kernel/`      |
 | `kernel-vars.ld`               | `build.rs`    |
 | Generated linker script        |               |
 | fragment with BASE_ADDRESS     |               |
@@ -155,16 +155,16 @@ survive `cargo clean`.
 
 | Path                        | Generator     |
 |-----------------------------|---------------|
-| `zCore/disk/`               | Build system  |
+| `kernel/disk/`               | Build system  |
 | EFI boot disk for aarch64   | (aarch64 UEFI |
 | UEFI boot. Contains         | path). Git-   |
 | bootaa64.efi and Boot.json. | ignored.      |
-| `zCore/zcore.bin.gz`        | Makefile      |
+| `kernel/zcore.bin.gz`        | Makefile      |
 | Gzipped kernel for SiFive   | (fu740 build) |
 | FU740 board.                |               |
-| `zCore/zcore-fu740.itb`     | mkimage       |
+| `kernel/zcore-fu740.itb`     | mkimage       |
 | FIT image for FU740 U-Boot. | (fu740 build) |
-| `zCore/uImageC910`          | mkimage       |
+| `kernel/uImageC910`          | mkimage       |
 | uImage for T-HEAD C910.     | (c910 build)  |
 
 ### What `make clean` Removes

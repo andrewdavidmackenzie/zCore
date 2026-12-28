@@ -1,7 +1,7 @@
 //! Audit the 1:1 correspondence between Rust `core_tests` and C++ `core-tests-standalone`.
 //!
 //! This module parses both the C++ test list (`tests/fuchsia-core-tests-from-binary.txt`)
-//! and the Rust test source files (`zCore/tests/src/core_tests/*.rs`) to verify:
+//! and the Rust test source files (`kernel/tests/src/core_tests/*.rs`) to verify:
 //!
 //! 1. Every C++ test has exactly one Rust test with a matching `/// C++: TEST(Suite, Name)`
 //!    doc comment.
@@ -204,7 +204,7 @@ pub struct AuditResult {
 /// is fundamentally wrong (files not found, etc.).
 pub fn audit(project_dir: &Path) -> Result<AuditResult, String> {
     let cpp_path = project_dir.join("tests/fuchsia-core-tests-from-binary.txt");
-    let core_tests_dir = project_dir.join("zCore/tests/src/core_tests");
+    let core_tests_dir = project_dir.join("kernel/tests/src/core_tests");
 
     if !cpp_path.exists() {
         return Err(format!("C++ test list not found: {}", cpp_path.display()));
@@ -565,7 +565,7 @@ fn invoked_modules(path: &Path) -> BTreeSet<String> {
 /// have caught the #976 discovery that half of `core_tests` was compiled
 /// but never executed.
 pub fn uninvoked_modules(project_dir: &Path) -> Vec<String> {
-    let src = project_dir.join("zCore/tests/src");
+    let src = project_dir.join("kernel/tests/src");
     let scopes = [
         (src.join("lib.rs"), src.clone()),
         (src.join("core_tests/mod.rs"), src.join("core_tests")),

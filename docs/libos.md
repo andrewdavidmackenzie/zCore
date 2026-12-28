@@ -100,7 +100,7 @@ In bare-metal mode, boot begins with architecture- specific assembly (page
 table setup, MMU enable, stack init). In libos mode, it is a plain `main()`:
 
 ```rust
-// zCore/src/platform/libos/entry.rs
+// kernel/src/platform/libos/entry.rs
 fn main() {
     crate::primary_main(kernel_hal::KernelConfig);
 }
@@ -110,7 +110,7 @@ fn main() {
 pass. The `#![no_std]` attribute is conditionally removed:
 
 ```rust
-// zCore/src/main.rs
+// kernel/src/main.rs
 #![cfg_attr(not(feature = "libos"), no_std)]
 ```
 
@@ -218,7 +218,7 @@ maps VFS operations directly to host OS filesystem calls. The root directory is
 `<project>/rootfs/libos/`:
 
 ```rust
-// zCore/src/fs.rs (libos path)
+// kernel/src/fs.rs (libos path)
 rcore_fs_hostfs::HostFS::new(
     rootfs.join("rootfs").join("libos")
 )

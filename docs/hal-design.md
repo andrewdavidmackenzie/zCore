@@ -264,7 +264,7 @@ allocate physical frames (managed by zCore's allocator). The solution is
 dependency inversion:
 
 1. HAL defines the `KernelHandler` trait 2. Kernel implements it
-(`ZcoreKernelHandler` in `zCore/src/handler.rs`) 3. Kernel passes `&'static
+(`ZcoreKernelHandler` in `kernel/src/handler.rs`) 3. Kernel passes `&'static
 ZcoreKernelHandler` during `primary_init_early()` 4. HAL stores it in a global
 `InitOnce<&dyn KernelHandler>` 5. HAL code (e.g., `PhysFrame::new()`) calls
 `KHANDLER.frame_alloc()`
@@ -285,7 +285,7 @@ Possible simplifications (see
 
 Platform-dependent code is split between two locations:
 
-**`zCore/src/platform/`** -- Pre-HAL bootstrap:
+**`kernel/src/platform/`** -- Pre-HAL bootstrap:
 - Assembly boot (page tables, MMU enable)
 - Linker scripts (`.ld`)
 - Binary crate entry points (`_start`, `rust_main`)
