@@ -42,10 +42,17 @@ mod bitmap {
 
     #[cfg(target_arch = "x86_64")]
     const KERNEL_HEAP_SIZE: usize = 128 * 1024 * 1024; // 128 MB (Scudo maps ~11 GB virtual, needs metadata)
-                                                       // aarch64/riscv: keep the boot arena small; grow later if the
-                                                       // experiment needs more (the x86 128 MB .bss shifts the aarch64
-                                                       // image and broke early page-table init).
-    #[cfg(not(target_arch = "x86_64"))]
+                                                       // aarch64: 96 MB (#523). The #1082 stack-arena carve (aarch64-only,
+                                                       // 64 × 512 KiB = 32 MB) halved the usable buddy heap to 32 MB, and
+                                                       // the D2 core-product boot exhausts it at netstack3 init — the
+                                                       // kernel panics with `memory allocation of 262144 bytes failed` at
+                                                       // ~t=35s (verified 2/2 runs, 2026-12-28). 96 MB restores a 64 MB
+                                                       // buddy heap; the x86 lane (96 MB buddy) boots the same products
+                                                       // comfortably. 128 MB was tried and breaks early aarch64
+                                                       // page-table init (.bss shifts the image) — do not go there.
+    #[cfg(target_arch = "aarch64")]
+    const KERNEL_HEAP_SIZE: usize = 96 * 1024 * 1024;
+    #[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
     const KERNEL_HEAP_SIZE: usize = 64 * 1024 * 1024;
     const ORDER: usize = 32;
 
