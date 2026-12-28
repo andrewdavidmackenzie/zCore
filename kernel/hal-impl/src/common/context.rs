@@ -2,16 +2,17 @@
 
 use cfg_if::cfg_if;
 use core::fmt;
-use trapframe::UserContext as UserContextInner;
-
-pub use trapframe::GeneralRegs;
+// #1112: trapframe absorbed in-tree — the types live in
+// kernel/hal-impl/src/trapframe/ and compile on all targets.
+pub use crate::trapframe::GeneralRegs;
+use crate::trapframe::UserContext as UserContextInner;
 
 cfg_if! {
     if #[cfg(all(feature = "libos", any(
         target_arch = "x86_64",
         all(target_arch = "aarch64", target_os = "linux"),
     )))] {
-        pub use trapframe::syscall_fn_entry as syscall_entry;
+        pub use crate::trapframe::syscall_fn_entry as syscall_entry;
     } else if #[cfg(all(feature = "libos", target_arch = "aarch64", target_os = "macos"))] {
         pub use crate::imp::aarch64_macos_fncall::syscall_fn_entry as syscall_entry;
     } else {

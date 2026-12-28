@@ -1,6 +1,6 @@
+use crate::trapframe::TrapFrame;
 use crate::MMUFlags;
 use hal::TrapReason;
-use trapframe::TrapFrame;
 
 /// Get [`TrapReason`] from `trap_num` and `error_code` in trap frame.
 pub fn trap_reason_from(trap_num: usize, error_code: usize) -> TrapReason {
