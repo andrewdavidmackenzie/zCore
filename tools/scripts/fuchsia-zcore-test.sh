@@ -87,6 +87,7 @@ fi
 
 WORK="$(mktemp -d "${TMPDIR:-/tmp}/fuchsia-zcore-test.XXXXXX")"
 SOCK="$WORK/serial.sock"
+MON="$WORK/monitor.sock"
 LOG="$WORK/serial.log"
 DISK="$WORK/disk.raw"
 QEMU_PID=""
@@ -181,6 +182,7 @@ echo "fuchsia-zcore-test: arch=$ARCH boot=$DISPLAY_ARTIFACT timeout=${TIMEOUT}s"
     -netdev user,id=net0 -device virtio-net-pci,netdev=net0 \
     -chardev "socket,id=ser0,path=$SOCK,server=on,wait=off" \
     -serial chardev:ser0 \
+    -monitor "unix:$MON,server,nowait" \
     >"$WORK/qemu.out" 2>&1 &
 QEMU_PID=$!
 
@@ -335,6 +337,208 @@ if [ "$PROBE_STATUS" -ne 0 ]; then
         echo "(no serial log)" >&2
     fi
     exit 1
+fi
+
+# Phase 2 (x86_64 only): display assertions + golden-image comparison,
+# on the SAME boot the serial phase just validated (adds no CI boot).
+# Golden frames under tools/scripts/golden/fuchsia-display/ — regenerate
+# after an INTENTIONAL rendering change with ZCORE_DISPLAY_CAPTURE=1.
+# The compare uses a pixel budget (2% of the frame): two healthy boots
+# of the identical ZBI differ by ~0.05% (tab-highlight timing; the C5
+# baseline measured 415/786432 pixels), while any real regression
+# (dead framebuffer, missing rows, wrong glyphs) differs by orders of
+# magnitude more.
+if [ "$ARCH" = x86_64 ]; then
+    GOLDEN_DIR="${ZCORE_ROOT}/tools/scripts/golden/fuchsia-display"
+    mkdir -p "$GOLDEN_DIR"
+    MON="$MON" GOLDEN_DIR="$GOLDEN_DIR" \
+    ZCORE_DISPLAY_CAPTURE="${ZCORE_DISPLAY_CAPTURE:-0}" \
+    python3 - <<'PY2' || exit 1
+import os, socket, sys, time
+
+mon = os.environ['MON']
+golden_dir = os.environ['GOLDEN_DIR']
+capture = os.environ['ZCORE_DISPLAY_CAPTURE'] == '1'
+
+# virtcon geometry: 7px-wide, 12px-tall glyphs on a 16px line pitch;
+# text rows start at y=18 under the 16px tab strip (matches
+# fuchsia-display-test.sh, from which this phase is ported).
+CELL_W = 7
+LINE_H = 16
+ROW0 = 18
+ROW1 = ROW0 + LINE_H
+PROMPT_CELLS = 2
+CMD = 'echo c5-ok'
+OUT = 'c5-ok'
+LOGO_BOX = (0, 16, 300, 400)
+GOLDEN_BUDGET_PCT = 2.0
+
+def read_ppm(path):
+    with open(path, 'rb') as f:
+        data = f.read()
+    fields, idx = [], 0
+    while len(fields) < 4:
+        while idx < len(data) and data[idx:idx+1].isspace():
+            idx += 1
+        if idx >= len(data):
+            raise ValueError('truncated PPM header')
+        start = idx
+        while idx < len(data) and not data[idx:idx+1].isspace():
+            idx += 1
+        if idx >= len(data):
+            raise ValueError('truncated PPM header')
+        fields.append(data[start:idx])
+    if fields[0] != b'P6':
+        raise ValueError(f'not a P6 PPM: {fields[0]!r}')
+    w, h, maxval = int(fields[1]), int(fields[2]), int(fields[3])
+    idx += 1
+    pix = data[idx:idx + w*h*3]
+    if len(pix) != w*h*3:
+        raise ValueError('truncated PPM payload')
+    return w, h, pix
+
+def nonblack(pix, w, box=None):
+    x0, y0, x1, y1 = box if box else (0, 0, w, len(pix)//(w*3))
+    n = 0
+    for y in range(y0, y1):
+        row = (y*w + x0) * 3
+        for x in range(x1 - x0):
+            o = row + x*3
+            if pix[o] or pix[o+1] or pix[o+2]:
+                n += 1
+    return n
+
+def cell_bits(pix, w, row_top, cell):
+    bits = []
+    for y in range(row_top, row_top + LINE_H):
+        for x in range(cell*CELL_W, (cell+1)*CELL_W):
+            o = (y*w + x) * 3
+            bits.append(1 if (pix[o] or pix[o+1] or pix[o+2]) else 0)
+    return tuple(bits)
+
+def output_glyph_mismatches(pix, w):
+    start = PROMPT_CELLS + len(CMD) - len(OUT)
+    total = 0
+    for i in range(len(OUT)):
+        a = cell_bits(pix, w, ROW1, i)
+        b = cell_bits(pix, w, ROW0, start + i)
+        total += sum(1 for x, y in zip(a, b) if x != y)
+    return total
+
+def pixel_diff(a, b):
+    return sum(1 for i in range(0, len(a), 3)
+               if a[i] != b[i] or a[i+1] != b[i+1] or a[i+2] != b[i+2])
+
+s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+s.settimeout(0.4)
+s.connect(mon)
+
+def hmp(cmd):
+    s.sendall((cmd + '\n').encode())
+    time.sleep(0.15)
+    try:
+        while s.recv(65536):
+            pass
+    except socket.timeout:
+        pass
+
+def shot(path):
+    hmp(f'screendump {path}')
+    for _ in range(50):
+        try:
+            return read_ppm(path)
+        except (FileNotFoundError, ValueError):
+            time.sleep(0.1)
+    raise SystemExit(f'fuchsia-zcore-test: missing/truncated screendump {path}')
+
+def shot_until(path, predicate, timeout, interval=1.5):
+    deadline = time.time() + timeout
+    while True:
+        w, h, pix = shot(path)
+        if predicate(pix, w):
+            return w, h, pix
+        if time.time() >= deadline:
+            return w, h, pix
+        time.sleep(interval)
+
+def type_keys(text):
+    names = {' ': 'spc', '-': 'minus', '\n': 'ret'}
+    for ch in text:
+        hmp('sendkey ' + names.get(ch, ch))
+
+failures = []
+def check(cond, msg):
+    print(('  PASS  ' if cond else '  FAIL  ') + msg, flush=True)
+    if not cond:
+        failures.append(msg)
+
+def golden_compare(stage, w, h, pix):
+    """Capture mode: save the frame as the new golden.
+    Compare mode: diff against the committed golden within budget."""
+    gpath = os.path.join(golden_dir, f'frame-{stage}.ppm')
+    if capture:
+        with open(gpath, 'wb') as f:
+            f.write(b'P6\n%d %d\n255\n' % (w, h))
+            f.write(pix)
+        print(f'  CAPTURE {gpath} ({w}x{h})', flush=True)
+        return
+    if not os.path.exists(gpath):
+        check(False, f'golden frame missing: {gpath} (run with ZCORE_DISPLAY_CAPTURE=1 once)')
+        return
+    gw, gh, gpix = read_ppm(gpath)
+    if (gw, gh) != (w, h):
+        check(False, f'{stage}: golden is {gw}x{gh}, live frame is {w}x{h}')
+        return
+    d = pixel_diff(gpix, pix)
+    budget = int(w*h*GOLDEN_BUDGET_PCT/100)
+    check(d <= budget,
+          f'{stage}: golden match within budget (diff={d} px of {w*h}, budget={budget})')
+
+time.sleep(5)  # let the ~30ms virtcon render loop draw the boot frame
+
+# 1. Logo tab renders (framebuffer + display chain alive).
+w, h, pix = shot_until('/tmp/fzst-logo.ppm',
+                       lambda p, ww: nonblack(p, ww) > 3000, timeout=120)
+logo_total = nonblack(pix, w)
+logo_box = nonblack(pix, w, LOGO_BOX)
+check(logo_total > 3000, f'virtcon renders to the framebuffer (non-black={logo_total})')
+golden_compare('logo', w, h, pix)
+
+# 2. Alt+F3 switches to the shell terminal (PS/2 keyboard path works).
+hmp('sendkey alt-f3')
+def shell_ready(pix, w):
+    return (nonblack(pix, w, LOGO_BOX) < logo_box // 4
+            and nonblack(pix, w, (0, ROW0, w, ROW0 + LINE_H)) > 20)
+w, h, pix = shot_until('/tmp/fzst-shell.ppm', shell_ready, timeout=25)
+logo_box_after = nonblack(pix, w, LOGO_BOX)
+prompt_px = nonblack(pix, w, (0, ROW0, w, ROW0 + LINE_H))
+check(logo_box_after < logo_box // 4,
+      f'Alt+F3 switched away from the logo tab (logo px {logo_box}->{logo_box_after})')
+check(prompt_px > 20, f'shell prompt rendered on the active terminal (px={prompt_px})')
+golden_compare('shell', w, h, pix)
+
+# 3. Typed keys echo, Enter executes, output glyphs must match the echo.
+type_keys(CMD + '\n')
+def output_ready(pix, w):
+    return (nonblack(pix, w, (0, ROW1, w, ROW1 + LINE_H)) > 60
+            and output_glyph_mismatches(pix, w) == 0)
+w, h, pix = shot_until('/tmp/fzst-result.ppm', output_ready, timeout=30)
+row0 = nonblack(pix, w, (0, ROW0, w, ROW0 + LINE_H))
+row1 = nonblack(pix, w, (0, ROW1, w, ROW1 + LINE_H))
+glyphs = output_glyph_mismatches(pix, w)
+check(row0 > prompt_px + 150, f'typed command echoed (row0 px {prompt_px}->{row0})')
+check(row1 > 60, f'command output row non-empty (row1 px={row1})')
+check(glyphs == 0,
+      f'output renders the same "{OUT}" glyphs as the echoed command (differing bits={glyphs})')
+golden_compare('result', w, h, pix)
+
+s.close()
+if failures:
+    print(f'fuchsia-zcore-test: display phase FAIL - {len(failures)} check(s) failed',
+          file=sys.stderr)
+    sys.exit(1)
+print('fuchsia-zcore-test: display phase OK (render + input + golden match)')
+PY2
 fi
 
 echo "fuchsia-zcore-test: PASS — zCore bringup console usable (ps, virtio)"
