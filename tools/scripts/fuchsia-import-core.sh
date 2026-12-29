@@ -139,7 +139,7 @@ cp -f "$FXFS" "$STAGE/fxfs.sparse.blk"
 {
     echo "# $KIND product system image (issue #523 phase D2)"
     echo
-    echo "Imported by \`make fuchsia-import-core\` from \`$SYSTEM_A\`."
+    echo "Imported by \`make fuchsia-import-$KIND\` from \`$SYSTEM_A\`."
     echo
     if [ -n "$REV" ]; then
         echo "- Fuchsia revision: $REV"
