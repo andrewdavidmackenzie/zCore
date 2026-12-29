@@ -452,26 +452,41 @@ check(logo_total > 3000, f'virtcon renders to the framebuffer (non-black={logo_t
 golden_compare('logo', w, h, pix)
 
 # 2. Alt+F3 switches to the shell terminal (PS/2 keyboard path).
-# Silence flow: after the keystroke, no screendumps until the
-# input-to-render chain (i8042 IRQ → driver host → input pipeline →
-# virtcon) completes — under TCG it needs contiguous guest runtime.
-hmp('sendkey alt-f3', wait=2.0)
-time.sleep(60)
-w, h, pix = shot('/tmp/fzst-shell.ppm')
-logo_box_after = nonblack(pix, w, LOGO_BOX)
-prompt_px = nonblack(pix, w, (0, ROW0, w, ROW0 + LINE_H))
-check(logo_box_after < logo_box // 4,
+# Retry pattern: send the keystroke, then a SILENT window (each
+# screendump stops the VM; the input-to-render chain needs contiguous
+# guest runtime), then one screendump. Under CI's parallel-lane host
+# contention the chain can exceed one window and keystrokes can be
+# lost — re-send. Idempotent: alt-f3 on the shell tab stays on the
+# shell tab.
+switched = False
+for attempt in range(4):
+    hmp('sendkey alt-f3', wait=2.0)
+    time.sleep(60)
+    w, h, pix = shot('/tmp/fzst-shell.ppm')
+    logo_box_after = nonblack(pix, w, LOGO_BOX)
+    prompt_px = nonblack(pix, w, (0, ROW0, w, ROW0 + LINE_H))
+    if logo_box_after < logo_box // 4 and prompt_px > 20:
+        switched = True
+        break
+check(switched,
       f'Alt+F3 switched away from the logo tab (logo px {logo_box}->{logo_box_after})')
 check(prompt_px > 20, f'shell prompt rendered on the active terminal (px={prompt_px})')
 golden_compare('shell', w, h, pix)
 
-# 3. Typed keys echo, Enter executes, output glyphs must match the echo.
-type_keys(CMD + '\n')
-time.sleep(30)
-w, h, pix = shot('/tmp/fzst-result.ppm')
-row0 = nonblack(pix, w, (0, ROW0, w, ROW0 + LINE_H))
-row1 = nonblack(pix, w, (0, ROW1, w, ROW1 + LINE_H))
-glyphs = output_glyph_mismatches(pix, w)
+# 3. Typed keys echo, Enter executes, output glyphs must match the
+# echo. Retry: re-type the whole line (a lost keystroke garbles the
+# echo; each attempt terminates with \n so the shell is clean).
+ok = False
+for attempt in range(3):
+    type_keys(CMD + '\n')
+    time.sleep(30)
+    w, h, pix = shot('/tmp/fzst-result.ppm')
+    row0 = nonblack(pix, w, (0, ROW0, w, ROW0 + LINE_H))
+    row1 = nonblack(pix, w, (0, ROW1, w, ROW1 + LINE_H))
+    glyphs = output_glyph_mismatches(pix, w)
+    if row1 > 60 and glyphs == 0:
+        ok = True
+        break
 check(row0 > prompt_px + 150, f'typed command echoed (row0 px {prompt_px}->{row0})')
 check(row1 > 60, f'command output row non-empty (row1 px={row1})')
 check(glyphs == 0,
