@@ -1,6 +1,6 @@
 # workbench product system image (issue #523 phase D2)
 
-Imported by `make fuchsia-import-core` from `/home/amackenz/RustroverProjects/zCore/../fuchsia/out/workbench.x64-release/obj/products/workbench/workbench_eng.x64/product_bundle/system_a`.
+Imported by `make fuchsia-import-workbench` from `/home/amackenz/RustroverProjects/zCore/../fuchsia/out/workbench.x64-release/obj/products/workbench/workbench_eng.x64/product_bundle/system_a`.
 
 - Fuchsia revision: 554f5dbcb29d7902027fe41841dff311bbf0e8f1 (2026-12-27 camellia: pin auto_enums 0.8.10 and fix fx-set breakages on this base)
 

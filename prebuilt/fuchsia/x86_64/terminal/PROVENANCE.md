@@ -1,6 +1,6 @@
 # terminal product system image (issue #523 phase D2)
 
-Imported by `make fuchsia-import-core` from `/home/amackenz/RustroverProjects/zCore/../fuchsia/out/terminal.x64-release/obj/products/terminal/product_bundle.x64/product_bundle/system_a`.
+Imported by `make fuchsia-import-terminal` from `/home/amackenz/RustroverProjects/zCore/../fuchsia/out/terminal.x64-release/obj/products/terminal/product_bundle.x64/product_bundle/system_a`.
 
 - Fuchsia revision: eaeab49da7686fcd3471c4b36fd655f0de7d8493 (2026-12-27 zcore-diag #1062: ptysvc relay visibility)
 

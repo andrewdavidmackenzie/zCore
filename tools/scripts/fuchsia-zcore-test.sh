@@ -443,6 +443,13 @@ def hmp(cmd):
         pass
 
 def shot(path):
+    # A failed screendump must not serve a previous run's file: the
+    # paths are fixed, so unlink first (review #1141: a monitor error
+    # silently reused stale frames).
+    try:
+        os.unlink(path)
+    except FileNotFoundError:
+        pass
     hmp(f'screendump {path}')
     for _ in range(50):
         try:
@@ -477,6 +484,11 @@ def golden_compare(stage, w, h, pix):
     Compare mode: diff against the committed golden within budget."""
     gpath = os.path.join(golden_dir, f'frame-{stage}.ppm')
     if capture:
+        if failures:
+            print(f'  SKIP capture {gpath}: earlier checks failed — '
+                  'a failed stage must not become the reference',
+                  flush=True)
+            return
         with open(gpath, 'wb') as f:
             f.write(b'P6\n%d %d\n255\n' % (w, h))
             f.write(pix)
