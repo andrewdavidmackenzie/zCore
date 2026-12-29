@@ -497,8 +497,22 @@ def golden_compare(stage, w, h, pix):
 time.sleep(5)  # let the ~30ms virtcon render loop draw the boot frame
 
 # 1. Logo tab renders (framebuffer + display chain alive).
-w, h, pix = shot_until('/tmp/fzst-logo.ppm',
-                       lambda p, ww: nonblack(p, ww) > 3000, timeout=120)
+#    The resolution requirement is the gate that discriminates
+#    virtcon-live from the OVMF-era console: OVMF's GOP runs at
+#    1280x800 (host-dependent), while the Fuchsia bochs-display
+#    driver hardcodes 1024x768 (kDisplayWidth) when it initializes.
+#    Under slow CI (TCG) the display phase can start before the
+#    driver has run — non-black alone would pass on OVMF's leftover
+#    console pixels and fail the golden comparison on size. Wait for
+#    the mode switch itself.
+deadline = time.time() + 300
+while True:
+    w, h, pix = shot('/tmp/fzst-logo.ppm')
+    if (w, h) == (1024, 768) and nonblack(pix, w) > 3000:
+        break
+    if time.time() >= deadline:
+        break
+    time.sleep(1.5)
 logo_total = nonblack(pix, w)
 logo_box = nonblack(pix, w, LOGO_BOX)
 check(logo_total > 3000, f'virtcon renders to the framebuffer (non-black={logo_total})')
