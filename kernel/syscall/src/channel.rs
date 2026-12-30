@@ -803,29 +803,27 @@ fn handle_check(
     src_rights: Rights,
     handle_value: HandleValue,
 ) -> ZxResult {
-    let check = (|| {
-        if !src_rights.contains(Rights::TRANSFER) {
-            Err(ZxError::ACCESS_DENIED)
-        } else if disposition.handle == handle_value {
-            Err(ZxError::NOT_SUPPORTED)
-        } else if disposition.type_ != 0 && disposition.type_ != obj_type(object) {
-            Err(ZxError::WRONG_TYPE)
-        } else if disposition.op != ZX_HANDLE_OP_MOVE && disposition.op != ZX_HANDLE_OP_DUP
-            || disposition.rights != Rights::SAME_RIGHTS.bits()
-                && (!src_rights.bits() & disposition.rights) != 0
-        {
-            Err(ZxError::INVALID_ARGS)
-        } else if disposition.op == ZX_HANDLE_OP_DUP && !src_rights.contains(Rights::DUPLICATE) {
-            Err(ZxError::ACCESS_DENIED)
-        } else {
-            Ok(())
-        }
-    })();
     // zCore #1142: allow transfers that would otherwise fail.
     // Log every attempt (pass or fail) so the session-realm ps
     // Get(PEER_CLOSED) can be diagnosed even when handle_check
     // itself succeeds but a later stage (channel.write, peer
-    // closed) drops the reply.
+    // closed) drops the reply.  Every bypass is logged.
+    let check = if !src_rights.contains(Rights::TRANSFER) {
+        Err(ZxError::ACCESS_DENIED)
+    } else if disposition.handle == handle_value {
+        Err(ZxError::NOT_SUPPORTED)
+    } else if disposition.type_ != 0 && disposition.type_ != obj_type(object) {
+        Err(ZxError::WRONG_TYPE)
+    } else if disposition.op != ZX_HANDLE_OP_MOVE && disposition.op != ZX_HANDLE_OP_DUP
+        || disposition.rights != Rights::SAME_RIGHTS.bits()
+            && (!src_rights.bits() & disposition.rights) != 0
+    {
+        Err(ZxError::INVALID_ARGS)
+    } else if disposition.op == ZX_HANDLE_OP_DUP && !src_rights.contains(Rights::DUPLICATE) {
+        Err(ZxError::ACCESS_DENIED)
+    } else {
+        Ok(())
+    };
     if let Err(e) = check {
         warn!(
             "handle_check: already-failing {} handle: handle={:#x} op={} rights={:#x} type={} obj_type={} src_rights={:?} err={:?}",
