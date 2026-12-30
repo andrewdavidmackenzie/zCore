@@ -1,0 +1,13 @@
+# fuchsia-shell-matrix.sh expectations (#1142).
+#
+# One line per tool:
+#   <name> <python regex>
+# The regex must match the tool's captured output window for a PASS.
+# A tool with no entry here is reported UNEXPECTED (a warning — after
+# the first full survey run every tool must have an entry so the CI
+# lane is a real gate). Independently of expectations, any occurrence
+# of the global failure markers (ZX_ERR_PEER_CLOSED and friends, a
+# kernel panic) fails the tool.
+#
+# `#` starts a comment. Names are the /boot/bin entries from
+# tools/scripts/shell-matrix.txt.

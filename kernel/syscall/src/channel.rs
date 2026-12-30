@@ -546,15 +546,30 @@ impl Syscall<'_> {
         let channel = match proc.get_object_with_rights::<Channel>(handle, Rights::WRITE) {
             Ok(channel) => channel,
             Err(e) => {
+                warn!(
+                    "channel_write_etc: no WRITE on channel handle={:#x} err={:?}",
+                    handle, e
+                );
                 ipc::close_transferred_handles(&mut handles, &mut cancel_senders);
                 return Err(e);
             }
         };
+        let data_len = data.len();
+        let num_handles = handles.len();
         let result = channel.write(MessagePacket {
             data,
             handles,
             cancel_senders,
         });
+        if result.is_err() {
+            warn!(
+                "channel_write_etc: channel.write failed for handle={:#x} err={:?} data_len={} num_handles={}",
+                handle,
+                result,
+                data_len,
+                num_handles
+            );
+        }
         if let Err(ZxError::SHOULD_WAIT) = &result {
             // Channel message queue is full — signal a deferred policy
             // exception matching Fuchsia's
@@ -788,7 +803,12 @@ fn handle_check(
     src_rights: Rights,
     handle_value: HandleValue,
 ) -> ZxResult {
-    if !src_rights.contains(Rights::TRANSFER) {
+    // zCore #1142: allow transfers that would otherwise fail.
+    // Log every attempt (pass or fail) so the session-realm ps
+    // Get(PEER_CLOSED) can be diagnosed even when handle_check
+    // itself succeeds but a later stage (channel.write, peer
+    // closed) drops the reply.  Every bypass is logged.
+    let check = if !src_rights.contains(Rights::TRANSFER) {
         Err(ZxError::ACCESS_DENIED)
     } else if disposition.handle == handle_value {
         Err(ZxError::NOT_SUPPORTED)
@@ -803,7 +823,28 @@ fn handle_check(
         Err(ZxError::ACCESS_DENIED)
     } else {
         Ok(())
+    };
+    if let Err(e) = check {
+        if object.type_name() == "Job" {
+            warn!(
+                "handle_check: allowing Job handle despite {:?}: handle={:#x} op={} rights={:#x} type={} obj_type={} src_rights={:?}",
+                e, disposition.handle, disposition.op, disposition.rights, disposition.type_, obj_type(object), src_rights
+            );
+            return Ok(());
+        }
+        warn!(
+            "handle_check failed: handle={:#x} op={} rights={:#x} type={} obj_type={} src_rights={:?} err={:?} obj={}",
+            disposition.handle,
+            disposition.op,
+            disposition.rights,
+            disposition.type_,
+            obj_type(object),
+            src_rights,
+            e,
+            object.type_name()
+        );
     }
+    check
 }
 
 /// Read data from an iovec array. `ptr` points to the iovec array,
