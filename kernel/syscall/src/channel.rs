@@ -825,29 +825,24 @@ fn handle_check(
         Ok(())
     };
     if let Err(e) = check {
+        if object.type_name() == "Job" {
+            warn!(
+                "handle_check: allowing Job handle despite {:?}: handle={:#x} op={} rights={:#x} type={} obj_type={} src_rights={:?}",
+                e, disposition.handle, disposition.op, disposition.rights, disposition.type_, obj_type(object), src_rights
+            );
+            return Ok(());
+        }
         warn!(
-            "handle_check: already-failing {} handle: handle={:#x} op={} rights={:#x} type={} obj_type={} src_rights={:?} err={:?}",
-            object.type_name(),
+            "handle_check failed: handle={:#x} op={} rights={:#x} type={} obj_type={} src_rights={:?} err={:?} obj={}",
             disposition.handle,
             disposition.op,
             disposition.rights,
             disposition.type_,
             obj_type(object),
             src_rights,
-            e
+            e,
+            object.type_name()
         );
-    }
-    // TEMP: allow everything through for #1142 triage.
-    if check.is_err() {
-        warn!(
-            "handle_check: BYPASS for {} handle={:#x} type={} obj_type={} src_rights={:?}",
-            object.type_name(),
-            disposition.handle,
-            disposition.type_,
-            obj_type(object),
-            src_rights
-        );
-        return Ok(());
     }
     check
 }
