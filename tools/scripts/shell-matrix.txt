@@ -1,0 +1,67 @@
+# fuchsia-shell-matrix.sh tool list (#1142): every /boot/bin entry of
+# the bringup-ZBI bootfs except sh itself (sh IS the shell we drive
+# over the serial console). Extracted from the committed
+# prebuilt/fuchsia/x86_64/fuchsia.zbi bootfs; component_manager last
+# (it is the component framework, not a console tool). Lines starting
+# with '#' are comments.
+acpidump
+backlight
+batteryutil
+biotime
+blktest
+clkctl
+clock
+component
+cpuctl
+crasher
+dd
+debuglog
+df
+dlog
+evil-tests
+fvm-check
+gpioutil
+gpt
+handles
+hid
+i2cutil
+i2cutil2
+iochk
+iotime
+kcounter
+kill
+killall
+kstats
+kstress
+ktrace
+loadgen
+lsblk
+lspci
+lspwr
+lsusb
+memgraph
+package
+ping
+print-input-report
+print-input-report-new
+ps
+ram-info
+register-util
+sdio
+serialutil
+signal
+spiutil
+spmi-ctl
+suspendctl
+syscall-check
+tee-test
+temperature-cli
+thermal-cli
+threads
+top
+ufsutil
+usb-cli
+vmaps
+vmos
+waitfor
+component_manager
