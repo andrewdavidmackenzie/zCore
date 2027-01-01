@@ -339,7 +339,7 @@ with open(f'{out_dir}/matrix-stream.txt', 'w') as f:
 # expectation pattern.
 BAD = [
     'ZX_ERR_PEER_CLOSED', 'ZX_ERR_BAD_HANDLE', 'ZX_ERR_WRONG_TYPE',
-    'ZX_ERR_INTERNAL', 'ZX_ERR_NO_RESOURCES',
+    'ZX_ERR_INTERNAL',
     'kernel panic', 'ZIRCON KERNEL PANIC',
 ]
 fails = []

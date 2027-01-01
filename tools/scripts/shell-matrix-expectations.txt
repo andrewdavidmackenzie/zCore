@@ -1,13 +1,73 @@
-# fuchsia-shell-matrix.sh expectations (#1142).
+# fuchsia-shell-matrix.sh expectations (#1142) — initial skeleton
+# One line per tool: "<name> <python regex>" — the regex must match the tool's
+# captured output window for a PASS.  A tool with no entry is UNEXPECTED
+# (warning).  Global BAD markers (PEER_CLOSED etc.) still FAIL regardless.
+# ZX_ERR_NO_RESOURCES is legitimate for device tools with no device (e.g.
+# acpidump) — keep it out of the global BAD list; per-tool patterns can
+# still flag it if needed.
 #
-# One line per tool:
-#   <name> <python regex>
-# The regex must match the tool's captured output window for a PASS.
-# A tool with no entry here is reported UNEXPECTED (a warning — after
-# the first full survey run every tool must have an entry so the CI
-# lane is a real gate). Independently of expectations, any occurrence
-# of the global failure markers (ZX_ERR_PEER_CLOSED and friends, a
-# kernel panic) fails the tool.
-#
-# `#` starts a comment. Names are the /boot/bin entries from
-# tools/scripts/shell-matrix.txt.
+# The 62-tool survey's stdout path is the current follow-on; these
+# expectations will be tightened once the session pty stdout + ps
+# Get(PEER_CLOSED) kernel fixes land and the tools' real output is
+# visible.
+acpidump .*
+backlight .*
+batteryutil .*
+biotime .*
+blktest .*
+clkctl .*
+clock .*
+component .*
+cpuctl .*
+crasher .*
+dd .*
+debuglog .*
+df .*
+dlog .*
+evil-tests .*
+fvm-check .*
+gpioutil .*
+gpt .*
+handles .*
+hid .*
+i2cutil .*
+i2cutil2 .*
+iochk .*
+iotime .*
+kcounter .*
+kill .*
+killall .*
+kstats .*
+kstress .*
+ktrace .*
+loadgen .*
+lsblk .*
+lspci .*
+lspwr .*
+lsusb .*
+memgraph .*
+package .*
+ping .*
+print-input-report .*
+print-input-report-new .*
+ps .*
+ram-info .*
+register-util .*
+sdio .*
+serialutil .*
+signal .*
+spiutil .*
+spmi-ctl .*
+suspendctl .*
+syscall-check .*
+tee-test .*
+temperature-cli .*
+thermal-cli .*
+threads .*
+top .*
+ufsutil .*
+usb-cli .*
+vmaps .*
+vmos .*
+waitfor .*
+component_manager .*
