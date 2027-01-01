@@ -443,6 +443,7 @@ while True:
     if time.time() >= deadline:
         break
     time.sleep(5)
+time.sleep(10)  # zCore #1142: input stack needs to settle after virtcon appears
 
 # 1. Logo tab renders (framebuffer + display chain alive).
 logo_total = nonblack(pix, w)
