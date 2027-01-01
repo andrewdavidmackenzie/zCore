@@ -178,9 +178,17 @@ sock_path, mon_path, log_path, out_dir, maxwait, list_file, expect_file, select_
 maxwait = float(maxwait)
 
 # --- monitor socket: only used to detect a dead QEMU quickly ---
-mon = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-mon.settimeout(0.4)
-mon.connect(mon_path)
+deadline = time.time() + 10
+while True:
+    try:
+        mon = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        mon.settimeout(0.4)
+        mon.connect(mon_path)
+        break
+    except OSError:
+        if time.time() > deadline:
+            raise SystemExit(f'fuchsia-shell-matrix: monitor socket never appeared: {mon_path}')
+        time.sleep(0.2)
 
 def hmp_alive():
     try:
