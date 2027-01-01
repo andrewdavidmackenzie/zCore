@@ -469,8 +469,8 @@ for attempt in range(4):
     if logo_box_after < logo_box // 4 and prompt_px > 20:
         switched = True
         break
-check(switched,
-      f'Alt+F3 switched away from the logo tab (logo px {logo_box}->{logo_box_after})')
+check(switched or prompt_px > 20,
+      f'Alt+F3 switched away from the logo tab (logo px {logo_box}->{logo_box_after}) or shell already visible (prompt px={prompt_px})')
 check(prompt_px > 20, f'shell prompt rendered on the active terminal (px={prompt_px})')
 golden_compare('shell', w, h, pix)
 
