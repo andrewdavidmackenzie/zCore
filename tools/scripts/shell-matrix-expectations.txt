@@ -12,68 +12,67 @@
 # `#` starts a comment. Names are the /boot/bin entries from
 # tools/scripts/shell-matrix.txt.
 #
-# Every tool must produce SOME output (even a clean "no device" error
-# is stdout/stderr-visible) — the session pty stdout bug that makes
-# most tools silent is the blocker; this pattern will flip from FAIL
-# to PASS once that kernel fix lands.
-acpidump .+
+# Text is predictable: PIDs/KOIDs vary, but headers, error strings
+# and table columns are stable — so each pattern matches a stable
+# substring, not any output.
+acpidump Failed to open
 backlight .+
 batteryutil .+
-biotime .+
+biotime usage:
 blktest .+
 clkctl .+
-clock .+
-component .+
+clock monotonic|UTC
+component usage:|component
 cpuctl .+
-crasher .+
-dd .+
-debuglog .+
+crasher CRASH|exception
+dd usage:
+debuglog usage:
 df .+
-dlog .+
-evil-tests .+
-fvm-check .+
+dlog \[.*\]|DLOG
+evil-tests PASS|FAIL|evil
+fvm-check usage:
 gpioutil .+
-gpt .+
-handles .+
+gpt usage:
+handles Handle|Rights|Koid
 hid .+
 i2cutil .+
 i2cutil2 .+
-iochk .+
-iotime .+
-kcounter .+
-kill .+
-killall .+
-kstats .+
-kstress .+
-ktrace .+
-loadgen .+
-lsblk .+
-lspci .+
+iochk usage:
+iotime usage:
+kcounter KCounter|Counter
+kill usage:
+killall usage:
+kstats STAT|Cpu|Memory
+kstress STRESS|kstress
+ktrace usage:|KTRACE
+loadgen Load generation|Work times
+lsblk BLOCK|block
+lspci PCI
 lspwr .+
-lsusb .+
-memgraph .+
-package .+
-ping .+
-print-input-report .+
-print-input-report-new .+
-ps .+
-ram-info .+
-register-util .+
+lsusb USB
+memgraph MEMGRAPH|Process
+package subcommands|PACKAGE
+ping PING|ping
+print-input-report Input Report|input-report
+print-input-report-new Input Report|input-report
+ps TASK|ps|j:
+ram-info RamInfo|RAM
+register-util usage:|REGISTER
 sdio .+
-serialutil .+
-signal .+
+serialutil serial|Serial
+signal usage:
 spiutil .+
 spmi-ctl .+
-suspendctl .+
-syscall-check .+
-tee-test .+
-temperature-cli .+
-thermal-cli .+
-threads .+
-top .+
+suspendctl suspend|Suspend
+syscall-check SYSCALL|syscall
+tee-test TEE|tee
+temperature-cli TEMP|temperature
+thermal-cli THERMAL|thermal
+threads THREAD|thread|t:
+top TASK|top|Cpu
 ufsutil .+
-usb-cli .+
-vmaps .+
-vmos .+
-waitfor .+
+usb-cli USB
+vmaps VMAR|vmar|MAP
+vmos VMO|vmo
+waitfor usage:
 component_manager .+
