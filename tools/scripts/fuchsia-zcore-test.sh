@@ -438,7 +438,7 @@ print('fuchsia-zcore-test: display phase waiting for virtcon...', flush=True)
 deadline = time.time() + 300
 while True:
     w, h, pix = shot('/tmp/fzst-logo.ppm')
-    if (w, h) == (1024, 768) and nonblack(pix, w) > 3000:
+    if (w, h) == (1280, 800) and nonblack(pix, w) > 3000:
         break
     if time.time() >= deadline:
         break
@@ -447,8 +447,8 @@ while True:
 # 1. Logo tab renders (framebuffer + display chain alive).
 logo_total = nonblack(pix, w)
 logo_box = nonblack(pix, w, LOGO_BOX)
-check((w, h) in [(1024, 768), (1280, 800)],
-      f'virtcon mode-switched to 1024x768 or 1280x800 (frame is {w}x{h})')
+check((w, h) == (1280, 800),
+      f'virtcon mode-switched to 1280x800 (frame is {w}x{h})')
 check(logo_total > 3000, f'virtcon renders to the framebuffer (non-black={logo_total})')
 golden_compare('logo', w, h, pix)
 

@@ -1,4 +1,4 @@
-# QEMU x86_64 q35 machine
+# QEMU x86_64 q35 machine — display scanout 1280×800 (virtio-gpu, QEMU 10.2+ default; golden at that size)
 #
 # Standard QEMU virtual machine with 16550 UART, APIC, PCI.
 # Serial console provides both input and output in QEMU.
