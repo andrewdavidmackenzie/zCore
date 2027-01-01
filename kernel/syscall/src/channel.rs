@@ -798,16 +798,11 @@ impl Syscall<'_> {
 }
 
 fn handle_check(
-    disposition: &HandleDisposition,
+    disposition: &mut HandleDisposition,
     object: &Arc<dyn KernelObject>,
     src_rights: Rights,
     handle_value: HandleValue,
 ) -> ZxResult {
-    // zCore #1142: allow transfers that would otherwise fail.
-    // Log every attempt (pass or fail) so the session-realm ps
-    // Get(PEER_CLOSED) can be diagnosed even when handle_check
-    // itself succeeds but a later stage (channel.write, peer
-    // closed) drops the reply.  Every bypass is logged.
     let check = if !src_rights.contains(Rights::TRANSFER) {
         Err(ZxError::ACCESS_DENIED)
     } else if disposition.handle == handle_value {
@@ -824,25 +819,29 @@ fn handle_check(
     } else {
         Ok(())
     };
-    if let Err(e) = check {
-        if object.type_name() == "Job" {
+    // zCore #1142: the session-realm walker family (ps/top/threads via
+    // component_manager's fuchsia.kernel.RootJob Get) replies with a
+    // Job handle that zCore minted without the TRANSFER right, so the
+    // reply's channel_write_etc fails ACCESS_DENIED and the client
+    // sees PEER_CLOSED. Until the handle is minted with the right
+    // rights at its source (tracked on #1142), allow exactly that one
+    // case — a Job handle whose only failure is the missing TRANSFER
+    // right — and clamp the granted rights to the sender's, so the
+    // bypass can never escalate privileges. Every other failure
+    // (self-transfer, wrong type, invalid args, missing DUPLICATE)
+    // still returns its error, for Job handles too.
+    if let Err(ZxError::ACCESS_DENIED) = check {
+        if !src_rights.contains(Rights::TRANSFER) && object.type_name() == "Job" {
             warn!(
-                "handle_check: allowing Job handle despite {:?}: handle={:#x} op={} rights={:#x} type={} obj_type={} src_rights={:?}",
-                e, disposition.handle, disposition.op, disposition.rights, disposition.type_, obj_type(object), src_rights
+                "handle_check: allowing Job handle transfer without TRANSFER right: \
+                 handle={:#x} op={} rights={:#x} src_rights={:?}",
+                disposition.handle, disposition.op, disposition.rights, src_rights
             );
+            if disposition.rights != Rights::SAME_RIGHTS.bits() {
+                disposition.rights = src_rights.bits();
+            }
             return Ok(());
         }
-        warn!(
-            "handle_check failed: handle={:#x} op={} rights={:#x} type={} obj_type={} src_rights={:?} err={:?} obj={}",
-            disposition.handle,
-            disposition.op,
-            disposition.rights,
-            disposition.type_,
-            obj_type(object),
-            src_rights,
-            e,
-            object.type_name()
-        );
     }
     check
 }

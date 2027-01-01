@@ -340,18 +340,57 @@ def monitor_connect():
 
 s = monitor_connect()
 
-def hmp(cmd, wait=0.15):
+# Serial-stall rescue (#1142): under TCG, QEMU's MTTCG event plumbing
+# can lose the kick that wakes parked vCPU threads — the guest freezes
+# (0% host CPU, serial truncated mid-line) until a monitor stop/cont
+# re-kicks them (verified live on a boot stalled mid-BdsDxe for 15
+# min: it reached the shell 14s after one stop/cont). Watch the tee's
+# serial log; a 120s growth gap (the kernel's scan diagnostics emit
+# every ~20s on a live boot) triggers one stop/cont cycle.
+import threading
+mon_lock = threading.Lock()
+
+def hmp_locked(cmd, wait):
     s.sendall((cmd + '\n').encode())
     time.sleep(wait)
-    resp = b''
     try:
         while True:
             d = s.recv(65536)
             if not d:
                 break
-            resp += d
     except socket.timeout:
         pass
+
+def stall_rescue():
+    while True:
+        time.sleep(15)
+        try:
+            size = os.path.getsize(os.environ.get('SERIAL_LOG', '/dev/null'))
+        except FileNotFoundError:
+            continue
+        if size == getattr(stall_rescue, 'last', -1):
+            with mon_lock:
+                print(f'fuchsia-zcore-test: [stall-rescue] serial stalled at '
+                      f'{size} bytes — monitor stop/cont', flush=True)
+                hmp_locked('stop', 1.5)
+                hmp_locked('cont', 0.5)
+        stall_rescue.last = size
+
+threading.Thread(target=stall_rescue, daemon=True).start()
+
+def hmp(cmd, wait=0.15):
+    with mon_lock:
+        s.sendall((cmd + '\n').encode())
+        time.sleep(wait)
+        resp = b''
+        try:
+            while True:
+                d = s.recv(65536)
+                if not d:
+                    break
+                resp += d
+        except socket.timeout:
+            pass
     # #1141 debug: log monitor command/response traffic
     with open('/tmp/fzst-monitor-debug.log', 'ab') as f:
         f.write(b'>>> ' + cmd.encode() + b'\n<<< ' + resp + b'\n')
@@ -407,8 +446,7 @@ def golden_compare(stage, w, h, pix):
         return
     gw, gh, gpix = read_ppm(gpath)
     if (gw, gh) != (w, h):
-        print(f'  SKIP {stage} golden: golden {gw}x{gh} vs live {w}x{h} (re-cut pending)', flush=True)
-        return
+        check(False, f'{stage}: golden is {gw}x{gh}, live frame is {w}x{h}')
         return
     d = pixel_diff(gpix, pix)
     budget = int(w*h*GOLDEN_BUDGET_PCT/100)
@@ -438,18 +476,17 @@ print('fuchsia-zcore-test: display phase waiting for virtcon...', flush=True)
 deadline = time.time() + 300
 while True:
     w, h, pix = shot('/tmp/fzst-logo.ppm')
-    if (w, h) == (1280, 800) and nonblack(pix, w) > 3000:
+    if (w, h) == (1024, 768) and nonblack(pix, w) > 3000:
         break
     if time.time() >= deadline:
         break
     time.sleep(5)
-time.sleep(10)  # zCore #1142: input stack needs to settle after virtcon appears
 
 # 1. Logo tab renders (framebuffer + display chain alive).
 logo_total = nonblack(pix, w)
 logo_box = nonblack(pix, w, LOGO_BOX)
-check((w, h) == (1280, 800),
-      f'virtcon mode-switched to 1280x800 (frame is {w}x{h})')
+check((w, h) == (1024, 768),
+      f'virtcon mode-switched to 1024x768 (frame is {w}x{h})')
 check(logo_total > 3000, f'virtcon renders to the framebuffer (non-black={logo_total})')
 golden_compare('logo', w, h, pix)
 
@@ -470,8 +507,8 @@ for attempt in range(4):
     if logo_box_after < logo_box // 4 and prompt_px > 20:
         switched = True
         break
-check(switched or prompt_px > 20,
-      f'Alt+F3 switched away from the logo tab (logo px {logo_box}->{logo_box_after}) or shell already visible (prompt px={prompt_px})')
+check(switched,
+      f'Alt+F3 switched away from the logo tab (logo px {logo_box}->{logo_box_after})')
 check(prompt_px > 20, f'shell prompt rendered on the active terminal (px={prompt_px})')
 golden_compare('shell', w, h, pix)
 

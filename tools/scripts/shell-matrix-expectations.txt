@@ -3,76 +3,81 @@
 # One line per tool:
 #   <name> <python regex>
 # The regex must match the tool's captured output window for a PASS.
-# A tool with no entry here is reported UNEXPECTED (a warning — after
-# the first full survey run every tool must have an entry so the CI
-# lane is a real gate). Independently of expectations, any occurrence
-# of the global failure markers (ZX_ERR_PEER_CLOSED and friends, a
-# kernel panic) fails the tool.
+# `SILENT` means the tool's real contract on this machine is "runs and
+# prints nothing before the harness ctrl-c" (e.g. debuglog is a
+# stdin->debuglog pump; lspwr lists an empty /dev/class/power); the
+# completeness check (END marker + live serial) is the assertion that
+# it ran. A tool with no entry is UNEXPECTED and FAILS the lane.
+# Independently of expectations, a kernel-panic marker (panic cpu=,
+# panicked at, ZIRCON KERNEL PANIC) in any window fails the tool.
 #
-# `#` starts a comment. Names are the /boot/bin entries from
-# tools/scripts/shell-matrix.txt.
+# Patterns are matched against ANSI-stripped windows that still carry
+# kernel/driver log interleavings, so each pattern pins a literal
+# stable fragment of the tool's own output (usage strings and headers
+# from the Fuchsia sources — src/sys/bin/psutils, src/devices/...,
+# zircon/system/uapp — stable across PIDs, koids and timing).
 #
-# Text is predictable: PIDs/KOIDs vary, but headers, error strings
-# and table columns are stable — so each pattern matches a stable
-# substring, not any output.
-acpidump Failed to open
-backlight .+
-batteryutil .+
-biotime usage:
-blktest .+
-clkctl .+
-clock monotonic|UTC
-component usage:|component
-cpuctl .+
-crasher CRASH|exception
-dd usage:
-debuglog usage:
-df .+
-dlog \[.*\]|DLOG
-evil-tests PASS|FAIL|evil
-fvm-check usage:
-gpioutil .+
-gpt usage:
-handles Handle|Rights|Koid
-hid .+
-i2cutil .+
-i2cutil2 .+
-iochk usage:
-iotime usage:
-kcounter KCounter|Counter
-kill usage:
-killall usage:
-kstats STAT|Cpu|Memory
-kstress STRESS|kstress
-ktrace usage:|KTRACE
-loadgen Load generation|Work times
-lsblk BLOCK|block
-lspci PCI
-lspwr .+
-lsusb USB
-memgraph MEMGRAPH|Process
-package subcommands|PACKAGE
-ping PING|ping
-print-input-report Input Report|input-report
-print-input-report-new Input Report|input-report
-ps TASK|ps|j:
-ram-info RamInfo|RAM
-register-util usage:|REGISTER
-sdio .+
-serialutil serial|Serial
-signal usage:
-spiutil .+
-spmi-ctl .+
-suspendctl suspend|Suspend
-syscall-check SYSCALL|syscall
-tee-test TEE|tee
-temperature-cli TEMP|temperature
-thermal-cli THERMAL|thermal
-threads THREAD|thread|t:
-top TASK|top|Cpu
-ufsutil .+
-usb-cli USB
-vmaps VMAR|vmar|MAP
-vmos VMO|vmo
-waitfor usage:
-component_manager .+
+# The per-tool retry in the harness re-types a tool whose window came
+# back incomplete or non-matching (the per-spawn pty serve-task dice
+# of the #1103 wake-loss family), so these patterns can stay strict.
+acpidump Failed to open .*acpi
+backlight Usage: backlight
+batteryutil No battery service instances found
+biotime usage: biotime
+blktest Usage: blktest
+clkctl Interact with clocks on the SOC
+clock No RTC found
+component One of the following subcommands must be present
+cpuctl Interact with the CPU
+crasher =@ crasher @=
+dd Usage: dd \[OPTIONS\]
+debuglog SILENT
+df 1K-Blocks
+dlog (\[\d+\.\d+\] \d+:\d+>[^\n]*\n){3,}
+evil-tests usage: evil-tests
+fvm-check Validate the metadata of a FVM
+gpioutil Usage: gpioutil
+gpt device containing the GPT
+handles Usage: handles \[options\] <pid>
+hid usage: hid
+i2cutil i2cutil read <device>
+i2cutil2 i2cutil2
+iochk usage: iochk
+iotime usage: iotime
+kcounter No such file or directory
+kill usage: kill <task id>
+killall usage: killall <process>
+kstats No statistics selected
+kstress Running stress tests|error reading kmem stats
+ktrace Usage: ktrace
+loadgen Creating .* load generation thread
+lsblk SIZE\s+TYPE\s+LABEL
+lspci \d{2}:\d{2}\.\d .*\[\d{4}:\d{4}\]
+lspwr SILENT
+lsusb VID:PID
+memgraph "vmos"
+package One of the following subcommands must be present
+ping missing destination
+print-input-report usage: print-input-report
+print-input-report-new Run print-input-report-new
+ps [jpt]: \d+
+ram-info unable to connect to ram device
+register-util registeroffset \[registervalue\]
+sdio Usage: sdio
+serialutil Couldn't find /dev/class/serial
+signal usage: signal <task id>
+spiutil spiutil DEVICE
+spmi-ctl SPMI driver control
+suspendctl Fuchsia Suspend HAL Control
+syscall-check --- syscall-check ---
+tee-test Failed to open session
+temperature-cli Issue one or more commands to a thermal device
+thermal-cli Usage: thermal-cli <device> <command>
+threads Usage: threads \[options\]
+top TIME%
+ufsutil Usage: ufsutil <device>
+usb-cli One of the following subcommands must be present|No matching component instance
+vmaps <process-koid>
+vmos <process-koid>
+waitfor usage: waitfor <expr>\+
+component_manager No config file path found|Usage: component_manager

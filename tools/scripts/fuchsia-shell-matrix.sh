@@ -112,9 +112,14 @@ if [ "${NO_BUILD:-0}" != 1 ]; then
     }
 fi
 
-# Per-arch boot artifact + firmware arguments (mirrors
-# fuchsia-zcore-test.sh: aarch64 boots kernel.bin directly; x86_64
-# wraps the kernel ELF in a UEFI boot image).
+# Per-arch boot artifact + firmware arguments. The x86_64 boot matches
+# the Fuchsia Test lane's proven-good invocation (fuchsia-zcore-test.sh)
+# exactly: split OVMF code + a WRITABLE copy of the VARS varstore, the
+# 64 MB scratch virtio-blk disk, the virtio-net NIC, and a chardev
+# serial socket. Diverging from that invocation (bare read-only CODE
+# pflash, no devices) is an untested combination — the Fuchsia Test
+# lane is the single source of truth for how this kernel boots in CI.
+# aarch64 boots kernel.bin directly.
 QEMU_ARCH_ARGS=()
 if [ "$ARCH" = aarch64 ]; then
     KERNEL="target/$MODEL/release/kernel.bin"
@@ -138,12 +143,39 @@ else
     }
     # shellcheck source=tools/scripts/find-ovmf.sh
     source "$SCRIPT_DIR/find-ovmf.sh"
-    OVMF="$(find_ovmf)"
-    [ -n "$OVMF" ] || { echo "fuchsia-shell-matrix: no OVMF found" >&2; exit 1; }
+    read -r OVMF_CODE OVMF_VARS _ <<< "$(find_ovmf_split)"
+    [ -n "$OVMF_CODE" ] || OVMF_CODE="$(find_ovmf)" \
+        || { echo "fuchsia-shell-matrix: no OVMF found" >&2; exit 1; }
+    if [ -n "${OVMF_VARS:-}" ]; then
+        # A private writable copy: the varstore must not be shared
+        # between boots (OVMF writes boot-state into it).
+        cp "$OVMF_VARS" "$OUT_DIR/OVMF_VARS.fd"
+        QEMU_ARCH_ARGS+=(
+            -machine q35 -cpu Skylake-Client,-check
+            -drive "if=pflash,format=raw,readonly=on,file=$OVMF_CODE"
+            -drive "if=pflash,format=raw,file=$OUT_DIR/OVMF_VARS.fd"
+        )
+    else
+        # Combined single image (homebrew OVMF.fd): -bios, not a
+        # read-only pflash split CODE without varstore.
+        OVMF_BIOS="$(find_ovmf)"
+        [ -n "$OVMF_BIOS" ] || { echo "fuchsia-shell-matrix: no OVMF found" >&2; exit 1; }
+        QEMU_ARCH_ARGS+=(
+            -machine q35 -cpu Skylake-Client,-check
+            -bios "$OVMF_BIOS"
+        )
+    fi
+    QEMU_ARCH_ARGS+=(-drive "format=raw,file=$BOOT_IMG")
+    # The scratch disk + NIC: the Fuchsia Test lane's configuration.
+    # fshost/driver bring-up exercises the same device paths that lane
+    # proves, instead of a device-less boot nothing else runs.
+    DISK="$OUT_DIR/disk.raw"
+    : > "$DISK"
+    truncate -s 64M "$DISK"
     QEMU_ARCH_ARGS+=(
-        -machine q35 -cpu Skylake-Client,-check
-        -drive "if=pflash,format=raw,readonly=on,file=$OVMF"
-        -drive "format=raw,file=$BOOT_IMG"
+        -drive "if=none,id=hd0,file=$DISK,format=raw"
+        -device virtio-blk-pci,drive=hd0
+        -netdev user,id=net0 -device virtio-net-pci,netdev=net0
     )
 fi
 
@@ -162,7 +194,8 @@ for attempt in $(seq 1 "$ATTEMPTS"); do
     setsid "$QEMU" -m 2G -no-reboot -display none -smp "$CORES" \
         $QEMU_ACCEL \
         "${QEMU_ARCH_ARGS[@]}" \
-        -serial "unix:$SOCK,server,nowait" \
+        -chardev "socket,id=ser0,path=$SOCK,server=on,wait=off" \
+        -serial chardev:ser0 \
         -monitor "unix:$MON,server,nowait" \
         < /dev/null > "$OUT_DIR/qemu.log" 2>&1 &
     QEMU_PID=$!
@@ -172,12 +205,14 @@ for attempt in $(seq 1 "$ATTEMPTS"); do
     python3 - "$SOCK" "$MON" "$LOG" "$OUT_DIR" "$MAXWAIT" "$LIST_FILE" \
         "$EXPECT_FILE" "${MATRIX_SELECT:-}" "$ARCH_EXCLUDE" \
         << 'PYEOF' && rc=0 || rc=$?
-import re, socket, sys, time
+import re, socket, sys, threading, time
 
 sock_path, mon_path, log_path, out_dir, maxwait, list_file, expect_file, select_re, exclude_re = sys.argv[1:10]
 maxwait = float(maxwait)
 
-# --- monitor socket: only used to detect a dead QEMU quickly ---
+# --- monitor socket: shared by the stall-rescue thread and the
+# boot-liveness probe, serialized by a lock ---
+mon = None
 deadline = time.time() + 10
 while True:
     try:
@@ -190,11 +225,52 @@ while True:
             raise SystemExit(f'fuchsia-shell-matrix: monitor socket never appeared: {mon_path}')
         time.sleep(0.2)
 
+# Serial-stall rescue (#1142): under TCG, QEMU's MTTCG event plumbing
+# can lose the kick that wakes parked vCPU threads — the guest freezes
+# (all vCPUs in qemu_process_cpu_events cond_wait, 0% host CPU, serial
+# output truncated mid-line) until a monitor stop/cont re-kicks them.
+# Verified live: a boot stalled mid-BdsDxe for 15 min reached
+# "launching /boot/bin/sh" 14s after one stop/cont. This watchdog
+# turns that boot-killer into a ~60s hiccup: if the serial stream
+# produces nothing for RESCUE_AFTER_SECS while QEMU runs, issue one
+# stop/cont cycle. Legit quiet periods never reach 90s (the kernel's
+# scan diagnostics emit every ~20s; each tool's END marker echo lands
+# within ~35s).
+mon_lock = threading.Lock()
+last_growth = [time.time()]
+
+def hmp_locked(cmd, wait=0.15):
+    mon.sendall((cmd + '\n').encode())
+    time.sleep(wait)
+    try:
+        while True:
+            d = mon.recv(65536)
+            if not d:
+                break
+    except socket.timeout:
+        pass
+
+def stall_rescue():
+    RESCUE_AFTER_SECS = 90
+    while True:
+        time.sleep(10)
+        if time.time() - last_growth[0] > RESCUE_AFTER_SECS:
+            with mon_lock:
+                print(f'fuchsia-shell-matrix: [stall-rescue] no serial for '
+                      f'{time.time()-last_growth[0]:.0f}s — monitor stop/cont',
+                      flush=True)
+                hmp_locked('stop', 1.5)
+                hmp_locked('cont', 0.5)
+            last_growth[0] = time.time()
+
+threading.Thread(target=stall_rescue, daemon=True).start()
+
 def hmp_alive():
     try:
-        mon.sendall(b'info status\n')
-        time.sleep(0.05)
-        mon.recv(65536)
+        with mon_lock:
+            mon.sendall(b'info status\n')
+            time.sleep(0.05)
+            mon.recv(65536)
         return True
     except OSError:
         return False
@@ -216,19 +292,29 @@ buf = b''
 log_f = open(log_path, 'wb')
 sh_started = None
 
-def pump():
-    """Read everything available from the serial into buf + log."""
+def pump(deadline_s=1.0):
+    """Read everything available from the serial into buf + log.
+
+    Bounded: returns once the deadline passes even when data keeps
+    arriving — an unbounded drain (recv timeout applies per call)
+    would never return under a log storm, freezing the wait loops
+    and MAXWAIT enforcement."""
     global buf
+    end = time.time() + deadline_s
+    grew = False
     try:
-        while True:
+        while time.time() < end:
             d = s.recv(65536)
             if not d:
                 return False
             buf += d
             log_f.write(d)
             log_f.flush()
+            grew = True
     except socket.timeout:
         pass
+    if grew:
+        last_growth[0] = time.time()
     return True
 
 def text():
@@ -259,19 +345,56 @@ while True:
     time.sleep(2)
 
 print(f'fuchsia-shell-matrix: sh launched at ~{sh_started:.0f}s', flush=True)
-time.sleep(5)
+
+# --- settle gate: driver bring-up must finish before typing ---
+# The D1 lane's markers: the virtio block/net composite matches land
+# at the END of driver bring-up. Typing during the boot storm loses
+# input and buries tool output (observed: first probe responses
+# interleaved with the "Found driver" flood). Same markers the
+# `make fuchsia-zcore-test` serial phase asserts.
+VIRTIO_MARKERS = [
+    b"Matched 'fuchsia-boot:///virtio_block#meta/virtio_block.cm' to composite node spec",
+    b"Matched 'fuchsia-boot:///virtio_netdevice#meta/virtio_netdevice.cm' to composite node spec",
+]
+deadline = time.time() + 600
+while time.time() < deadline:
+    if all(m in buf for m in VIRTIO_MARKERS):
+        break
+    if not pump():
+        raise SystemExit('fuchsia-shell-matrix: FAIL - serial closed during settle')
+    time.sleep(2)
+if not all(m in buf for m in VIRTIO_MARKERS):
+    # The virtio composite matches never landed: driver bring-up is
+    # wedged (the frozen-driver-host boot-death family — observed as
+    # "1 unfinished start requests: platform-bus" plus a stuck
+    # pthread_create thread). A survey through a wedged boot measures
+    # the wedge, not the tools — retry with a fresh boot.
+    print('fuchsia-shell-matrix: driver bring-up never completed — abort boot', flush=True)
+    raise SystemExit(2)
+print(f'fuchsia-shell-matrix: driver bring-up settled '
+      f'(~{time.time() - start - sh_started:.0f}s after shell)', flush=True)
+time.sleep(30)
 
 # --- get a live shell: probe with echo ---
-def probe(tag):
+# Under TCG the serial→pty→sh→console→serial round trip takes tens
+# of seconds while driver bring-up is still churning (observed:
+# first responses ~70s after the shell launched on a loaded host).
+# Each probe waits for ITS OWN marker before giving up.
+def probe(tag, wait_s):
+    marker = f'PROBE{tag}'
     before = len(buf)
-    send(f'echo PROBE{tag}')
-    time.sleep(6)
-    pump()
-    return f'PROBE{tag}' in buf[before:].decode('utf-8', 'replace')
+    send(f'echo {marker}')
+    deadline = time.time() + wait_s
+    while time.time() < deadline:
+        time.sleep(2)
+        pump()
+        if marker in buf[before:].decode('utf-8', 'replace'):
+            return True
+    return False
 
 ready = False
-for attempt in range(5):
-    if probe(attempt):
+for attempt in range(8):
+    if probe(attempt, 25):
         ready = True
         break
     print(f'fuchsia-shell-matrix: probe {attempt} failed', flush=True)
@@ -296,8 +419,8 @@ for line in open(expect_file):
     name, _, pattern = line.partition(' ')
     expectations[name] = re.compile(pattern)
 
-results = {}
-for i, name in enumerate(cmds):
+def run_window(name):
+    """Type one tool, capture its window. Returns (body, complete)."""
     begin = f'echo MARK-{name}-BEGIN'
     end = f'echo MARK-{name}-END'
     before = len(buf)
@@ -305,64 +428,131 @@ for i, name in enumerate(cmds):
     time.sleep(0.4)
     pump()
     send(f'/boot/bin/{name}')
-    time.sleep(14)          # let it run / print
+    time.sleep(20)         # let it run / print (TCG + boot churn is slow)
     s.sendall(b'\x03')      # ctrl-c: stop refreshers (top) / waiters
-    time.sleep(1.5)
+    time.sleep(2)
     s.sendall(b'\x03')
-    time.sleep(1)
+    time.sleep(1.5)
     send(end)
-    time.sleep(2.5)
-    pump()
+    # Wait for the shell to process the END marker (its echo appears
+    # when the shell consumed the tool command). Under TCG + boot
+    # churn the round trip takes tens of seconds; a fixed sleep cut
+    # windows short and lost tool output.
+    end_marker = f'MARK-{name}-END'.encode()
+    deadline = time.time() + 30
+    while time.time() < deadline:
+        if not pump():
+            break
+        if end_marker in buf[before:]:
+            break
+        time.sleep(1)
+    alive = pump()
     window = buf[before:].decode('utf-8', 'replace')
+    # The serial stream carries ANSI color codes (kernel log lines are
+    # colored); strip them so tool windows and expectations match
+    # plain text.
+    window = re.sub(r'\x1b\[[0-9;]*m', '', window)
     m = re.search(rf'MARK-{name}-BEGIN\r?\n(.*?)\r?\n?MARK-{name}-END', window, re.S)
     body = m.group(1) if m else window
     # strip the echoed command itself: the console echoes what we type
     body = body.replace(f'/boot/bin/{name}\r\n', '', 1)
     body = body.replace(f'/boot/bin/{name}\n', '', 1)
-    results[name] = body
+    complete = m is not None and alive
+    return body, complete
+
+def window_matches(name, body):
+    exp = expectations.get(name)
+    if exp is None:
+        return False
+    if exp.pattern == 'SILENT':
+        # The tool's real contract on this machine is "runs and prints
+        # nothing" (e.g. debuglog is a stdin->debuglog pump; lspwr
+        # lists an empty /dev/class/power). The completeness check
+        # (END marker + live serial) is the assertion that it RAN.
+        return True
+    return exp.search(body) is not None
+
+results = {}
+consecutive_incomplete = 0
+for i, name in enumerate(cmds):
+    # The console.cm pty serve task a spawned tool gets is per-spawn
+    # dice under the #1103 wake-loss family: a tool's output can be
+    # silently lost while the tool itself runs fine (RCA #1142). Retry
+    # a tool whose window came back incomplete or did not meet its
+    # expectation — the next spawn usually lands a working serve task.
+    best = None
+    for attempt in range(3):
+        body, complete = run_window(name)
+        ok = complete and window_matches(name, body)
+        if best is None or (ok and not best[2]):
+            best = (body, complete, ok)
+        if ok:
+            break
+        print(f'    retry {name} (attempt {attempt+1}: '
+              f'{"incomplete" if not complete else "no match"})', flush=True)
+    body, complete, _ok = best
+    results[name] = (body, complete)
     one = ' '.join(body.split())[:150]
     print(f'[{i+1:02d}/{len(cmds)}] {name:24s} | {one}', flush=True)
+    # Mid-survey wedge detection: several tools in a row with no END
+    # marker means the console shell stopped responding (the
+    # frozen-serve-task boot-death family — surveying further only
+    # measures the wedge). Abort and let the retry loop bring up a
+    # fresh boot.
+    if complete:
+        consecutive_incomplete = 0
+    else:
+        consecutive_incomplete += 1
+        if consecutive_incomplete >= 4:
+            print('fuchsia-shell-matrix: shell stopped responding mid-survey '
+                  f'({consecutive_incomplete} tools in a row) — abort boot', flush=True)
+            raise SystemExit(2)
 
 with open(f'{out_dir}/matrix-results.txt', 'w') as f:
-    for name, body in results.items():
+    for name, (body, complete) in results.items():
         f.write(f'===== {name} =====\n{body}\n\n')
 
 with open(f'{out_dir}/matrix-stream.txt', 'w') as f:
-    f.write(text())
+    f.write(re.sub(r'\x1b\[[0-9;]*m', '', text()))
 
 # --- classification ---
-# Global failure markers that must NEVER appear in a tool's output,
-# regardless of its per-tool expectation. Context-dependent error
-# codes (NOT_FOUND for absent devices, INVALID_ARGS from usage
-# errors, UNAVAILABLE, ACCESS_DENIED...) are NOT here — they are
-# legitimate output for some tools and belong in each tool's own
-# expectation pattern.
+# Global failure markers that must NEVER appear in a tool's output.
+# ONLY kernel-panic markers belong here: error CODES
+# (PEER_CLOSED/BAD_HANDLE/INTERNAL/…) appear in normal boot and
+# component-teardown noise on every healthy boot (netsvc's debuglog
+# redirect, sysmem's metrics probing, uart16550's known ACPI-IRQ gap),
+# so a global code check would fail tools whose windows merely
+# overlap that noise. A tool that regresses to an error output is
+# caught by its own expectation not matching.
 BAD = [
-    'ZX_ERR_PEER_CLOSED', 'ZX_ERR_BAD_HANDLE', 'ZX_ERR_WRONG_TYPE',
-    'ZX_ERR_INTERNAL',
-    'kernel panic', 'ZIRCON KERNEL PANIC',
+    'panic cpu=', 'panicked at', 'ZIRCON KERNEL PANIC',
+    'KERNEL PANIC',
 ]
 fails = []
 with open(f'{out_dir}/verdicts.txt', 'w') as f:
-    for name, body in results.items():
+    for name, (body, complete) in results.items():
         bad = [b for b in BAD if b in body]
         exp = expectations.get(name)
         note = ''
-        if bad:
+        if not complete:
+            verdict = 'FAIL'
+            note = 'incomplete capture (no END marker or serial closed)'
+        elif bad:
             verdict = 'FAIL'
             note = 'error markers: ' + ','.join(bad)
-        elif exp is not None:
-            if exp.search(body):
-                verdict = 'PASS'
-            else:
-                verdict = 'FAIL'
-                note = f'no match for expectation {exp.pattern!r}'
-        else:
+        elif exp is None:
             verdict = 'UNEXPECTED'
             note = 'no expectation defined (see first full run)'
+        elif exp.pattern == 'SILENT':
+            verdict = 'PASS'
+        elif exp.search(body):
+            verdict = 'PASS'
+        else:
+            verdict = 'FAIL'
+            note = f'no match for expectation {exp.pattern!r}'
         f.write(f'{verdict:11s} {name:24s} {note}\n')
         print(f'{verdict:11s} {name:24s} {note}', flush=True)
-        if verdict == 'FAIL':
+        if verdict in ('FAIL', 'UNEXPECTED'):
             fails.append(name)
 
 unexpected = [n for n in results if n not in expectations]

@@ -32,6 +32,13 @@ pub struct Task {
     /// Zircon thread KoID), so a [stuck] dump names the stranded
     /// thread instead of only an internal task id.
     debug_label: AtomicUsize,
+    /// #1142 wake-recovery: scan_count of this task's last recovery
+    /// re-fire — bounds each task to one recovery attempt per
+    /// RECOVER_SCAN_INTERVAL scans (the [stuck] dump gate alone fires
+    /// every 30k scans, which under scan storms is every few seconds
+    /// — an unbounded recovery re-polls every parked task
+    /// continuously and becomes its own wake storm).
+    recover_epoch: AtomicU64,
     /// #862 diagnostics: the ThreadState discriminant while the task
     /// is parked in a blocking wait (0 = not waiting). Named in the
     /// stranded-task dump so a hang shows WHAT the thread waits on.
@@ -100,6 +107,7 @@ impl Task {
             }),
             finish: Arc::new(AtomicBool::new(false)),
             debug_label: AtomicUsize::new(0),
+            recover_epoch: AtomicU64::new(0),
             debug_wait: AtomicU16::new(0),
             poll_count: AtomicU64::new(0),
             last_user_tsc: AtomicU64::new(0),
@@ -374,6 +382,22 @@ impl TaskCollection {
         debug_assert!(key < TASK_NUM_PER_PRIORITY);
         let full_key = key | (priority << PRIORITY_SHIFT);
         crate::sched::on_task_added(&mut sched, full_key, priority);
+        // #1103/#1142 spawn-loss hardening: a freshly spawned task is
+        // RUNNABLE, so enqueue it NOW, under the same sched_state lock
+        // — do not leave its first dispatch dependent on a later
+        // scan_notifications consuming the born-RUNNABLE waker-page
+        // bit. That bit is the task's ONLY ticket to a first poll
+        // (nothing else enqueues it), and it can be lost before any
+        // scan runs: a stale-clone `mark_dropped` racing the slot
+        // recycle makes take_notified discard it forever, and a
+        // spawned-then-halted CPU relies entirely on the IPI/tick to
+        // scan. Observed as the boot-livelock family: driver-host
+        // threads stuck in pthread_create — created, never dispatched
+        // (#1062's "syscount=0" tasks, the frozen driver host that
+        // strands platform-bus and kills virtio discovery). Idempotent
+        // with the scan path: on_task_notified skips keys already
+        // queued.
+        crate::sched::on_task_notified(&mut sched, full_key);
         self.task_num.fetch_add(1, Ordering::Relaxed);
         (full_key, task_id)
     }
@@ -488,6 +512,45 @@ impl TaskCollection {
                     ),
                     None => (0, 0, 0, 0),
                 };
+                // #1103/#1142 wake-loss RECOVERY: re-fire the wake for
+                // tasks in the #1062 lost-wake signature — polled at
+                // least once (so not a spawn loss; spawn eagerly
+                // enqueues), not finished, no pending notified bit,
+                // not borrowed mid-poll, not dropped, and NOT in a
+                // registered blocking wait (wait==0: the "runnable,
+                // never re-dispatched" class — an async-internal park
+                // whose wake went into a stale/recycled slot; the
+                // frozen driver-host pthread_create threads are this
+                // signature). Tasks in a registered blocking wait are
+                // excluded: re-polling every futex/channel park is its
+                // own wake storm (observed: polls=932 on one task).
+                // Bounded per task by RECOVER_SCAN_INTERVAL of this
+                // collection's scan counter; a spurious re-poll of a
+                // legitimately parked task is harmless (it re-parks).
+                const RECOVER_SCAN_INTERVAL: u64 = 200_000;
+                if n == 0
+                    && d == 0
+                    && b == 0
+                    && task.wait() == 0
+                    && task.poll_count.load(Ordering::Relaxed) >= 1
+                    && !task.finish.load(Ordering::Relaxed)
+                    && now.saturating_sub(task.recover_epoch.load(Ordering::Relaxed))
+                        > RECOVER_SCAN_INTERVAL
+                {
+                    task.recover_epoch.store(now, Ordering::Relaxed);
+                    if let Some(p) = inner.pages.get(page_idx) {
+                        p.notify(subpage);
+                        crate::ipi_wakeup(p.owner_cpu());
+                        error!(
+                            "[wake-recover] key={:#x} id={} label={} polls={} wake_count={}",
+                            full_key,
+                            task.id,
+                            task.label(),
+                            task.poll_count.load(Ordering::Relaxed),
+                            wc
+                        );
+                    }
+                }
                 let ti = task.inner.lock();
                 let wt = task.waker_target.lock();
                 let target = wt.as_ref().map(|t| t.debug_target());
@@ -836,6 +899,10 @@ impl TaskCollection {
         inner.slab.remove(slab_key);
         drop(dest_inner);
         crate::sched::on_task_added(&mut dest_sched, new_full_key, current_priority);
+        // Same spawn-loss hardening as priority_add_task: the stolen
+        // task is RUNNABLE on arrival — enqueue it under the same
+        // lock instead of waiting for a scan to find its born bit.
+        crate::sched::on_task_notified(&mut dest_sched, new_full_key);
         drop(dest_sched);
         drop(inner);
         crate::sched::on_task_removed(&mut sched, key);

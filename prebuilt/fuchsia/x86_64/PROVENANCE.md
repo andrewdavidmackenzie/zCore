@@ -3,14 +3,14 @@
 Imported by `make fuchsia-import` (tools/scripts/fuchsia-import.sh)
 from a Fuchsia build output. Do not edit by hand.
 
-- Fuchsia revision: 554f5dbcb29d7902027fe41841dff311bbf0e8f1 (2026-12-27 camellia: pin auto_enums 0.8.10 and fix fx-set breakages on this base)
+- Fuchsia revision: 88baec2761938285ea936596b9faae6b5889fab7 (2026-12-09 build: keep --drop-internal separate from the minimal profile)
 - Build directory: `/home/amackenz/RustroverProjects/zCore/../fuchsia/out/bringup.x64-release`
 - Boot image: `fuchsia.zbi` (kernel item unused by zCore; userboot
   and the vDSO are carved from its kernel package)
 
 | File | Source (kernel package bootfs) | Size | sha256 |
 |------|-------------------------------|------|--------|
-| `userboot.elf` | `zircon/userboot` | 789800 | `317565ff88ab35827bbabb7d1f6ff11eb46f6bac0abcebeb00393dcbd8e945ef` |
-| `userboot-test-rust.elf` | `zircon/userboot-test-rust` | 789800 | `f42d635bd6425a5ab4f4436c92794c7b80b164bba3b90da1d6c879c88d555329` |
-| `vdso.elf` | `zircon/vdso` | 57344 | `fcdc4103b3b8046632898a2ceb3856e617eb24d3a16ebf72c2abe42d3b38a656` |
-| `fuchsia.zbi` | `copied from images.json zircon-a` | 26278104 | `2fc21bd6ec6bfa788f33f96e14706c030fc4d4a2df2fac0fecff52eb8271171e` |
+| `userboot.elf` | `zircon/userboot` | 789800 | `c032a122e869f484d9f2a1178b2ebf3fca54aa0be2b2739966ba56ab4bb0f438` |
+| `userboot-test-rust.elf` | `zircon/userboot-test-rust` | 789800 | `36c47476bfcae264ef771a609f2700c7f6466eb4414dfb8e4ad2f9fcacd4c695` |
+| `vdso.elf` | `zircon/vdso` | 57344 | `2140f2f6f487abd8ea4bdd112200eae0dea5b18e546c0ef28641186088d45773` |
+| `fuchsia.zbi` | `copied from images.json zircon-a` | 25551328 | `d949fd01a0e0be46000a68fd6c21a8591c3bdef2650067147bfc7fb5727602e8` |

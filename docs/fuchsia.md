@@ -232,5 +232,8 @@ terminal app, whose component does not `use`
 routing, fixed product-side by capability-routing patches in the
 Fuchsia tree (#1142; see the RCA notes). The bringup boot-realm
 console shell — the supported environment for these tools — is what
-the CI lane guards, on both arches, while the terminal-product
-routing itself is verified by the D3 survey.
+the CI lane guards, on both arches. The D3 script
+(`tools/scripts/fuchsia-d3-test-x86_64.sh`) checks only that the
+terminal UI renders and that typed input changes the frame and
+reaches the `ptysvc` relay; it does not verify the terminal
+product's capability routes.
