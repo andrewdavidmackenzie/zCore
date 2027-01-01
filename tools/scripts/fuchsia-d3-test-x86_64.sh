@@ -46,7 +46,11 @@ BOOT_IMG="$REPO_ROOT/target/fuchsia-d2/terminal-x86_64-boot.img"
 DISK="$REPO_ROOT/target/fuchsia-d2/terminal-x86_64-fxfs.img"
 rm -f "$MON" "$LOG"
 
-if [ ! -f "$BOOT_IMG" ]; then
+# A stale cached boot image would silently test an old kernel: the
+# image embeds the kernel ELF at build time. Rebuild when the kernel
+# is newer than the image (or the image is missing).
+KERNEL_ELF="$REPO_ROOT/target/$MODEL/release/kernel"
+if [ ! -f "$BOOT_IMG" ] || [ "$KERNEL_ELF" -nt "$BOOT_IMG" ]; then
     echo "fuchsia-d3-test: building zCore ($MODEL) with the terminal ZBI"
     ( cd "$REPO_ROOT" && USERSPACE_ZBI="$ART/fuchsia.zbi" \
         cargo xtask bin -m "$MODEL" ) || { echo "kernel build failed" >&2; exit 1; }
@@ -186,7 +190,7 @@ def check(cond, msg):
 #    hundreds more but renders late) — the threshold asserts the
 #    scanout is LIVE and driven, not fully populated. The typing
 #    round-trip below is the substantive proof.
-w, h, pix1 = shot('/tmp/fzst3-idle.ppm')
+w, h, pix1 = shot(os.path.dirname(log_path) + '/fzst3-idle.ppm')
 n1 = nonblack(pix1)
 check(n1 > 20,
       f'terminal UI renders to the scanout ({w}x{h}, non-black={n1})')
@@ -207,7 +211,7 @@ for attempt in range(5):
     # silent window: the chain needs contiguous guest runtime
     # (each screendump stops the VM)
     time.sleep(45)
-    w2, h2, pix2 = shot('/tmp/fzst3-typed.ppm')
+    w2, h2, pix2 = shot(os.path.dirname(log_path) + '/fzst3-typed.ppm')
     n2 = nonblack(pix2)
     diff = sum(1 for a, b in zip(pix1, pix2) if a != b)
     if diff > 0 and relay_count() > relay_before:

@@ -786,9 +786,9 @@ jobs:
     # Same pool policy as fuchsia-test-x86_64: fork PRs use a hosted
     # (TCG) runner; other runs can use any ubuntu-latest runner.
     runs-on: ${{ (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository) && 'ubuntu-24.04' || 'ubuntu-latest' }}
-    # Must cover the step worst case (95 min) plus checkout/build
+    # Must cover the step worst case (130 min) plus checkout/build
     # steps and artifact upload.
-    timeout-minutes: 110
+    timeout-minutes: 150
     container:
       image: ubuntu:24.04
       options: --security-opt label=disable
@@ -820,10 +820,13 @@ jobs:
       - name: Verify Fuchsia bringup prebuilt
         run: test -f prebuilt/fuchsia/x86_64/fuchsia.zbi && test -f prebuilt/fuchsia/x86_64/userboot.elf && test -f prebuilt/fuchsia/x86_64/vdso.elf
       - name: Run the /boot/bin shell-tool matrix
-        # Worst case must fit: 3 boot attempts x 900s budget (the
-        # #943/#1103 boot-death flake) + ~20 min survey + build.
-        timeout-minutes: 95
-        run: tools/scripts/fuchsia-shell-matrix.sh 900
+        # Worst case must fit: 3 boot attempts x 1200s budget (the
+        # #943/#1103 boot-death flake; the self-hosted runner also
+        # serves the other lanes, so a boot under full load can take
+        # >900s even when healthy) + ~40 min survey with retries +
+        # build.
+        timeout-minutes: 130
+        run: tools/scripts/fuchsia-shell-matrix.sh 1200
       - name: Upload matrix evidence
         if: always()
         uses: actions/upload-artifact@v4
@@ -840,9 +843,9 @@ jobs:
     # Same pool policy as fuchsia-test-aarch64 (hosted ARM64 runners;
     # same-arch TCG). No container (macOS pool members can't take one).
     runs-on: ubuntu-24.04-arm
-    # Must cover the step worst case (95 min) plus checkout/build
+    # Must cover the step worst case (130 min) plus checkout/build
     # steps and artifact upload.
-    timeout-minutes: 110
+    timeout-minutes: 150
     steps:
       - name: Install Linux tooling
         run: |
@@ -870,10 +873,11 @@ jobs:
       - name: Verify Fuchsia bringup prebuilt
         run: test -f prebuilt/fuchsia/aarch64/fuchsia.zbi && test -f prebuilt/fuchsia/aarch64/userboot.elf && test -f prebuilt/fuchsia/aarch64/vdso.elf
       - name: Run the /boot/bin shell-tool matrix
-        # Worst case must fit: 3 boot attempts x 900s budget (the
-        # #943/#1103 boot-death flake) + ~20 min survey + build.
-        timeout-minutes: 95
-        run: ZCORE_FUCHSIA_ARCH=aarch64 tools/scripts/fuchsia-shell-matrix.sh 900
+        # Worst case must fit: 3 boot attempts x 1200s budget (the
+        # #943/#1103 boot-death flake) + ~40 min survey with retries
+        # + build.
+        timeout-minutes: 130
+        run: ZCORE_FUCHSIA_ARCH=aarch64 tools/scripts/fuchsia-shell-matrix.sh 1200
       - name: Upload matrix evidence
         if: always()
         uses: actions/upload-artifact@v4
