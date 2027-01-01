@@ -707,7 +707,8 @@ jobs:
     # Fork PRs use a hosted-only label (ubuntu-24.04); other runs can
     # use any runner with the ubuntu-latest label (hosted or self-hosted).
     runs-on: ${{ (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository) && 'ubuntu-24.04' || 'ubuntu-latest' }}
-    timeout-minutes: 30
+    # Must cover the D1 step (30 min) plus build and setup.
+    timeout-minutes: 40
     # Hermetic environment: the ubuntu:24.04 image is identical on
     # hosted and self-hosted runners (the host only provides a
     # container runtime), so PR results never depend on a machine's
@@ -762,7 +763,11 @@ jobs:
       - name: Build Fuchsia x86_64 lane
         run: cargo zcore-build -m fuchsia-bringup.qemu-x86_64
       - name: Run zCore D1 test (x86_64)
-        timeout-minutes: 20
+        # TCG + parallel-lane load: boot + display phase (4x60s
+        # Alt+F3 windows + 3x30s typing windows) + serial-marker
+        # waits. 20 min timed out mid-display-phase on the mini with
+        # the other lanes running.
+        timeout-minutes: 30
         run: make fuchsia-zcore-test
 
   # #1142: the /boot/bin shell-tool matrix. Boots the bringup ZBI (the

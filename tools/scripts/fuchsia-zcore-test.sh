@@ -249,6 +249,8 @@ if [ "$ARCH" = x86_64 ]; then
     GOLDEN_DIR="${ZCORE_ROOT}/tools/scripts/golden/fuchsia-display"
     mkdir -p "$GOLDEN_DIR"
     MON="$MON" GOLDEN_DIR="$GOLDEN_DIR" SERIAL_LOG="$LOG" \
+    ZCORE_DISPLAY_SCANOUTS="$(sed -n 's/^display-scanouts *= *\[\(.*\)\]/\1/p' \
+        "$ZCORE_ROOT/configs/boards/qemu-x86_64.toml" | tr -d '"' | tr -d ' ')" \
     ZCORE_DISPLAY_CAPTURE="${ZCORE_DISPLAY_CAPTURE:-0}" \
     python3 - <<'PY2' || exit 1
 import os, socket, sys, time
@@ -256,6 +258,16 @@ import os, socket, sys, time
 mon = os.environ['MON']
 golden_dir = os.environ['GOLDEN_DIR']
 capture = os.environ['ZCORE_DISPLAY_CAPTURE'] == '1'
+
+# Board-declared scanout sizes (configs/boards/qemu-x86_64.toml
+# `display-scanouts`): the scanout is OVMF's ramfb default, which
+# differs between firmware builds (Ubuntu's CI ovmf: 1280x800;
+# Fedora's OVMF_CODE.fd: 1024x768). Fallback if the board key is
+# absent: both known sizes.
+_scanouts = [s.strip() for s in os.environ.get('ZCORE_DISPLAY_SCANOUTS', '').split(',')
+             if s.strip()]
+SCANOUTS = [tuple(int(v) for v in s.split('x')) for s in _scanouts] \
+    or [(1280, 800), (1024, 768)]
 
 # virtcon geometry: 7px-wide, 12px-tall glyphs on a 16px line pitch;
 # text rows start at y=18 under the 16px tab strip (matches
@@ -428,8 +440,15 @@ def check(cond, msg):
 
 def golden_compare(stage, w, h, pix):
     """Capture mode: save the frame as the new golden.
-    Compare mode: diff against the committed golden within budget."""
-    gpath = os.path.join(golden_dir, f'frame-{stage}.ppm')
+    Compare mode: diff against the committed golden within budget.
+
+    Goldens are per-resolution (frame-<stage>-<W>x<H>.ppm): the
+    scanout is OVMF's ramfb default, a FIRMWARE property that differs
+    between the CI container's ovmf (1280x800) and other builds
+    (1024x768). The board config (configs/boards/qemu-x86_64.toml
+    `display-scanouts`) is the source of truth for which sizes the
+    lane accepts; a golden must exist for each."""
+    gpath = os.path.join(golden_dir, f'frame-{stage}-{w}x{h}.ppm')
     if capture:
         if failures:
             print(f'  SKIP capture {gpath}: earlier checks failed — '
@@ -442,7 +461,10 @@ def golden_compare(stage, w, h, pix):
         print(f'  CAPTURE {gpath} ({w}x{h})', flush=True)
         return
     if not os.path.exists(gpath):
-        check(False, f'golden frame missing: {gpath} (run with ZCORE_DISPLAY_CAPTURE=1 once)')
+        check(False, f'golden frame missing: {gpath} '
+              f'(boot this firmware once with ZCORE_DISPLAY_CAPTURE=1 '
+              f'to cut the {w}x{h} goldens; board display-scanouts '
+              f'lists the accepted sizes)')
         return
     gw, gh, gpix = read_ppm(gpath)
     if (gw, gh) != (w, h):
@@ -473,10 +495,19 @@ while time.time() < deadline:
     time.sleep(3)
 
 print('fuchsia-zcore-test: display phase waiting for virtcon...', flush=True)
-deadline = time.time() + 300
+# Wait for the SETTLED mode: the OVMF ramfb starts at the firmware
+# default (1280x800 on Ubuntu's ovmf) and the guest's display stack
+# mode-switches to a board-declared scanout (1024x768) as driver
+# bring-up completes — under CI load that switch can take >300s, so
+# this gate gives it 900s and logs transient sizes for diagnosis.
+deadline = time.time() + 900
+seen_sizes = set()
 while True:
     w, h, pix = shot('/tmp/fzst-logo.ppm')
-    if (w, h) == (1024, 768) and nonblack(pix, w) > 3000:
+    if (w, h) not in seen_sizes:
+        seen_sizes.add((w, h))
+        print(f'fuchsia-zcore-test: display frame size {w}x{h}', flush=True)
+    if (w, h) in SCANOUTS and nonblack(pix, w) > 3000:
         break
     if time.time() >= deadline:
         break
@@ -485,8 +516,9 @@ while True:
 # 1. Logo tab renders (framebuffer + display chain alive).
 logo_total = nonblack(pix, w)
 logo_box = nonblack(pix, w, LOGO_BOX)
-check((w, h) == (1024, 768),
-      f'virtcon mode-switched to 1024x768 (frame is {w}x{h})')
+check((w, h) in SCANOUTS,
+      f'virtcon mode-switched to a board-declared scanout '
+      f'(frame is {w}x{h}, accepted: {SCANOUTS})')
 check(logo_total > 3000, f'virtcon renders to the framebuffer (non-black={logo_total})')
 golden_compare('logo', w, h, pix)
 

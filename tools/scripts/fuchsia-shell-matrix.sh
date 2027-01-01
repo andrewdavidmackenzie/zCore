@@ -166,18 +166,22 @@ else
         )
     fi
     QEMU_ARCH_ARGS+=(-drive "format=raw,file=$BOOT_IMG")
-    # The scratch disk + NIC: the Fuchsia Test lane's configuration.
-    # fshost/driver bring-up exercises the same device paths that lane
-    # proves, instead of a device-less boot nothing else runs.
-    DISK="$OUT_DIR/disk.raw"
-    : > "$DISK"
-    truncate -s 64M "$DISK"
-    QEMU_ARCH_ARGS+=(
-        -drive "if=none,id=hd0,file=$DISK,format=raw"
-        -device virtio-blk-pci,drive=hd0
-        -netdev user,id=net0 -device virtio-net-pci,netdev=net0
-    )
 fi
+
+# Both arches boot with the scratch disk + NIC attached: the settle
+# gate below waits for the virtio composite matches (the D1 lane's
+# boot-health markers), and fshost/driver bring-up exercises the same
+# device paths the Fuchsia Test lanes prove. Without the disk the
+# virtio_block match can never land and every boot is a false
+# boot-death (observed on aarch64: 3/3 retries burned).
+DISK="$OUT_DIR/disk.raw"
+: > "$DISK"
+truncate -s 64M "$DISK"
+QEMU_ARCH_ARGS+=(
+    -drive "if=none,id=hd0,file=$DISK,format=raw"
+    -device virtio-blk-pci,drive=hd0
+    -netdev user,id=net0 -device virtio-net-pci,netdev=net0
+)
 
 # The aarch64 bringup bootfs is identical to x86_64 except it lacks
 # `ufsutil` (an x86-only bootfs entry); verified by extraction.
@@ -356,7 +360,10 @@ VIRTIO_MARKERS = [
     b"Matched 'fuchsia-boot:///virtio_block#meta/virtio_block.cm' to composite node spec",
     b"Matched 'fuchsia-boot:///virtio_netdevice#meta/virtio_netdevice.cm' to composite node spec",
 ]
-deadline = time.time() + 600
+# aarch64 TCG bring-up is slow (the DFv1 compat driver host takes
+# minutes; the Fuchsia Test lane gives its marker checks the full
+# 900s), so the settle gate gets 900s after the shell marker.
+deadline = time.time() + 900
 while time.time() < deadline:
     if all(m in buf for m in VIRTIO_MARKERS):
         break

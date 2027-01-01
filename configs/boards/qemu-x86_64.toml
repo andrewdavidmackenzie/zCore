@@ -57,6 +57,15 @@ machine = "q35"
 # supported by TCG" warnings for the bits TCG filters out.
 cpu = "Skylake-Client,-check"
 memory = "2G"
+# The SETTLED scanout virtcon's display stack mode-switches to during
+# bring-up (observed on every healthy boot, all firmware builds: the
+# OVMF ramfb starts at its firmware default — 1280x800 on Ubuntu's
+# ovmf, 1024x768 on others — and the guest switches to 1024x768 as
+# driver bring-up completes; under CI load that switch can take
+# >300s). The display test waits for the frame to settle at a
+# board-declared size before any check runs, and keeps one golden
+# frame set per size (frame-<stage>-<W>x<H>.ppm).
+display-scanouts = ["1024x768"]
 
 [rustc-target]
 llvm-target = "x86_64-unknown-none-elf"

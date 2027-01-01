@@ -117,7 +117,7 @@ fn default_product() -> String {
 
 /// QEMU launch configuration.
 #[derive(Debug, Clone, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[serde(deny_unknown_fields, rename_all = "kebab-case")]
 pub struct QemuConfig {
     /// QEMU machine type (e.g., "virt", "q35").
     pub machine: String,
@@ -126,6 +126,20 @@ pub struct QemuConfig {
     /// Memory size (e.g., "2G").
     #[serde(default = "default_memory")]
     pub memory: String,
+    /// Display scanout size(s) OVMF's ramfb provides on this board's
+    /// firmware. Ubuntu's ovmf (the CI container) defaults to
+    /// 1280x800; some firmware builds (e.g. Fedora's OVMF_CODE.fd
+    /// pair) provide 1024x768. The display test accepts any size
+    /// listed here and keeps one golden frame set per size
+    /// (`frame-<stage>-<W>x<H>.ppm`) — the scanout is a firmware
+    /// property, not a build property, so the lane must not hardcode
+    /// one resolution. Parsed here so serde accepts the key (the
+    /// board config denies unknown fields) and the value stays
+    /// validated; `fuchsia-zcore-test.sh` reads it from the toml as
+    /// the single source of truth.
+    #[serde(default)]
+    #[allow(dead_code)] // read by tools/scripts/fuchsia-zcore-test.sh
+    pub display_scanouts: Vec<String>,
     /// Extra QEMU arguments.
     #[serde(default)]
     pub extra: Vec<String>,
