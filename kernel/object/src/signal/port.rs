@@ -126,11 +126,7 @@ pub fn probe_lost_wake_port(koid: KoID) -> bool {
         }
         let mut inner = p.inner.lock();
         // (a) waiter-side loss.
-        if p.base
-            .signal()
-            .contains(crate::kobject::Signal::READABLE)
-            && !inner.queue.is_empty()
-        {
+        if p.base.signal().contains(crate::kobject::Signal::READABLE) && !inner.queue.is_empty() {
             return true;
         }
         // (b) push-side loss: re-deliver under the same lock hold so
@@ -847,11 +843,17 @@ mod tests {
             source_koid,
             key,
             &(source.clone() as Arc<dyn crate::kobject::KernelObject>),
+            crate::kobject::Signal::USER_ALL,
+            false,
+            false,
         );
         let flag2 = port.register_async(
             source_koid,
             key,
             &(source.clone() as Arc<dyn crate::kobject::KernelObject>),
+            crate::kobject::Signal::USER_ALL,
+            false,
+            false,
         );
 
         // Both should start unset.

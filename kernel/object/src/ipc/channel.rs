@@ -85,9 +85,7 @@ pub fn probe_lost_wake_channel(koid: KoID) -> bool {
         w.upgrade()
             .map(|c| {
                 c.base.id == koid
-                    && c.base
-                        .signal()
-                        .contains(crate::kobject::Signal::READABLE)
+                    && c.base.signal().contains(crate::kobject::Signal::READABLE)
                     && !c.recv_queue.lock().is_empty()
             })
             .unwrap_or(false)

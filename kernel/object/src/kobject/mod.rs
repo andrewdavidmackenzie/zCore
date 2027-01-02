@@ -839,7 +839,8 @@ impl dyn KernelObject {
         // that fire immediately. #1103/#1146: the watched signal,
         // trigger mode and timestamp option are recorded for the
         // wake-loss probe (lost-push re-delivery).
-        let cancelled = port.register_async(self.id(), key, self, signal, edge_triggered, timestamp);
+        let cancelled =
+            port.register_async(self.id(), key, self, signal, edge_triggered, timestamp);
 
         // For level-triggered mode, fire immediately if signal already set.
         if !edge_triggered {

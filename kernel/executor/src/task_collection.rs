@@ -744,8 +744,13 @@ impl TaskCollection {
             warn!(
                 "[wake-respond] cpu={} sweep scan={} parked_registered={} parked_async={} \
                  probe_hit={} recovered={} quiescent={}",
-                self.cpu_id, scan_num, census_registered, census_async, census_probe_hit,
-                recovered, quiescent
+                self.cpu_id,
+                scan_num,
+                census_registered,
+                census_async,
+                census_probe_hit,
+                recovered,
+                quiescent
             );
         }
         if recovered > 0 {
