@@ -38,10 +38,13 @@ pub fn spawn_port_diag_task() {
                 use core::fmt::Write;
                 let _ = write!(top_str, "{koid}:{count}");
             }
+            let (stale_ops, discarded) = executor::waker_page_stats();
             warn!(
-                "[leakdiag] signal_callbacks={} call_replies={} top=[{}]",
+                "[leakdiag] signal_callbacks={} call_replies={} stale_waker_ops={} discarded_dropped_wakes={} top=[{}]",
                 crate::kobject::global_signal_callback_count(),
                 crate::ipc::global_call_reply_count(),
+                stale_ops,
+                discarded,
                 top_str
             );
             let mut registry = PORT_REGISTRY.lock();

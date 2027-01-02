@@ -438,3 +438,18 @@ pub fn debug_summary(state: &SchedState) -> alloc::string::String {
     s += &format!(" known_keys={:?}", keys);
     s
 }
+
+/// #1103/#1146: every key currently sitting in a ready queue. The
+/// [stuck] dump snapshots this once (under the sched_state lock) and
+/// reports per-task membership — a stranded RUNNABLE task that is
+/// queued-but-never-picked indicts the scheduler; one that is
+/// neither queued nor notified indicts the wake path.
+pub fn debug_queued_keys(state: &SchedState) -> alloc::vec::Vec<Key> {
+    let mut keys = alloc::vec::Vec::new();
+    for p in 0..32 {
+        for k in state.queues[p].iter() {
+            keys.push(*k);
+        }
+    }
+    keys
+}

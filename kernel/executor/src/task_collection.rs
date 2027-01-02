@@ -482,11 +482,17 @@ impl TaskCollection {
             return;
         }
         self.last_dump_scan.store(now, Ordering::Relaxed);
+        // Snapshot the queued keys once, under the sched_state lock
+        // ALONE (lockgraph order: sched_state before any
+        // future_collections lock), for the per-task in_queue report.
+        let queued = crate::sched::debug_queued_keys(&self.sched_state.lock());
         error!(
-            "[stuck] cpu={} task_num={} force_wakes={} sched: {}",
+            "[stuck] cpu={} task_num={} force_wakes={} stale_waker_ops={} discarded_dropped_wakes={} sched: {}",
             self.cpu_id,
             self.task_num.load(Ordering::Relaxed),
             crate::runtime::FORCE_WAKE_COUNT.load(Ordering::Relaxed),
+            crate::waker_page::stale_waker_ops(),
+            crate::waker_page::discarded_dropped_wakes(),
             crate::sched::debug_summary(&self.sched_state.lock())
         );
         for priority in 0..MAX_PRIORITY {
@@ -525,7 +531,7 @@ impl TaskCollection {
                     None => 0,
                 };
                 error!(
-                    "[stuck] key={:#x} id={} label={} wait={} state={:?} prio={} polls={} notified={} dropped={} borrowed={} wake_count={} wake_last={} last_user={} retries={} wait_obj={} syscall={:#x} syscount={} finish={} waker_target={:?}",
+                    "[stuck] key={:#x} id={} label={} wait={} state={:?} prio={} polls={} queued={} notified={} dropped={} borrowed={} wake_count={} wake_last={} last_user={} retries={} wait_obj={} syscall={:#x} syscount={} finish={} waker_target={:?}",
                     full_key,
                     task.id,
                     task.label(),
@@ -533,6 +539,7 @@ impl TaskCollection {
                     ti.state,
                     ti.priority,
                     task.poll_count.load(Ordering::Relaxed),
+                    queued.contains(&full_key),
                     n,
                     d,
                     b,

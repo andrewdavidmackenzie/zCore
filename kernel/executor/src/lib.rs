@@ -69,6 +69,20 @@ mod runtime;
 pub mod task_collection;
 mod waker_page;
 
+/// #1103/#1146 diagnostics for other crates (the periodic
+/// [leakdiag] line): (stale_waker_ops, discarded_dropped_wakes).
+/// `stale_waker_ops` counts waker operations rejected by the slot
+/// generation check — leaked clones of a previous slot occupant
+/// still firing, each naming a registration site that outlives its
+/// task. `discarded_dropped_wakes` counts wakes eaten by a dropped
+/// bit. Both must be 0 on a healthy kernel.
+pub fn waker_page_stats() -> (u64, u64) {
+    (
+        waker_page::stale_waker_ops(),
+        waker_page::discarded_dropped_wakes(),
+    )
+}
+
 // ── Per-CPU scheduler statistics ────────────────────────────────────
 
 use core::sync::atomic::{AtomicU64, Ordering};
