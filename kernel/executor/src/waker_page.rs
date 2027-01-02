@@ -1,5 +1,5 @@
 use alloc::sync::Arc;
-use core::sync::atomic::{AtomicBool, AtomicU64, AtomicU8, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicU8, Ordering};
 // use core::task::{RawWaker, RawWakerVTable};
 use woke::Woke;
 
@@ -68,6 +68,17 @@ pub struct WakerPage {
     /// by a wake and are ready to be polled again. The ith bit represents the ith future in the
     /// corresponding memory slab.
     notified: AtomicU64SC,
+    /// #1103/#1146 slot generations: bumped every time a slot is
+    /// (re)initialized for a new occupant. `WakerTarget`s capture the
+    /// generation at build/redirect time and reject operations from
+    /// clones of a PREVIOUS occupant — a leaked waker clone (held by
+    /// a kernel registration that outlived its task) otherwise fires
+    /// `notify`/`mark_dropped` into the recycled slot, and a stale
+    /// `mark_dropped` makes `take_notified` silently discard the new
+    /// occupant's wakes: the task strands in its blocking wait with
+    /// `notified=0` forever (the frozen-serve-task wedge, RCA on
+    /// #1103/#1146).
+    gens: [AtomicU32; 64],
     /// #862 diagnostics: total wake count per slot (saturating). Lets
     /// the stuck-task dumper distinguish a storm of wakes from a
     /// single lost wake.
@@ -87,6 +98,7 @@ impl WakerPage {
     pub fn new_inner() -> Self {
         WakerPage {
             notified: AtomicU64SC::new(0),
+            gens: core::array::from_fn(|_| AtomicU32::new(0)),
             wake_counts: core::array::from_fn(|_| AtomicU64SC::new(0)),
             wake_last: core::array::from_fn(|_| AtomicU64::new(0)),
             // completed: AtomicU64SC::new(0),
@@ -120,10 +132,20 @@ impl WakerPage {
 
     pub fn initialize(&self, idx: usize) {
         debug_assert!(idx < 64);
+        // A new occupant: retire every waker clone of the previous
+        // one (see `gens` above). Wrapping: 4 billion recycles of one
+        // slot is fine to alias.
+        self.gens[idx].fetch_add(1, Ordering::Relaxed);
         self.notified.fetch_or(1 << idx);
         // self.completed.fetch_and(!(1 << idx));
         self.dropped.fetch_and(!(1 << idx));
         self.borrowed.fetch_and(!(1 << idx));
+    }
+
+    /// #1103/#1146: the current generation of a slot.
+    pub fn gen(&self, idx: usize) -> u32 {
+        debug_assert!(idx < 64);
+        self.gens[idx].load(Ordering::Relaxed)
     }
 
     pub fn mark_dropped(&self, idx: usize) {
@@ -206,6 +228,18 @@ impl WakerPage {
         if deferred != 0 {
             self.notified.fetch_or(deferred);
         }
+        // #1103/#1146: a wake filtered out by a dropped bit is the
+        // pre-generation-tag loss signature. Count it so the [stuck]
+        // dump can distinguish "no wake ever fired" from "a stale
+        // dropped bit ate the wake". (Legitimate completions drop
+        // their slot AFTER the final poll and never re-park, so a
+        // dropped-filtered wake on a live kernel should be rare;
+        // with generation tags, stale mark_dropped ops are rejected
+        // before they can set the bit at all.)
+        let eaten = raw & !borrowed & dropped;
+        if eaten != 0 {
+            DISCARDED_DROPPED_WAKE.fetch_add(eaten.count_ones() as u64, Ordering::Relaxed);
+        }
         raw & !borrowed & !dropped
     }
 
@@ -271,6 +305,28 @@ pub(crate) struct WakeAuditRing {
     inner: spin::Mutex<alloc::collections::VecDeque<(usize, usize, u64)>>,
 }
 
+/// #1103/#1146 diagnostics: waker ops rejected by the slot
+/// generation check — i.e. leaked clones of a previous slot occupant
+/// still firing. Each rejection names a registration site that
+/// outlives its task (the withdrawal-audit follow-up); a healthy
+/// kernel counts zero.
+pub static STALE_WAKER_OPS: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
+
+/// #1103/#1146 diagnostics: wakes discarded by `take_notified`
+/// because the slot's dropped bit was set — the pre-generation-tag
+/// loss signature (a stale `mark_dropped` eating a live occupant's
+/// wake). Must stay 0 on a healthy kernel.
+pub static DISCARDED_DROPPED_WAKE: core::sync::atomic::AtomicU64 =
+    core::sync::atomic::AtomicU64::new(0);
+
+pub fn stale_waker_ops() -> u64 {
+    STALE_WAKER_OPS.load(Ordering::Relaxed)
+}
+
+pub fn discarded_dropped_wakes() -> u64 {
+    DISCARDED_DROPPED_WAKE.load(Ordering::Relaxed)
+}
+
 /// Sweeper generation: bumped every sweep. Entries pushed before
 /// (current - 1) that still lack a receipt are lost wakes.
 pub(crate) static SWEEP_GEN: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(1);
@@ -315,13 +371,19 @@ pub struct WakerTarget {
 struct WakerTargetInner {
     page: Arc<WakerPage>,
     idx: usize,
+    /// #1103/#1146: the slot generation this target was built
+    /// against. Ops are rejected when the slot has been recycled
+    /// (`initialize` bumped the generation) — leaked clones of a
+    /// previous occupant must not touch the new one.
+    gen: u32,
 }
 
 impl WakerTarget {
     /// Create a new waker target pointing at the given page and slot.
     pub fn new(page: Arc<WakerPage>, idx: usize) -> Arc<Self> {
+        let gen = page.gen(idx);
         Arc::new(Self {
-            inner: spin::Mutex::new(WakerTargetInner { page, idx }),
+            inner: spin::Mutex::new(WakerTargetInner { page, idx, gen }),
         })
     }
 
@@ -332,11 +394,15 @@ impl WakerTarget {
     }
 
     /// Atomically redirect this waker target to a new page and slot.
-    /// Called during task migration.
+    /// Called during task migration and on every dispatch
+    /// (take_task reuses the target); re-captures the slot
+    /// generation so a recycled slot's stale clones stay rejected.
     pub fn redirect(&self, new_page: Arc<WakerPage>, new_idx: usize) {
+        let gen = new_page.gen(new_idx);
         let mut inner = self.inner.lock();
         inner.page = new_page;
         inner.idx = new_idx;
+        inner.gen = gen;
     }
 
     /// Atomically redirect to a new page+slot AND clear the old slot,
@@ -360,12 +426,14 @@ impl WakerTarget {
         old_page: &WakerPage,
         old_idx: usize,
     ) {
+        let gen = new_page.gen(new_idx);
         let mut inner = self.inner.lock();
         // Check if the old slot had a pending notification.
         let old_notified = old_page.peek_notified() & (1u64 << old_idx);
         // Switch to new target.
         inner.page = new_page;
         inner.idx = new_idx;
+        inner.gen = gen;
         // Clear old slot entirely.
         old_page.clear(old_idx);
         // Transfer notification to new slot if present, and IPI the
@@ -376,10 +444,26 @@ impl WakerTarget {
         }
     }
 
+    /// #1103/#1146: validate the captured generation against the
+    /// slot's current one. Returns false (and counts the op) when
+    /// this target belongs to a previous slot occupant — its task is
+    /// gone and a leaked clone must not touch the new occupant.
+    fn gen_valid(inner: &WakerTargetInner) -> bool {
+        if inner.page.gen(inner.idx) == inner.gen {
+            true
+        } else {
+            STALE_WAKER_OPS.fetch_add(1, Ordering::Relaxed);
+            false
+        }
+    }
+
     /// Notify the current target page and send IPI to its CPU.
     #[track_caller]
     fn notify(&self) {
         let inner = self.inner.lock();
+        if !Self::gen_valid(&inner) {
+            return;
+        }
         let count = inner.page.notify(inner.idx);
         // #862 wake-storm diagnostics: a slot receiving tens of
         // thousands of wakes per second (the pre-hang storm observed
@@ -401,12 +485,18 @@ impl WakerTarget {
     /// Set or clear the borrowed bit on the current target page.
     fn mark_borrowed(&self, borrowed: bool) {
         let inner = self.inner.lock();
+        if !Self::gen_valid(&inner) {
+            return;
+        }
         inner.page.mark_borrowed(inner.idx, borrowed);
     }
 
     /// Mark the current target page slot as dropped.
     fn mark_dropped(&self) {
         let inner = self.inner.lock();
+        if !Self::gen_valid(&inner) {
+            return;
+        }
         inner.page.mark_dropped(inner.idx);
     }
 }
@@ -490,5 +580,68 @@ mod tests {
         page.mark_borrowed(5, false);
         assert_ne!(page.take_notified() & (1 << 5), 0);
         assert_eq!(page.peek_notified(), 0);
+    }
+
+    #[test]
+    fn stale_target_notify_rejected_after_reinitialize() {
+        // #1103/#1146: a waker clone of a PREVIOUS slot occupant must
+        // not notify the recycled slot — its wake would be a spurious
+        // poll of the new occupant (and its mark_dropped would eat the
+        // new occupant's next wake: the frozen-serve-task wedge).
+        let page = WakerPage::new();
+        page.initialize(2);
+        let finish = Arc::new(AtomicBool::new(false));
+        let old = page.make_waker(2, &finish);
+        // The slot is freed and recycled by a new task.
+        page.clear(2);
+        page.initialize(2);
+        // Consume the born-RUNNABLE bit initialize() sets.
+        let _ = page.take_notified();
+        old.wake_by_ref();
+        assert_eq!(
+            page.peek_notified(),
+            0,
+            "stale clone must not set the recycled slot's notified bit"
+        );
+        assert!(
+            stale_waker_ops() >= 1,
+            "the rejection must be counted (global counter; sibling tests also increment it)"
+        );
+    }
+
+    #[test]
+    fn stale_target_mark_dropped_rejected_after_reinitialize() {
+        // The S1 regression: a leaked droper of the previous occupant
+        // must not mark the recycled slot dropped — take_notified
+        // would then silently discard the new occupant's wakes.
+        let page = WakerPage::new();
+        page.initialize(7);
+        let finish = Arc::new(AtomicBool::new(false));
+        let old = page.make_waker(7, &finish);
+        // Slot freed and recycled.
+        page.clear(7);
+        page.initialize(7);
+        // Consume the born-RUNNABLE bit initialize() sets.
+        let _ = page.take_notified();
+        old.drop_by_ref();
+        assert_eq!(page.peek_dropped(), 0, "stale droper must be rejected");
+        // The new occupant's wake must survive the scan.
+        page.notify(7);
+        assert_ne!(page.take_notified() & (1 << 7), 0);
+        assert_eq!(discarded_dropped_wakes(), 0);
+    }
+
+    #[test]
+    fn current_gen_wake_still_works() {
+        // The generation check must not break the normal path: a
+        // waker built for the CURRENT occupant wakes it fine.
+        let page = WakerPage::new();
+        page.initialize(4);
+        let finish = Arc::new(AtomicBool::new(false));
+        let w = page.make_waker(4, &finish);
+        w.wake_by_ref();
+        assert_ne!(page.take_notified() & (1 << 4), 0);
+        w.mark_borrowed(true);
+        assert_ne!(page.peek_borrowed() & (1 << 4), 0);
     }
 }

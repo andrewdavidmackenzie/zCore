@@ -336,3 +336,15 @@ pub fn debug_summary(state: &SchedState) -> alloc::string::String {
     use alloc::format;
     format!("(fair) tasks={}", state.tasks.len())
 }
+
+/// #1103/#1146: every key currently sitting in a ready tree (fair
+/// scheduler variant — the queues are red-black trees here). The
+/// [stuck] dump snapshots this once and reports per-task membership.
+pub fn debug_queued_keys(state: &SchedState) -> alloc::vec::Vec<Key> {
+    state
+        .fair_tree
+        .iter()
+        .map(|(_, k)| *k)
+        .chain(state.deadline_tree.iter().map(|(_, k)| *k))
+        .collect()
+}

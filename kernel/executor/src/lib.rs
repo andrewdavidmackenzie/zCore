@@ -69,6 +69,20 @@ mod runtime;
 pub mod task_collection;
 mod waker_page;
 
+/// #1103/#1146 diagnostics for other crates (the periodic
+/// [leakdiag] line): (stale_waker_ops, discarded_dropped_wakes).
+/// `stale_waker_ops` counts waker operations rejected by the slot
+/// generation check — leaked clones of a previous slot occupant
+/// still firing, each naming a registration site that outlives its
+/// task. `discarded_dropped_wakes` counts wakes eaten by a dropped
+/// bit. Both must be 0 on a healthy kernel.
+pub fn waker_page_stats() -> (u64, u64) {
+    (
+        waker_page::stale_waker_ops(),
+        waker_page::discarded_dropped_wakes(),
+    )
+}
+
 // ── Per-CPU scheduler statistics ────────────────────────────────────
 
 use core::sync::atomic::{AtomicU64, Ordering};
@@ -348,6 +362,16 @@ pub(crate) fn run_pre_hlt_hook() {
 /// Send a cross-CPU wakeup if the target CPU differs from the current
 /// CPU. Called from `WakerRef::wake_by_ref()`.
 pub(crate) fn ipi_wakeup(target_cpu: u8) {
+    // Host tests never deliver IPIs (WAKEUP_FN is never registered),
+    // and cpu_id() reads arch-specific system state that is an
+    // illegal instruction in a host process (SIGILL on aarch64
+    // macOS, observed in the executor unit tests). Skip the whole
+    // path — same precedent as WakerPage::new_inner's cfg(test)
+    // guard. cfg(test) is only set for this crate's own test binary;
+    // kernel builds (bare and libos) are unaffected.
+    if cfg!(test) {
+        return;
+    }
     let current = arch::cpu_id();
     if current != target_cpu {
         if let Some(f) = WAKEUP_FN.get() {
