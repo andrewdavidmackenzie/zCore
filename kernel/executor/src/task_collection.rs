@@ -58,6 +58,12 @@ pub struct Task {
     /// a frozen last_syscall with a racing count.
     last_syscall: AtomicU64,
     syscall_count: AtomicU64,
+    /// #1103/#1146: scan number of this task's last responder
+    /// force-notify (0 = never). The lost-wake responder re-fires a
+    /// parked task's waker-page bit when the whole system goes
+    /// quiescent (a wake was lost); the epoch enforces the per-task
+    /// backoff so a genuinely-dead task cannot be pin-wheeled.
+    recover_epoch: AtomicU64,
     /// Shared waker target for this task. All `WakerRef` clones
     /// (including those captured by the future's internals) share
     /// this target. During migration, the target is redirected to
@@ -107,6 +113,7 @@ impl Task {
             debug_wait_obj: AtomicU64::new(0),
             last_syscall: AtomicU64::new(0),
             syscall_count: AtomicU64::new(0),
+            recover_epoch: AtomicU64::new(0),
             waker_target: Mutex::new(None),
         }
     }
@@ -305,6 +312,12 @@ pub struct TaskCollection {
     /// syscall-yield "storm", test-boundary lulls) exhausted the old
     /// fixed budget before a real hang could dump anything.
     last_dump_scan: AtomicU64,
+    /// #1103/#1146: scan# of this collection's last responder sweep.
+    /// The lost-wake responder runs only while the system is
+    /// quiescent (FOUND_COUNT frozen); this bounds it to one sweep
+    /// per 30k scans so even a long hang fires it at a slow, steady
+    /// cadence.
+    last_recover_scan: AtomicU64,
 }
 
 /// #862 / #943: global cumulative found-notification count across all
@@ -313,6 +326,23 @@ pub struct TaskCollection {
 /// `[frozen]` lines.
 pub(crate) static FOUND_COUNT: core::sync::atomic::AtomicU64 =
     core::sync::atomic::AtomicU64::new(0);
+
+/// #1103/#1146: the wake-loss probe, registered by the object layer
+/// at boot (before SMP start; read-only afterwards). Given a KoID the
+/// probe answers: is the object provably in a state that SHOULD have
+/// woken one of its waiters (e.g. a port with READABLE asserted and
+/// packets still queued)? Combined with a task parked on that object,
+/// that is a demonstrated lost wake — not a heuristic.
+static WAKE_LOSS_PROBE: spin::Once<fn(u64) -> bool> = spin::Once::new();
+
+/// Register the object-layer wake-loss probe (kernel init).
+pub fn set_wake_loss_probe(probe: fn(u64) -> bool) {
+    let _ = WAKE_LOSS_PROBE.call_once(|| probe);
+}
+
+fn wake_loss_probe(koid: u64) -> bool {
+    WAKE_LOSS_PROBE.get().map(|f| f(koid)).unwrap_or(false)
+}
 
 impl TaskCollection {
     pub fn new(cpu_id: u8) -> Arc<Self> {
@@ -328,6 +358,7 @@ impl TaskCollection {
             last_found: AtomicU64::new(0),
             prev_notified_bits: AtomicU64::new(0),
             last_dump_scan: AtomicU64::new(0),
+            last_recover_scan: AtomicU64::new(0),
         });
         let tc = Arc::get_mut(&mut task_collection).expect("Arc just created, must be unique");
         for priority in 0..MAX_PRIORITY {
@@ -580,6 +611,151 @@ impl TaskCollection {
         }
     }
 
+    /// #1103/#1146: the lost-wake responder.
+    ///
+    /// Re-arms the waker-page bit of a stranded task so the next scan
+    /// dispatches it through the normal path (FOUND_COUNT advances,
+    /// healing the quiescent detector). Two triggers:
+    ///
+    /// - **Evidence-gated** (the aarch64 busy-churn strand class): the
+    ///   task is parked in a registered blocking wait
+    ///   (`wait != 0 && wait_obj != 0`) and the object-layer probe says
+    ///   the wait object is provably readable with work queued — the
+    ///   waiter's `wait_signal(READABLE)` oneshot fired into a stale
+    ///   or recycled waker slot and the wake is demonstrably lost.
+    ///   Runs on the diagnostic cadence regardless of system-wide
+    ///   progress: the probe IS the proof, so it can never amplify
+    ///   healthy churn.
+    /// - **Quiescence-gated** (the x86 frozen-hang class): the whole
+    ///   system made zero wake progress for consecutive samples
+    ///   (FOUND_COUNT frozen) — re-arm parked tasks that have no
+    ///   probeable object (async-internal parks, `wait == 0`, the
+    ///   #1062 "runnable, never re-dispatched" signature).
+    ///
+    /// Safety bounds (all learned from the reverted first attempt):
+    /// - sweep cadence: at most one sweep per 30k scans;
+    /// - per-task backoff: a task is re-armed at most once per
+    ///   RECOVER_BACKOFF scans (200k), so a permanently-parked task
+    ///   cannot be pin-wheeled into a storm;
+    /// - slot exclusions: mid-poll (borrowed), dropped, and already
+    ///   notified slots are skipped — the notify itself is the
+    ///   idempotent `WakerPage::notify`, and a spurious wake merely
+    ///   re-polls the task, which re-parks if its wait stands
+    ///   (the same argument that makes `force_wake_task` safe on
+    ///   the exit path).
+    fn responder_sweep(&self, scan_num: u64, quiescent: bool) {
+        /// Per-task backoff: a stranded task is re-armed at most
+        /// once per this many scans (a few minutes of a real hang —
+        /// recovery latency, not correctness, is traded).
+        const RECOVER_BACKOFF: u64 = 200_000;
+        /// Sweep cadence for the EVIDENCE path (matches the stuck-dump
+        /// rate limit). The QUIESCENT path bypasses it: the quiescent
+        /// window is exactly when recovery must fire, and rate-limiting
+        /// it past the window (observed: sweep gated at 30k while
+        /// quiescence lasted only ~10k) leaves the strand unhealed
+        /// until the next window. Per-task backoff bounds the
+        /// quiescent path instead.
+        const SWEEP_INTERVAL: u64 = 30_000;
+
+        let last = self.last_recover_scan.load(Ordering::Relaxed);
+        if !quiescent && scan_num.saturating_sub(last) < SWEEP_INTERVAL {
+            return;
+        }
+        self.last_recover_scan.store(scan_num, Ordering::Relaxed);
+
+        let mut recovered = 0usize;
+        // Sweep census: makes the responder observable when it fires
+        // nothing (a strand with no probeable evidence is invisible
+        // otherwise — the [stuck] dumps only fire on quiescence,
+        // which busy-churn boots never reach).
+        let mut census_registered = 0usize;
+        let mut census_async = 0usize;
+        let mut census_probe_hit = 0usize;
+        for priority in 0..MAX_PRIORITY {
+            let inner = self.get_mut_inner(priority);
+            for (slab_key, task) in inner.slab.iter() {
+                let page_idx = slab_key >> PAGE_INDEX_SHIFT;
+                let subpage = slab_key & 63;
+                let Some(page) = inner.pages.get(page_idx) else {
+                    continue;
+                };
+                // Lock-free slot state — identical reads to the dump
+                // path, so responder and dump always agree.
+                let (n, d, b) = (
+                    (page.peek_notified() >> subpage) & 1,
+                    (page.peek_dropped() >> subpage) & 1,
+                    (page.peek_borrowed() >> subpage) & 1,
+                );
+                if n != 0 || d != 0 || b != 0 {
+                    continue;
+                }
+                // A finishing task is on the exit path (the exit
+                // sweep already force-wakes it).
+                if task.finish.load(Ordering::Relaxed) {
+                    continue;
+                }
+                let wait = task.debug_wait.load(Ordering::Relaxed);
+                let wait_obj = task.debug_wait_obj.load(Ordering::Relaxed);
+                if wait != 0 {
+                    census_registered += 1;
+                } else {
+                    census_async += 1;
+                }
+                // Evidence-gated: parked on an object that is
+                // provably ready for this waiter (the probe may also
+                // have just healed a lost push on it). Quiescence-
+                // gated: the whole system is frozen — covers every
+                // park class (in a frozen system a spurious re-poll
+                // has nothing to lose; the task re-parks).
+                let evidence = wait != 0 && wait_obj != 0 && wake_loss_probe(wait_obj);
+                if evidence {
+                    census_probe_hit += 1;
+                }
+                if !evidence && !quiescent {
+                    continue;
+                }
+                // Per-task backoff.
+                let epoch = task.recover_epoch.load(Ordering::Relaxed);
+                if epoch != 0 && scan_num.saturating_sub(epoch) < RECOVER_BACKOFF {
+                    continue;
+                }
+                task.recover_epoch.store(scan_num, Ordering::Relaxed);
+                page.notify(subpage);
+                recovered += 1;
+                warn!(
+                    "[wake-respond] cpu={} key={:#x} id={} label={} wait={} wait_obj={} \
+                     polls={} evidence={} quiescent={} epoch={}",
+                    self.cpu_id,
+                    slab_key | (priority << PRIORITY_SHIFT),
+                    task.id,
+                    task.debug_label.load(Ordering::Relaxed),
+                    wait,
+                    wait_obj,
+                    task.poll_count.load(Ordering::Relaxed),
+                    evidence,
+                    quiescent,
+                    scan_num
+                );
+            }
+        }
+        // Census: silent on healthy boots (nothing parked-probeable or
+        // recovered); full observability during wedges.
+        if recovered > 0 || census_probe_hit > 0 || quiescent {
+            warn!(
+                "[wake-respond] cpu={} sweep scan={} parked_registered={} parked_async={} \
+                 probe_hit={} recovered={} quiescent={}",
+                self.cpu_id, scan_num, census_registered, census_async, census_probe_hit,
+                recovered, quiescent
+            );
+        }
+        if recovered > 0 {
+            warn!(
+                "[wake-respond] cpu={} sweep at scan {} re-armed {} task(s)",
+                self.cpu_id, scan_num, recovered
+            );
+        }
+    }
+
     /// #1045 lost-wake fix: are there actionable (non-borrowed,
     /// non-dropped) notified bits pending right now? The pre-halt retry
     /// in the executor's idle path defers-and-restores bits that arrive
@@ -625,6 +801,12 @@ impl TaskCollection {
             let found = FOUND_COUNT.load(AtOrd::Relaxed);
             let task_num = self.task_num.load(Ordering::Relaxed);
             if task_num > 0 {
+                // #1103/#1146: evidence-gated responder pass — the
+                // object-layer probe decides whether a parked task's
+                // wait object is provably ready, so this runs on the
+                // diagnostic cadence regardless of system-wide wake
+                // progress (the sweep's own 30k-scan gate bounds it).
+                self.responder_sweep(scan_num, false);
                 // Dump waker page state for this CPU
                 let mut notified_bits = 0u64;
                 let mut borrowed_bits = 0u64;
@@ -673,6 +855,10 @@ impl TaskCollection {
                     let q = self.quiescent_samples.fetch_add(1, AtOrd::Relaxed);
                     if q >= 2 {
                         self.dump_stuck_state(false);
+                        // #1103/#1146: the quiescent lost-wake
+                        // responder (covers unprobeable parks while
+                        // the whole system is frozen).
+                        self.responder_sweep(scan_num, true);
                     }
                 } else {
                     self.quiescent_samples.store(0, AtOrd::Relaxed);

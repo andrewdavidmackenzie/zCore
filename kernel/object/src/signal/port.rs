@@ -29,6 +29,7 @@ pub fn spawn_port_diag_task() {
             )
             .await;
             executor::lost_wake_sweep_once();
+            crate::ipc::prune_channel_registry();
             let top = crate::kobject::CALLBACK_CENSUS.top5();
             let mut top_str = alloc::string::String::new();
             for (i, (koid, count)) in top.iter().enumerate() {
@@ -93,6 +94,132 @@ pub fn spawn_port_diag_task() {
         }
     });
 }
+/// #1103/#1146 wake-loss probe for the executor responder, port part.
+/// Two evidence classes, both demonstrated (not heuristic) losses:
+///
+/// (a) **waiter-side loss**: the port is READABLE with packets still
+///     queued — a task parked in `zx_port_wait` on it lost its
+///     `wait_signal(READABLE)` wake (the oneshot fired into a stale
+///     or recycled waker slot, or was lost at registration).
+///
+/// (b) **push-side loss**: a live LEVEL-triggered subscription whose
+///     source object is CURRENTLY signalled with the watched signal,
+///     but no packet for `(source, key)` is queued. The delivery
+///     callback never pushed (lost registration / lost transition
+///     callback). Re-delivers the exact packet the lost callback
+///     would have pushed — atomically with the queue check, under
+///     the port lock, mirroring `push_if_not_cancelled`'s pattern —
+///     so a racing healthy delivery cannot double-deliver. EDGE
+///     subscriptions are excluded: a signalled source with no packet
+///     is their normal post-delivery steady state.
+///
+/// Returns true when the responder should also re-arm the waiter's
+/// waker slot (heals a lost port-side oneshot on top of a healed push).
+///
+/// Lock order: registry → port.inner (same as the periodic diag dump).
+pub fn probe_lost_wake_port(koid: KoID) -> bool {
+    let registry = PORT_REGISTRY.lock();
+    for w in registry.iter() {
+        let Some(p) = w.upgrade() else { continue };
+        if p.base.id != koid {
+            continue;
+        }
+        let mut inner = p.inner.lock();
+        // (a) waiter-side loss.
+        if p.base
+            .signal()
+            .contains(crate::kobject::Signal::READABLE)
+            && !inner.queue.is_empty()
+        {
+            return true;
+        }
+        // (b) push-side loss: re-deliver under the same lock hold so
+        // the check-then-push is atomic against healthy deliveries.
+        // Two phases to satisfy the borrow checker: find the first
+        // candidate (immutable borrow ends), then push — the lock is
+        // held throughout, so nothing can change in between.
+        let mut candidate: Option<(KoID, u64, Signal, u32, bool, Arc<AtomicBool>)> = None;
+        for ((source_koid, key), entry) in inner.async_subscriptions.iter() {
+            if entry.edge {
+                continue;
+            }
+            let Some(source) = entry.source.upgrade() else {
+                continue;
+            };
+            let current = source.signal();
+            if (current & entry.signal).is_empty() {
+                continue;
+            }
+            let already_queued = inner
+                .queue
+                .iter()
+                .any(|qp| qp.source_koid == *source_koid && qp.packet.key == *key);
+            if already_queued {
+                continue;
+            }
+            // Retire-by-flag: the oldest generation (a late healthy
+            // callback firing later must not push a duplicate).
+            let Some(retire_flag) = entry.flags.first().cloned() else {
+                continue;
+            };
+            candidate = Some((
+                *source_koid,
+                *key,
+                entry.signal,
+                current.bits(),
+                entry.timestamp,
+                retire_flag,
+            ));
+            break;
+        }
+        if let Some((source_koid, key, signal, observed_bits, timestamp, retire_flag)) = candidate {
+            // Re-deliver what the lost callback would have pushed.
+            // #1103: bounded by construction — a re-delivered packet
+            // is indistinguishable from a healthy one and the
+            // subscription generation is retired below exactly as a
+            // healthy delivery would retire it.
+            let ts = if timestamp {
+                hal_impl::timer::timer_now().as_nanos() as u64
+            } else {
+                0
+            };
+            let pkt = PortPacketRepr {
+                key,
+                status: ZxError::OK,
+                data: PayloadRepr::Signal(PacketSignal {
+                    trigger: signal,
+                    observed: Signal::from_bits_truncate(observed_bits),
+                    count: 1,
+                    timestamp: ts,
+                    _reserved1: 0,
+                }),
+            };
+            log::warn!(
+                "[wake-respond] re-delivering lost packet: port={} src={} key={:#x}",
+                koid,
+                source_koid,
+                key
+            );
+            inner.queue.push_back(QueuedPacket {
+                packet: pkt.into(),
+                source_koid,
+            });
+            p.push_count.fetch_add(1, AtomicOrdering::Relaxed);
+            PORT_PACKETS_QUEUED.fetch_add(1, AtomicOrdering::Relaxed);
+            p.base.signal_set(crate::kobject::Signal::READABLE);
+            // Retire this subscription generation exactly like a
+            // healthy delivery would (its packet is now queued; a
+            // late healthy callback firing later must not push a
+            // duplicate).
+            retire_flag.store(true, core::sync::atomic::Ordering::Relaxed);
+            return true;
+        }
+        // Only (b)-less, (a)-less ports get here: no evidence.
+        return false;
+    }
+    false
+}
+
 // port.push is called from signal callbacks which fire in timer
 // interrupt context via signal_set → callback chain.
 use crate::kobject::*;
@@ -168,6 +295,14 @@ struct PortSubscriptionEntry {
     /// Registration ids of the callbacks this binding placed on the
     /// source object.
     callback_ids: Vec<u64>,
+    /// #1103/#1146: the watched signal set, the trigger mode and the
+    /// timestamp option — recorded so the wake-loss probe can tell a
+    /// LOST PUSH (source signalled, subscription live, no packet
+    /// queued) from a delivered one, and re-deliver the exact packet
+    /// the lost callback would have pushed.
+    signal: Signal,
+    edge: bool,
+    timestamp: bool,
 }
 
 #[derive(Debug)]
@@ -215,11 +350,16 @@ impl Port {
     ///
     /// Returns a shared cancellation flag. When the flag is set to `true`,
     /// the signal callback will remove itself on its next invocation.
+    /// #1103/#1146: also records the watched signal/trigger mode for
+    /// the wake-loss probe (lost-push detection and re-delivery).
     pub fn register_async(
         &self,
         source_koid: KoID,
         key: u64,
         source: &Arc<dyn crate::kobject::KernelObject>,
+        signal: Signal,
+        edge: bool,
+        timestamp: bool,
     ) -> Arc<AtomicBool> {
         let flag = Arc::new(AtomicBool::new(false));
         let mut inner = self.inner.lock();
@@ -230,6 +370,9 @@ impl Port {
                 flags: Vec::new(),
                 source: Arc::downgrade(source),
                 callback_ids: Vec::new(),
+                signal,
+                edge,
+                timestamp,
             })
             .flags
             .push(flag.clone());
@@ -669,6 +812,9 @@ mod tests {
             source_koid,
             key,
             &(source.clone() as Arc<dyn crate::kobject::KernelObject>),
+            crate::kobject::Signal::USER_ALL,
+            false,
+            false,
         );
         assert!(!cancel_flag.load(core::sync::atomic::Ordering::Relaxed));
 

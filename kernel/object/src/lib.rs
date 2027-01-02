@@ -15,6 +15,17 @@ extern crate alloc;
 #[macro_use]
 extern crate log;
 
+/// #1103/#1146: the combined wake-loss probe for the executor's
+/// lost-wake responder. A koid of a port OR channel that is READABLE
+/// with work still queued — while a task is parked on it with no
+/// pending notify — is a demonstrated lost wake: the waiter's
+/// `wait_signal(READABLE)` oneshot fired into a stale or recycled
+/// waker slot (or was lost at registration). Registered into the
+/// executor at boot (`kernel/src/main.rs`).
+pub fn probe_lost_wake(koid: u64) -> bool {
+    signal::port::probe_lost_wake_port(koid) || ipc::probe_lost_wake_channel(koid)
+}
+
 pub mod debuglog;
 pub mod dev;
 mod error;
