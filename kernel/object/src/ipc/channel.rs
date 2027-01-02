@@ -67,6 +67,37 @@ pub struct Channel {
 type T = MessagePacket;
 type TxID = u32;
 
+/// #1103/#1146: registry of live Channels for the wake-loss probe
+/// (same pattern as `signal::port::PORT_REGISTRY`). Weak refs — dead
+/// channels drop out on prune; the probe upgrades and matches koids.
+static CHANNEL_REGISTRY: lock::IrqLock<alloc::vec::Vec<alloc::sync::Weak<Channel>>> =
+    lock::IrqLock::new(alloc::vec::Vec::new());
+
+/// #1103/#1146 wake-loss probe: is this channel READABLE with
+/// messages still queued? A task parked in `zx_object_wait_one` (or
+/// a port bound to it) on such a channel has demonstrably lost its
+/// wake — the serve-side reader should have consumed the message.
+/// Combined with a parked, un-notified waiter this is the responder's
+/// firing evidence, not a heuristic.
+pub fn probe_lost_wake_channel(koid: KoID) -> bool {
+    let registry = CHANNEL_REGISTRY.lock();
+    registry.iter().any(|w| {
+        w.upgrade()
+            .map(|c| {
+                c.base.id == koid
+                    && c.base.signal().contains(crate::kobject::Signal::READABLE)
+                    && !c.recv_queue.lock().is_empty()
+            })
+            .unwrap_or(false)
+    })
+}
+
+/// Prune dead entries (called from the periodic diag task).
+pub fn prune_channel_registry() {
+    let mut registry = CHANNEL_REGISTRY.lock();
+    registry.retain(|w| w.upgrade().is_some());
+}
+
 impl_kobject!(Channel
     fn peer(&self) -> ZxResult<Arc<dyn KernelObject>> {
         let peer = self.peer.read().0.upgrade().ok_or(ZxError::PEER_CLOSED)?;
@@ -110,6 +141,12 @@ impl Channel {
                 log::warn!("[objtype] koid={} type=channel", channel0.id());
                 log::warn!("[objtype] koid={} type=channel", channel1.id());
             }
+        }
+        // #1103/#1146: register for the wake-loss probe.
+        {
+            let mut registry = CHANNEL_REGISTRY.lock();
+            registry.push(Arc::downgrade(&channel0));
+            registry.push(Arc::downgrade(&channel1));
         }
         (channel0, channel1)
     }

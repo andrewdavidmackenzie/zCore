@@ -425,6 +425,11 @@ impl Syscall<'_> {
         let proc = self.thread.proc();
         let object = self.get_object_with_pseudo(handle, Rights::WAIT)?;
         let cancel_token = proc.get_cancel_token(handle)?;
+        // #1103/#1146: name the object in the stranded-task dump and
+        // the responder probe — a wait_one-parked serve thread whose
+        // wake was lost is identified by this koid (same as
+        // sys_port_wait does for ports).
+        self.thread.set_wait_object(object.id());
         let future = object.wait_signal(signals);
         self.thread.set_blocking_state(ThreadState::BlockedWaitOne);
         let signal = self

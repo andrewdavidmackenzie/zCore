@@ -136,6 +136,10 @@ pub extern "Rust" fn primary_core_init(config: hal_impl::KernelConfig) -> ! {
         // just parks and resumes.
         handler::spawn_interrupt_drain();
         object::signal::port::spawn_port_diag_task();
+        // #1103/#1146: wire the object-layer wake-loss probe into the
+        // executor's lost-wake responder (evidence: a port or channel
+        // READABLE with work queued while its waiter sleeps).
+        executor::task_collection::set_wake_loss_probe(object::probe_lost_wake);
         let options = boot_options();
         info!("Boot options: {:#?}", options);
         apply_channel_cmdline(&options.cmdline);
