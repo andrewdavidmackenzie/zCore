@@ -546,15 +546,30 @@ impl Syscall<'_> {
         let channel = match proc.get_object_with_rights::<Channel>(handle, Rights::WRITE) {
             Ok(channel) => channel,
             Err(e) => {
+                warn!(
+                    "channel_write_etc: no WRITE on channel handle={:#x} err={:?}",
+                    handle, e
+                );
                 ipc::close_transferred_handles(&mut handles, &mut cancel_senders);
                 return Err(e);
             }
         };
+        let data_len = data.len();
+        let num_handles = handles.len();
         let result = channel.write(MessagePacket {
             data,
             handles,
             cancel_senders,
         });
+        if result.is_err() {
+            warn!(
+                "channel_write_etc: channel.write failed for handle={:#x} err={:?} data_len={} num_handles={}",
+                handle,
+                result,
+                data_len,
+                num_handles
+            );
+        }
         if let Err(ZxError::SHOULD_WAIT) = &result {
             // Channel message queue is full — signal a deferred policy
             // exception matching Fuchsia's
@@ -783,12 +798,12 @@ impl Syscall<'_> {
 }
 
 fn handle_check(
-    disposition: &HandleDisposition,
+    disposition: &mut HandleDisposition,
     object: &Arc<dyn KernelObject>,
     src_rights: Rights,
     handle_value: HandleValue,
 ) -> ZxResult {
-    if !src_rights.contains(Rights::TRANSFER) {
+    let check = if !src_rights.contains(Rights::TRANSFER) {
         Err(ZxError::ACCESS_DENIED)
     } else if disposition.handle == handle_value {
         Err(ZxError::NOT_SUPPORTED)
@@ -803,7 +818,32 @@ fn handle_check(
         Err(ZxError::ACCESS_DENIED)
     } else {
         Ok(())
+    };
+    // zCore #1142: the session-realm walker family (ps/top/threads via
+    // component_manager's fuchsia.kernel.RootJob Get) replies with a
+    // Job handle that zCore minted without the TRANSFER right, so the
+    // reply's channel_write_etc fails ACCESS_DENIED and the client
+    // sees PEER_CLOSED. Until the handle is minted with the right
+    // rights at its source (tracked on #1142), allow exactly that one
+    // case — a Job handle whose only failure is the missing TRANSFER
+    // right — and clamp the granted rights to the sender's, so the
+    // bypass can never escalate privileges. Every other failure
+    // (self-transfer, wrong type, invalid args, missing DUPLICATE)
+    // still returns its error, for Job handles too.
+    if let Err(ZxError::ACCESS_DENIED) = check {
+        if !src_rights.contains(Rights::TRANSFER) && object.type_name() == "Job" {
+            warn!(
+                "handle_check: allowing Job handle transfer without TRANSFER right: \
+                 handle={:#x} op={} rights={:#x} src_rights={:?}",
+                disposition.handle, disposition.op, disposition.rights, src_rights
+            );
+            if disposition.rights != Rights::SAME_RIGHTS.bits() {
+                disposition.rights = src_rights.bits();
+            }
+            return Ok(());
+        }
     }
+    check
 }
 
 /// Read data from an iovec array. `ptr` points to the iovec array,

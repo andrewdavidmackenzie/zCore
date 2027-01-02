@@ -707,7 +707,8 @@ jobs:
     # Fork PRs use a hosted-only label (ubuntu-24.04); other runs can
     # use any runner with the ubuntu-latest label (hosted or self-hosted).
     runs-on: ${{ (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository) && 'ubuntu-24.04' || 'ubuntu-latest' }}
-    timeout-minutes: 30
+    # Must cover the D1 step (30 min) plus build and setup.
+    timeout-minutes: 40
     # Hermetic environment: the ubuntu:24.04 image is identical on
     # hosted and self-hosted runners (the host only provides a
     # container runtime), so PR results never depend on a machine's
@@ -762,9 +763,22 @@ jobs:
       - name: Build Fuchsia x86_64 lane
         run: cargo zcore-build -m fuchsia-bringup.qemu-x86_64
       - name: Run zCore D1 test (x86_64)
-        timeout-minutes: 20
+        # TCG + parallel-lane load: boot + display phase (4x60s
+        # Alt+F3 windows + 3x30s typing windows) + serial-marker
+        # waits. 20 min timed out mid-display-phase on the mini with
+        # the other lanes running.
+        timeout-minutes: 30
         run: make fuchsia-zcore-test
 
+  # #1142: the /boot/bin shell-tool matrix lanes are NOT in CI yet.
+  # The harness (tools/scripts/fuchsia-shell-matrix.sh +
+  # shell-matrix-expectations.txt) is complete and exercised locally,
+  # but the survey is gated by the #1103 wake-loss family: QEMU
+  # MTTCG boot stalls (GDB-verified, both stall classes) and the
+  # kernel executor's frozen-serve-path wedge limit a boot to a
+  # handful of tools. A lane that cannot pass honestly must not gate
+  # (see AGENTS.md: "do not add the lane; fix the failures and then
+  # add the lane"). Enablement is tracked on #1142.
   libc-test:
     name: Libc Test (aarch64)
     # #1093: single ubuntu-24.04-arm lane — host arch matches the

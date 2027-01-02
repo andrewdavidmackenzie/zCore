@@ -297,6 +297,27 @@ mod tests {
         assert_eq!(pick_next(&mut s), None);
     }
 
+    #[test]
+    fn spawn_path_eagerly_enqueues_born_task() {
+        // #1103/#1142 spawn-loss hardening: priority_add_task's
+        // on_task_added + on_task_notified sequence must leave a
+        // freshly spawned task QUEUED and dispatchable immediately —
+        // no scan_notifications required to "discover" its
+        // born-RUNNABLE waker-page bit (that bit is the task's only
+        // other ticket to a first poll and can be lost to slot
+        // recycling races or a halted CPU).
+        let mut s = new(0);
+        on_task_added(&mut s, 42, 5);
+        on_task_notified(&mut s, 42); // the priority_add_task sequence
+        assert_ne!(s.ready_bitmap & (1 << 5), 0, "bit must be set");
+        assert_eq!(pick_next(&mut s), Some(42), "born task must be pickable");
+        assert_eq!(pick_next(&mut s), None);
+        // Idempotence: a later notify (the scan consuming the born
+        // waker-page bit) must not double-queue the key.
+        on_task_notified(&mut s, 42);
+        assert_eq!(s.queues[5].len(), 1, "no duplicate queue entry");
+    }
+
     /// #1049: a re-arming stormer at a high priority must give waiting
     /// lower-priority work one dispatch round every PACING_BUDGET picks.
     /// The stormer is re-queued after every pick (a polling task that

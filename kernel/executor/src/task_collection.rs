@@ -374,6 +374,22 @@ impl TaskCollection {
         debug_assert!(key < TASK_NUM_PER_PRIORITY);
         let full_key = key | (priority << PRIORITY_SHIFT);
         crate::sched::on_task_added(&mut sched, full_key, priority);
+        // #1103/#1142 spawn-loss hardening: a freshly spawned task is
+        // RUNNABLE, so enqueue it NOW, under the same sched_state lock
+        // — do not leave its first dispatch dependent on a later
+        // scan_notifications consuming the born-RUNNABLE waker-page
+        // bit. That bit is the task's ONLY ticket to a first poll
+        // (nothing else enqueues it), and it can be lost before any
+        // scan runs: a stale-clone `mark_dropped` racing the slot
+        // recycle makes take_notified discard it forever, and a
+        // spawned-then-halted CPU relies entirely on the IPI/tick to
+        // scan. Observed as the boot-livelock family: driver-host
+        // threads stuck in pthread_create — created, never dispatched
+        // (#1062's "syscount=0" tasks, the frozen driver host that
+        // strands platform-bus and kills virtio discovery). Idempotent
+        // with the scan path: on_task_notified skips keys already
+        // queued.
+        crate::sched::on_task_notified(&mut sched, full_key);
         self.task_num.fetch_add(1, Ordering::Relaxed);
         (full_key, task_id)
     }
@@ -488,6 +504,19 @@ impl TaskCollection {
                     ),
                     None => (0, 0, 0, 0),
                 };
+                // #1103/#1142: no recovery here — an earlier attempt
+                // re-fired wakes for parked tasks matching the #1062
+                // stranded signature (polls>=1, no pending bit,
+                // wait==0) from this dump's cadence, but the re-polls
+                // destabilized both arches: on x86 they became their
+                // own wake storm (polls=932, [wake-storm] 150000
+                // wakes on one slot), on aarch64 they correlated with
+                // [spin-hang] lock stalls and the tool-output loss
+                // rate got WORSE than the pre-fix baseline. The dump
+                // remains detection-only; the strand classes and the
+                // recovery design (a bounded force-notify responder)
+                // are documented on #1103. The safe spawn-time half —
+                // eager enqueue at spawn (priority_add_task) — stays.
                 let ti = task.inner.lock();
                 let wt = task.waker_target.lock();
                 let target = wt.as_ref().map(|t| t.debug_target());
@@ -836,6 +865,10 @@ impl TaskCollection {
         inner.slab.remove(slab_key);
         drop(dest_inner);
         crate::sched::on_task_added(&mut dest_sched, new_full_key, current_priority);
+        // Same spawn-loss hardening as priority_add_task: the stolen
+        // task is RUNNABLE on arrival — enqueue it under the same
+        // lock instead of waiting for a scan to find its born bit.
+        crate::sched::on_task_notified(&mut dest_sched, new_full_key);
         drop(dest_sched);
         drop(inner);
         crate::sched::on_task_removed(&mut sched, key);

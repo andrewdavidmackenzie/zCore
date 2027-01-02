@@ -177,28 +177,51 @@ fi
 
 echo "fuchsia-zcore-test: arch=$ARCH boot=$DISPLAY_ARTIFACT timeout=${TIMEOUT}s"
 
-"$QEMU" \
-    -m 2G -no-reboot -display none -smp "$CORES" \
-    $QEMU_ACCEL \
-    "${QEMU_ARCH_ARGS[@]}" \
-    -drive if=none,id=hd0,file="$DISK",format=raw \
-    -device virtio-blk-pci,drive=hd0 \
-    -netdev user,id=net0 -device virtio-net-pci,netdev=net0 \
-    -chardev "socket,id=ser0,path=$SOCK,server=on,wait=off" \
-    -serial chardev:ser0 \
-    -monitor "unix:$MON,server,nowait" \
-    >"$WORK/qemu.out" 2>&1 &
-QEMU_PID=$!
+# start_qemu/stop_qemu: the x86_64 display phase retries a fresh boot
+# when the input stack never binds (see the display phase's input
+# gate) — the flake is per-boot, not per-keystroke.
+start_qemu() {
+    "$QEMU" \
+        -m 2G -no-reboot -display none -smp "$CORES" \
+        $QEMU_ACCEL \
+        "${QEMU_ARCH_ARGS[@]}" \
+        -drive if=none,id=hd0,file="$DISK",format=raw \
+        -device virtio-blk-pci,drive=hd0 \
+        -netdev user,id=net0 -device virtio-net-pci,netdev=net0 \
+        -chardev "socket,id=ser0,path=$SOCK,server=on,wait=off" \
+        -serial chardev:ser0 \
+        -monitor "unix:$MON,server,nowait" \
+        >"$WORK/qemu.out" 2>&1 &
+    QEMU_PID=$!
+}
+
+stop_qemu() {
+    if [ -n "${SERIAL_TEE_PID:-}" ] && kill -0 "$SERIAL_TEE_PID" 2>/dev/null; then
+        kill "$SERIAL_TEE_PID" 2>/dev/null || true
+        wait "$SERIAL_TEE_PID" 2>/dev/null || true
+        SERIAL_TEE_PID=""
+    fi
+    if [ -n "${QEMU_PID:-}" ] && kill -0 "$QEMU_PID" 2>/dev/null; then
+        kill "$QEMU_PID" 2>/dev/null || true
+        wait "$QEMU_PID" 2>/dev/null || true
+        QEMU_PID=""
+    fi
+    rm -f "$SOCK" "$MON"
+}
+
+start_qemu
 
 # Passive serial tee from t=0 (x86_64): the chardev discards output
 # when no client is connected, so without this the boot's debuglog is
 # lost. STRICTLY read-only — typing into the serial console diverts
 # keyboard focus away from virtcon (measured: Alt+F3 never reaches
 # virtcon after serial `ps\n` typing, works before it). Killed by the
-# EXIT trap.
-SERIAL_TEE_PID=""
-if [ "$ARCH" = x86_64 ]; then
-    python3 - "$SOCK" "$LOG" <<'PYTEE' &
+# EXIT trap / stop_qemu.
+start_tee() {
+    SERIAL_TEE_PID=""
+    if [ "$ARCH" = x86_64 ]; then
+        python3 - "$SOCK" "$LOG" <<'PYTEE' &
+import socket, sys, time
 import socket, sys, time
 
 sock_path, log_path = sys.argv[1], sys.argv[2]
@@ -234,8 +257,11 @@ try:
 finally:
     log.close()
 PYTEE
-    SERIAL_TEE_PID=$!
-fi
+        SERIAL_TEE_PID=$!
+    fi
+}
+
+start_tee
 
 # Display phase FIRST (x86_64 only): the serial phase's `ps\n` typing
 # into the serial console DIVERTS keyboard focus away from virtcon —
@@ -245,17 +271,47 @@ fi
 # self-gated on the pixel mode-switch (no serial dependency), so it
 # runs before any serial typing. The serial phase then reads the
 # already-accumulated log.
+#
+# Boot retry: the input stack (virtcon's i8042 reader binding) fails
+# to come up on a minority of boots — every keystroke is then dropped
+# and the phase can only fail confusingly. The phase's input gate
+# detects this (no GetInputReportsReaderV2 in the serial log) and
+# exits with code 3; a fresh boot usually binds the reader. Up to 3
+# boots; any other failure is fatal (no retry — a real regression
+# must not be retried into a green).
 if [ "$ARCH" = x86_64 ]; then
     GOLDEN_DIR="${ZCORE_ROOT}/tools/scripts/golden/fuchsia-display"
     mkdir -p "$GOLDEN_DIR"
-    MON="$MON" GOLDEN_DIR="$GOLDEN_DIR" SERIAL_LOG="$LOG" \
-    ZCORE_DISPLAY_CAPTURE="${ZCORE_DISPLAY_CAPTURE:-0}" \
-    python3 - <<'PY2' || exit 1
+    DISPLAY_RC=0
+    for BOOT_ATTEMPT in 1 2 3; do
+        if [ "$BOOT_ATTEMPT" -gt 1 ]; then
+            echo "fuchsia-zcore-test: input stack never came up on boot" \
+                 "$((BOOT_ATTEMPT-1)); retrying with a fresh boot"
+            stop_qemu
+            : > "$LOG"
+            start_qemu
+            start_tee
+        fi
+        DISPLAY_RC=0
+        MON="$MON" GOLDEN_DIR="$GOLDEN_DIR" SERIAL_LOG="$LOG" \
+        ZCORE_DISPLAY_SCANOUTS="$(sed -n 's/^display-scanouts *= *\[\(.*\)\]/\1/p' \
+            "$ZCORE_ROOT/configs/boards/qemu-x86_64.toml" | tr -d '"' | tr -d ' ')" \
+        ZCORE_DISPLAY_CAPTURE="${ZCORE_DISPLAY_CAPTURE:-0}" \
+        python3 - <<'PY2' || DISPLAY_RC=$?
 import os, socket, sys, time
-
 mon = os.environ['MON']
 golden_dir = os.environ['GOLDEN_DIR']
 capture = os.environ['ZCORE_DISPLAY_CAPTURE'] == '1'
+
+# Board-declared scanout sizes (configs/boards/qemu-x86_64.toml
+# `display-scanouts`): the scanout is OVMF's ramfb default, which
+# differs between firmware builds (Ubuntu's CI ovmf: 1280x800;
+# Fedora's OVMF_CODE.fd: 1024x768). Fallback if the board key is
+# absent: both known sizes.
+_scanouts = [s.strip() for s in os.environ.get('ZCORE_DISPLAY_SCANOUTS', '').split(',')
+             if s.strip()]
+SCANOUTS = [tuple(int(v) for v in s.split('x')) for s in _scanouts] \
+    or [(1280, 800), (1024, 768)]
 
 # virtcon geometry: 7px-wide, 12px-tall glyphs on a 16px line pitch;
 # text rows start at y=18 under the 16px tab strip (matches
@@ -340,18 +396,57 @@ def monitor_connect():
 
 s = monitor_connect()
 
-def hmp(cmd, wait=0.15):
+# Serial-stall rescue (#1142): under TCG, QEMU's MTTCG event plumbing
+# can lose the kick that wakes parked vCPU threads — the guest freezes
+# (0% host CPU, serial truncated mid-line) until a monitor stop/cont
+# re-kicks them (verified live on a boot stalled mid-BdsDxe for 15
+# min: it reached the shell 14s after one stop/cont). Watch the tee's
+# serial log; a 120s growth gap (the kernel's scan diagnostics emit
+# every ~20s on a live boot) triggers one stop/cont cycle.
+import threading
+mon_lock = threading.Lock()
+
+def hmp_locked(cmd, wait):
     s.sendall((cmd + '\n').encode())
     time.sleep(wait)
-    resp = b''
     try:
         while True:
             d = s.recv(65536)
             if not d:
                 break
-            resp += d
     except socket.timeout:
         pass
+
+def stall_rescue():
+    while True:
+        time.sleep(15)
+        try:
+            size = os.path.getsize(os.environ.get('SERIAL_LOG', '/dev/null'))
+        except FileNotFoundError:
+            continue
+        if size == getattr(stall_rescue, 'last', -1):
+            with mon_lock:
+                print(f'fuchsia-zcore-test: [stall-rescue] serial stalled at '
+                      f'{size} bytes — monitor stop/cont', flush=True)
+                hmp_locked('stop', 1.5)
+                hmp_locked('cont', 0.5)
+        stall_rescue.last = size
+
+threading.Thread(target=stall_rescue, daemon=True).start()
+
+def hmp(cmd, wait=0.15):
+    with mon_lock:
+        s.sendall((cmd + '\n').encode())
+        time.sleep(wait)
+        resp = b''
+        try:
+            while True:
+                d = s.recv(65536)
+                if not d:
+                    break
+                resp += d
+        except socket.timeout:
+            pass
     # #1141 debug: log monitor command/response traffic
     with open('/tmp/fzst-monitor-debug.log', 'ab') as f:
         f.write(b'>>> ' + cmd.encode() + b'\n<<< ' + resp + b'\n')
@@ -389,8 +484,15 @@ def check(cond, msg):
 
 def golden_compare(stage, w, h, pix):
     """Capture mode: save the frame as the new golden.
-    Compare mode: diff against the committed golden within budget."""
-    gpath = os.path.join(golden_dir, f'frame-{stage}.ppm')
+    Compare mode: diff against the committed golden within budget.
+
+    Goldens are per-resolution (frame-<stage>-<W>x<H>.ppm): the
+    scanout is OVMF's ramfb default, a FIRMWARE property that differs
+    between the CI container's ovmf (1280x800) and other builds
+    (1024x768). The board config (configs/boards/qemu-x86_64.toml
+    `display-scanouts`) is the source of truth for which sizes the
+    lane accepts; a golden must exist for each."""
+    gpath = os.path.join(golden_dir, f'frame-{stage}-{w}x{h}.ppm')
     if capture:
         if failures:
             print(f'  SKIP capture {gpath}: earlier checks failed — '
@@ -403,7 +505,10 @@ def golden_compare(stage, w, h, pix):
         print(f'  CAPTURE {gpath} ({w}x{h})', flush=True)
         return
     if not os.path.exists(gpath):
-        check(False, f'golden frame missing: {gpath} (run with ZCORE_DISPLAY_CAPTURE=1 once)')
+        check(False, f'golden frame missing: {gpath} '
+              f'(boot this firmware once with ZCORE_DISPLAY_CAPTURE=1 '
+              f'to cut the {w}x{h} goldens; board display-scanouts '
+              f'lists the accepted sizes)')
         return
     gw, gh, gpix = read_ppm(gpath)
     if (gw, gh) != (w, h):
@@ -427,17 +532,41 @@ def log_has(marker):
         return False
 
 print('fuchsia-zcore-test: display phase waiting for the input stack...', flush=True)
-deadline = time.time() + 600
+deadline = time.time() + 900
 while time.time() < deadline:
     if log_has("Loaded driver 'i8042'") and log_has('console.shell: enabled'):
         break
     time.sleep(3)
+# The reader binding is the keystroke path: without it every injected
+# keystroke is dropped (observed on a minority of boots — the phase
+# then fails Alt+F3/typing confusingly). Its absence is a per-boot
+# flake, not a regression: exit 3 so the caller retries a fresh boot.
+print('fuchsia-zcore-test: display phase waiting for the i8042 input reader...', flush=True)
+deadline = time.time() + 600
+while time.time() < deadline:
+    if log_has('GetInputReportsReaderV2'):
+        break
+    time.sleep(3)
+if not log_has('GetInputReportsReaderV2'):
+    print('fuchsia-zcore-test: input reader never bound '
+          '(no GetInputReportsReaderV2 in the serial log) — boot flake',
+          file=sys.stderr, flush=True)
+    sys.exit(3)
 
 print('fuchsia-zcore-test: display phase waiting for virtcon...', flush=True)
-deadline = time.time() + 300
+# Wait for the SETTLED mode: the OVMF ramfb starts at the firmware
+# default (1280x800 on Ubuntu's ovmf) and the guest's display stack
+# mode-switches to a board-declared scanout (1024x768) as driver
+# bring-up completes — under CI load that switch can take >300s, so
+# this gate gives it 900s and logs transient sizes for diagnosis.
+deadline = time.time() + 900
+seen_sizes = set()
 while True:
     w, h, pix = shot('/tmp/fzst-logo.ppm')
-    if (w, h) == (1024, 768) and nonblack(pix, w) > 3000:
+    if (w, h) not in seen_sizes:
+        seen_sizes.add((w, h))
+        print(f'fuchsia-zcore-test: display frame size {w}x{h}', flush=True)
+    if (w, h) in SCANOUTS and nonblack(pix, w) > 3000:
         break
     if time.time() >= deadline:
         break
@@ -446,8 +575,9 @@ while True:
 # 1. Logo tab renders (framebuffer + display chain alive).
 logo_total = nonblack(pix, w)
 logo_box = nonblack(pix, w, LOGO_BOX)
-check((w, h) == (1024, 768),
-      f'virtcon mode-switched to 1024x768 (frame is {w}x{h})')
+check((w, h) in SCANOUTS,
+      f'virtcon mode-switched to a board-declared scanout '
+      f'(frame is {w}x{h}, accepted: {SCANOUTS})')
 check(logo_total > 3000, f'virtcon renders to the framebuffer (non-black={logo_total})')
 golden_compare('logo', w, h, pix)
 
@@ -500,6 +630,17 @@ if failures:
     sys.exit(1)
 print('fuchsia-zcore-test: display phase OK (render + input + golden match)')
 PY2
+        if [ "$DISPLAY_RC" = 3 ]; then
+            continue
+        fi
+        break
+    done
+    if [ "$DISPLAY_RC" -ne 0 ]; then
+        if [ "$DISPLAY_RC" = 3 ]; then
+            echo "fuchsia-zcore-test: FAIL - input stack never bound on 3 boots" >&2
+        fi
+        exit 1
+    fi
 fi
 
 if [ "$ARCH" = x86_64 ]; then

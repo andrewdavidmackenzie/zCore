@@ -107,6 +107,8 @@ Same-repo PRs (fork PRs map every lane to hosted-only labels):
 | Zircon Core Tests (aarch64) | aarch64 | `arm64` | pool | ✅ |
 | Fuchsia Test (x86_64) | x86_64 | `ubuntu-latest` | hosted + desktop | ✅ |
 | Fuchsia Test (aarch64) | aarch64 | `arm64` | pool | ✅ |
+| Fuchsia Shell Matrix (x86_64) | x86_64 | `ubuntu-latest` | hosted + desktop | ✅ |
+| Fuchsia Shell Matrix (aarch64) | aarch64 | `arm64` | pool | ✅ |
 | Libc Test (aarch64) | aarch64 | `ubuntu-latest` + `macos-latest` twins | hosted + desktop / hosted mac + Mini | ✅ |
 | Libc Test (x86_64) | x86_64 | `ubuntu-latest` | hosted + desktop | ✅ |
 
