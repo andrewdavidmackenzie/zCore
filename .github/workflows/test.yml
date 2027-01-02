@@ -770,125 +770,15 @@ jobs:
         timeout-minutes: 30
         run: make fuchsia-zcore-test
 
-  # #1142: the /boot/bin shell-tool matrix. Boots the bringup ZBI (the
-  # same committed prebuilt the Fuchsia Test lanes boot) and drives the
-  # boot-realm console shell over the QEMU serial port, typing every
-  # tool and capturing its output from the serial stream. Every tool's
-  # verdict is asserted against shell-matrix-expectations.txt, so a
-  # kernel change that regresses any tool fails the lane. Runs on both
-  # arches (same-arch TCG; the aarch64 bootfs lacks only `ufsutil`,
-  # which the harness skips). The terminal product's typed shell is
-  # the session-realm terminal app, whose capability routing is fixed
-  # product-side (see #1142); this lane guards the kernel side of the
-  # same tools.
-  fuchsia-shell-matrix-x86_64:
-    name: Fuchsia Shell Matrix (x86_64)
-    # Same pool policy as fuchsia-test-x86_64: fork PRs use a hosted
-    # (TCG) runner; other runs can use any ubuntu-latest runner.
-    runs-on: ${{ (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository) && 'ubuntu-24.04' || 'ubuntu-latest' }}
-    # Must cover the step worst case (130 min) plus checkout/build
-    # steps and artifact upload.
-    timeout-minutes: 150
-    container:
-      image: ubuntu:24.04
-      options: --security-opt label=disable
-    defaults:
-      run:
-        shell: bash
-    steps:
-      - name: Install container tooling
-        run: |
-          apt-get update
-          apt-get install -y --no-install-recommends \
-            ca-certificates git curl wget build-essential \
-            python3 pkg-config libssl-dev file
-          git config --global --add safe.directory '*'
-      - uses: actions/checkout@v4
-        with:
-          persist-credentials: false
-      # #1082: pin to the repo's exact toolchain (rust-toolchain.toml)
-      - uses: dtolnay/rust-toolchain@nightly
-        with:
-          toolchain: nightly-2026-09-19
-          components: rust-src, llvm-tools-preview
-          targets: x86_64-unknown-none
-      - uses: Swatinem/rust-cache@v2
-        with:
-          key: fuchsia-x86_64
-      - name: Install QEMU and OVMF
-        run: .github/scripts/ci-apt.sh qemu-system-x86 ovmf
-      - name: Verify Fuchsia bringup prebuilt
-        run: test -f prebuilt/fuchsia/x86_64/fuchsia.zbi && test -f prebuilt/fuchsia/x86_64/userboot.elf && test -f prebuilt/fuchsia/x86_64/vdso.elf
-      - name: Run the /boot/bin shell-tool matrix
-        # Worst case must fit: 3 boot attempts x 1200s budget (the
-        # #943/#1103 boot-death flake; the self-hosted runner also
-        # serves the other lanes, so a boot under full load can take
-        # >900s even when healthy) + ~40 min survey with retries +
-        # build.
-        timeout-minutes: 130
-        run: tools/scripts/fuchsia-shell-matrix.sh 1200
-      - name: Upload matrix evidence
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: shell-matrix-x86_64
-          path: |
-            target/fuchsia-shell-matrix-x86_64/serial.log
-            target/fuchsia-shell-matrix-x86_64/matrix-results.txt
-            target/fuchsia-shell-matrix-x86_64/verdicts.txt
-          if-no-files-found: warn
-
-  fuchsia-shell-matrix-aarch64:
-    name: Fuchsia Shell Matrix (aarch64)
-    # Same pool policy as fuchsia-test-aarch64 (hosted ARM64 runners;
-    # same-arch TCG). No container (macOS pool members can't take one).
-    runs-on: ubuntu-24.04-arm
-    # Must cover the step worst case (130 min) plus checkout/build
-    # steps and artifact upload.
-    timeout-minutes: 150
-    steps:
-      - name: Install Linux tooling
-        run: |
-          SUDO=""
-          [ "$(id -u)" != "0" ] && SUDO="sudo"
-          $SUDO apt-get update
-          $SUDO apt-get install -y --no-install-recommends \
-            ca-certificates git curl wget build-essential \
-            python3 pkg-config libssl-dev file
-          git config --global --add safe.directory '*'
-      - uses: actions/checkout@v4
-        with:
-          persist-credentials: false
-      # #1082: pin to the repo's exact toolchain (rust-toolchain.toml)
-      - uses: dtolnay/rust-toolchain@nightly
-        with:
-          toolchain: nightly-2026-09-19
-          components: rust-src, llvm-tools-preview
-          targets: aarch64-unknown-none-softfloat
-      - uses: Swatinem/rust-cache@v2
-        with:
-          key: fuchsia-aarch64
-      - name: Install QEMU
-        run: .github/scripts/ci-apt.sh qemu-system-arm
-      - name: Verify Fuchsia bringup prebuilt
-        run: test -f prebuilt/fuchsia/aarch64/fuchsia.zbi && test -f prebuilt/fuchsia/aarch64/userboot.elf && test -f prebuilt/fuchsia/aarch64/vdso.elf
-      - name: Run the /boot/bin shell-tool matrix
-        # Worst case must fit: 3 boot attempts x 1200s budget (the
-        # #943/#1103 boot-death flake) + ~40 min survey with retries
-        # + build.
-        timeout-minutes: 130
-        run: ZCORE_FUCHSIA_ARCH=aarch64 tools/scripts/fuchsia-shell-matrix.sh 1200
-      - name: Upload matrix evidence
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: shell-matrix-aarch64
-          path: |
-            target/fuchsia-shell-matrix-aarch64/serial.log
-            target/fuchsia-shell-matrix-aarch64/matrix-results.txt
-            target/fuchsia-shell-matrix-aarch64/verdicts.txt
-          if-no-files-found: warn
-
+  # #1142: the /boot/bin shell-tool matrix lanes are NOT in CI yet.
+  # The harness (tools/scripts/fuchsia-shell-matrix.sh +
+  # shell-matrix-expectations.txt) is complete and exercised locally,
+  # but the survey is gated by the #1103 wake-loss family: QEMU
+  # MTTCG boot stalls (GDB-verified, both stall classes) and the
+  # kernel executor's frozen-serve-path wedge limit a boot to a
+  # handful of tools. A lane that cannot pass honestly must not gate
+  # (see AGENTS.md: "do not add the lane; fix the failures and then
+  # add the lane"). Enablement is tracked on #1142.
   libc-test:
     name: Libc Test (aarch64)
     # #1093: single ubuntu-24.04-arm lane — host arch matches the

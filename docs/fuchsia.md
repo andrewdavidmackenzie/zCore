@@ -220,9 +220,23 @@ and each tool's own expected pattern (its normal output, or its
 expected "no such device" / usage error) must match. Exit 0 = all
 tools meet expectations; a regression in any tool fails the run.
 Evidence (serial log, per-tool output, verdict table) lands in
-`target/fuchsia-shell-matrix-<arch>/`; the CI lanes
-(`fuchsia-shell-matrix-x86_64` / `fuchsia-shell-matrix-aarch64` in
-`test.yml`) run it on every PR.
+`target/fuchsia-shell-matrix-<arch>/`.
+
+**CI status**: the matrix lanes are NOT in `test.yml` yet. The
+harness is complete (cross-boot survey resume, per-tool retries,
+settle gate, expectations for every tool), but the survey is gated
+by the #1103 wake-loss family on both ends: QEMU's MTTCG kick
+plumbing stalls a majority of boots under CI load (GDB-verified:
+vCPU threads parked while flagged running, or the guest halted in
+OVMF never receiving its timer kick — neither stop/cont nor a
+gdbstub interrupt/detach recovers), and the kernel executor's
+frozen-serve-path wedge caps a healthy boot at a handful of tools
+before their console pty serve tasks strand. A lane that cannot
+pass honestly must not gate CI (AGENTS.md: "do not add the lane;
+fix the failures and then add the lane"). Enablement — and the
+kernel fix that unblocks it — is tracked on #1142/#1103; run the
+survey locally with
+`tools/scripts/fuchsia-shell-matrix.sh 1200`.
 
 Why bringup and not the terminal product: the tools are *console*
 tools. In the terminal product the typed shell is the session-realm
@@ -231,8 +245,8 @@ terminal app, whose component does not `use`
 `PEER_CLOSED` failures observed there are stock-Fuchsia product
 routing, fixed product-side by capability-routing patches in the
 Fuchsia tree (#1142; see the RCA notes). The bringup boot-realm
-console shell — the supported environment for these tools — is what
-the CI lane guards, on both arches. The D3 script
+console shell — the supported environment for these tools — is
+what the harness surveys. The D3 script
 (`tools/scripts/fuchsia-d3-test-x86_64.sh`) checks only that the
 terminal UI renders and that typed input changes the frame and
 reaches the `ptysvc` relay; it does not verify the terminal

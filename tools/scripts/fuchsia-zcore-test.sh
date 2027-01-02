@@ -177,28 +177,51 @@ fi
 
 echo "fuchsia-zcore-test: arch=$ARCH boot=$DISPLAY_ARTIFACT timeout=${TIMEOUT}s"
 
-"$QEMU" \
-    -m 2G -no-reboot -display none -smp "$CORES" \
-    $QEMU_ACCEL \
-    "${QEMU_ARCH_ARGS[@]}" \
-    -drive if=none,id=hd0,file="$DISK",format=raw \
-    -device virtio-blk-pci,drive=hd0 \
-    -netdev user,id=net0 -device virtio-net-pci,netdev=net0 \
-    -chardev "socket,id=ser0,path=$SOCK,server=on,wait=off" \
-    -serial chardev:ser0 \
-    -monitor "unix:$MON,server,nowait" \
-    >"$WORK/qemu.out" 2>&1 &
-QEMU_PID=$!
+# start_qemu/stop_qemu: the x86_64 display phase retries a fresh boot
+# when the input stack never binds (see the display phase's input
+# gate) — the flake is per-boot, not per-keystroke.
+start_qemu() {
+    "$QEMU" \
+        -m 2G -no-reboot -display none -smp "$CORES" \
+        $QEMU_ACCEL \
+        "${QEMU_ARCH_ARGS[@]}" \
+        -drive if=none,id=hd0,file="$DISK",format=raw \
+        -device virtio-blk-pci,drive=hd0 \
+        -netdev user,id=net0 -device virtio-net-pci,netdev=net0 \
+        -chardev "socket,id=ser0,path=$SOCK,server=on,wait=off" \
+        -serial chardev:ser0 \
+        -monitor "unix:$MON,server,nowait" \
+        >"$WORK/qemu.out" 2>&1 &
+    QEMU_PID=$!
+}
+
+stop_qemu() {
+    if [ -n "${SERIAL_TEE_PID:-}" ] && kill -0 "$SERIAL_TEE_PID" 2>/dev/null; then
+        kill "$SERIAL_TEE_PID" 2>/dev/null || true
+        wait "$SERIAL_TEE_PID" 2>/dev/null || true
+        SERIAL_TEE_PID=""
+    fi
+    if [ -n "${QEMU_PID:-}" ] && kill -0 "$QEMU_PID" 2>/dev/null; then
+        kill "$QEMU_PID" 2>/dev/null || true
+        wait "$QEMU_PID" 2>/dev/null || true
+        QEMU_PID=""
+    fi
+    rm -f "$SOCK" "$MON"
+}
+
+start_qemu
 
 # Passive serial tee from t=0 (x86_64): the chardev discards output
 # when no client is connected, so without this the boot's debuglog is
 # lost. STRICTLY read-only — typing into the serial console diverts
 # keyboard focus away from virtcon (measured: Alt+F3 never reaches
 # virtcon after serial `ps\n` typing, works before it). Killed by the
-# EXIT trap.
-SERIAL_TEE_PID=""
-if [ "$ARCH" = x86_64 ]; then
-    python3 - "$SOCK" "$LOG" <<'PYTEE' &
+# EXIT trap / stop_qemu.
+start_tee() {
+    SERIAL_TEE_PID=""
+    if [ "$ARCH" = x86_64 ]; then
+        python3 - "$SOCK" "$LOG" <<'PYTEE' &
+import socket, sys, time
 import socket, sys, time
 
 sock_path, log_path = sys.argv[1], sys.argv[2]
@@ -234,8 +257,11 @@ try:
 finally:
     log.close()
 PYTEE
-    SERIAL_TEE_PID=$!
-fi
+        SERIAL_TEE_PID=$!
+    fi
+}
+
+start_tee
 
 # Display phase FIRST (x86_64 only): the serial phase's `ps\n` typing
 # into the serial console DIVERTS keyboard focus away from virtcon —
@@ -245,16 +271,34 @@ fi
 # self-gated on the pixel mode-switch (no serial dependency), so it
 # runs before any serial typing. The serial phase then reads the
 # already-accumulated log.
+#
+# Boot retry: the input stack (virtcon's i8042 reader binding) fails
+# to come up on a minority of boots — every keystroke is then dropped
+# and the phase can only fail confusingly. The phase's input gate
+# detects this (no GetInputReportsReaderV2 in the serial log) and
+# exits with code 3; a fresh boot usually binds the reader. Up to 3
+# boots; any other failure is fatal (no retry — a real regression
+# must not be retried into a green).
 if [ "$ARCH" = x86_64 ]; then
     GOLDEN_DIR="${ZCORE_ROOT}/tools/scripts/golden/fuchsia-display"
     mkdir -p "$GOLDEN_DIR"
-    MON="$MON" GOLDEN_DIR="$GOLDEN_DIR" SERIAL_LOG="$LOG" \
-    ZCORE_DISPLAY_SCANOUTS="$(sed -n 's/^display-scanouts *= *\[\(.*\)\]/\1/p' \
-        "$ZCORE_ROOT/configs/boards/qemu-x86_64.toml" | tr -d '"' | tr -d ' ')" \
-    ZCORE_DISPLAY_CAPTURE="${ZCORE_DISPLAY_CAPTURE:-0}" \
-    python3 - <<'PY2' || exit 1
+    DISPLAY_RC=0
+    for BOOT_ATTEMPT in 1 2 3; do
+        if [ "$BOOT_ATTEMPT" -gt 1 ]; then
+            echo "fuchsia-zcore-test: input stack never came up on boot" \
+                 "$((BOOT_ATTEMPT-1)); retrying with a fresh boot"
+            stop_qemu
+            : > "$LOG"
+            start_qemu
+            start_tee
+        fi
+        DISPLAY_RC=0
+        MON="$MON" GOLDEN_DIR="$GOLDEN_DIR" SERIAL_LOG="$LOG" \
+        ZCORE_DISPLAY_SCANOUTS="$(sed -n 's/^display-scanouts *= *\[\(.*\)\]/\1/p' \
+            "$ZCORE_ROOT/configs/boards/qemu-x86_64.toml" | tr -d '"' | tr -d ' ')" \
+        ZCORE_DISPLAY_CAPTURE="${ZCORE_DISPLAY_CAPTURE:-0}" \
+        python3 - <<'PY2' || DISPLAY_RC=$?
 import os, socket, sys, time
-
 mon = os.environ['MON']
 golden_dir = os.environ['GOLDEN_DIR']
 capture = os.environ['ZCORE_DISPLAY_CAPTURE'] == '1'
@@ -488,11 +532,26 @@ def log_has(marker):
         return False
 
 print('fuchsia-zcore-test: display phase waiting for the input stack...', flush=True)
-deadline = time.time() + 600
+deadline = time.time() + 900
 while time.time() < deadline:
     if log_has("Loaded driver 'i8042'") and log_has('console.shell: enabled'):
         break
     time.sleep(3)
+# The reader binding is the keystroke path: without it every injected
+# keystroke is dropped (observed on a minority of boots — the phase
+# then fails Alt+F3/typing confusingly). Its absence is a per-boot
+# flake, not a regression: exit 3 so the caller retries a fresh boot.
+print('fuchsia-zcore-test: display phase waiting for the i8042 input reader...', flush=True)
+deadline = time.time() + 600
+while time.time() < deadline:
+    if log_has('GetInputReportsReaderV2'):
+        break
+    time.sleep(3)
+if not log_has('GetInputReportsReaderV2'):
+    print('fuchsia-zcore-test: input reader never bound '
+          '(no GetInputReportsReaderV2 in the serial log) — boot flake',
+          file=sys.stderr, flush=True)
+    sys.exit(3)
 
 print('fuchsia-zcore-test: display phase waiting for virtcon...', flush=True)
 # Wait for the SETTLED mode: the OVMF ramfb starts at the firmware
@@ -571,6 +630,17 @@ if failures:
     sys.exit(1)
 print('fuchsia-zcore-test: display phase OK (render + input + golden match)')
 PY2
+        if [ "$DISPLAY_RC" = 3 ]; then
+            continue
+        fi
+        break
+    done
+    if [ "$DISPLAY_RC" -ne 0 ]; then
+        if [ "$DISPLAY_RC" = 3 ]; then
+            echo "fuchsia-zcore-test: FAIL - input stack never bound on 3 boots" >&2
+        fi
+        exit 1
+    fi
 fi
 
 if [ "$ARCH" = x86_64 ]; then

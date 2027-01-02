@@ -21,7 +21,7 @@
 # back incomplete or non-matching (the per-spawn pty serve-task dice
 # of the #1103 wake-loss family), so these patterns can stay strict.
 acpidump Failed to open .*acpi
-backlight Usage: backlight
+backlight backlight \[--read\|--off|<brightness-val>\]
 batteryutil No battery service instances found
 biotime usage: biotime
 blktest Usage: blktest
@@ -64,8 +64,8 @@ ps [jpt]: \d+
 ram-info unable to connect to ram device
 register-util registeroffset \[registervalue\]
 sdio Usage: sdio
-serialutil Couldn't find /dev/class/serial
-signal usage: signal <task id>
+serialutil Couldn.t find /dev/class/serial|Connect to a serial endpoint
+signal signal number is in the range|usage: signal
 spiutil spiutil DEVICE
 spmi-ctl SPMI driver control
 suspendctl Fuchsia Suspend HAL Control

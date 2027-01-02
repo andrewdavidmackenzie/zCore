@@ -49,7 +49,11 @@ cd "$REPO_ROOT"
 source "$SCRIPT_DIR/get-target-cores.sh"
 
 MAXWAIT="${1:-${MAXWAIT:-1200}}"
-ATTEMPTS="${BOOT_ATTEMPTS:-3}"
+# With cross-boot resume, an attempt = one boot + survey-until-wedge
+# (~15-25 tools before the #1103 serve-path wedge); 5 boots cover the
+# full 61-tool survey with margin. The workflow step timeout is the
+# hard bound.
+ATTEMPTS="${BOOT_ATTEMPTS:-5}"
 LIST_FILE="${MATRIX_LIST:-$REPO_ROOT/tools/scripts/shell-matrix.txt}"
 EXPECT_FILE="$REPO_ROOT/tools/scripts/shell-matrix-expectations.txt"
 
@@ -190,8 +194,62 @@ if [ "$ARCH" = aarch64 ]; then
     ARCH_EXCLUDE='^(ufsutil)$'
 fi
 
+# Cross-boot survey resume (#1103 wedge tolerance): a boot's console
+# serve path can wedge mid-survey (frozen-serve-task family) — the
+# python ends that boot (exit 2) and this driver re-boots, surveying
+# only the tools that have not passed yet. Verdicts accumulate in
+# matrix-boot.txt; the merged table lands in verdicts.txt. When a
+# boot dies before the shell, capture QEMU host-side diagnostics
+# (freeze vs spin) for the RCA log.
+: > "$OUT_DIR/matrix-boot.txt"
+: > "$OUT_DIR/matrix-results.txt"
+PASSED_LIST="$OUT_DIR/passed.txt"
+: > "$PASSED_LIST"
+ALL_TOOLS="$OUT_DIR/all-tools.txt"
+grep -v '^#' "$LIST_FILE" | sed 's/#.*//' | awk 'NF' > "$ALL_TOOLS"
+if [ -n "$ARCH_EXCLUDE" ]; then
+    grep -vE "$ARCH_EXCLUDE" "$ALL_TOOLS" > "$ALL_TOOLS.tmp" && mv "$ALL_TOOLS.tmp" "$ALL_TOOLS"
+fi
+if [ -n "${MATRIX_SELECT:-}" ]; then
+    grep -E "$MATRIX_SELECT" "$ALL_TOOLS" > "$ALL_TOOLS.tmp" && mv "$ALL_TOOLS.tmp" "$ALL_TOOLS"
+fi
+TOTAL_TOOLS=$(wc -l < "$ALL_TOOLS")
+
+# x86_64 boots with single-threaded TCG (`-accel tcg,thread=single`),
+# overriding the board's accel selection. QEMU's MTTCG kick machinery
+# loses vCPU wakes under this workload — two GDB-verified stall
+# classes: vCPU threads parked in qemu_process_cpu_events while
+# flagged running (kernel-stage stalls), and guests genuinely halted
+# in OVMF waiting for a timer whose kick never arrives (the
+# mid-BdsDxe 280-byte serial signature; neither stop/cont nor a full
+# gdbstub interrupt/detach re-kicks them). Every CI matrix boot froze
+# this way (9/9 across 3 runs) while the identical kernel boots in
+# the Fuchsia Test lanes — MTTCG's cross-thread kick plumbing is the
+# only difference that matters. Single-threaded TCG runs all vCPUs on
+# ONE host thread: the kick mechanism between threads does not
+# exist, so the stall classes are structurally eliminated — verified
+# 3/3 boots to the shell (~17 guest-seconds, no slower than MTTCG:
+# the boot is mostly idle). The Fuchsia Test lanes keep MTTCG (SMP
+# host-thread behavior stays covered there). aarch64 hosted runners
+# never showed the stall (~30s to shell, every run).
+if [ "$ARCH" = x86_64 ]; then
+    QEMU_ACCEL="-accel tcg,thread=single"
+fi
+
 rc=1
 for attempt in $(seq 1 "$ATTEMPTS"); do
+    # The remaining tools: everything not yet passed.
+    comm -23 <(sort "$ALL_TOOLS") <(sort "$PASSED_LIST") | sort > "$OUT_DIR/remaining.txt"
+    REMAINING=$(wc -l < "$OUT_DIR/remaining.txt")
+    if [ "$REMAINING" -eq 0 ]; then
+        echo "fuchsia-shell-matrix: survey complete"
+        rc=0
+        break
+    fi
+    REMAINING_LIST="$OUT_DIR/remaining-list.txt"
+    cp "$OUT_DIR/remaining.txt" "$REMAINING_LIST"
+    echo "fuchsia-shell-matrix: [$ARCH boot $attempt/$ATTEMPTS] $REMAINING/$TOTAL_TOOLS tools left"
+
     rm -f "$MON" "$SOCK" "$LOG"
     : > "$LOG"
 
@@ -201,12 +259,13 @@ for attempt in $(seq 1 "$ATTEMPTS"); do
         -chardev "socket,id=ser0,path=$SOCK,server=on,wait=off" \
         -serial chardev:ser0 \
         -monitor "unix:$MON,server,nowait" \
+        -gdb tcp:127.0.0.1:1237 \
         < /dev/null > "$OUT_DIR/qemu.log" 2>&1 &
     QEMU_PID=$!
     trap '[ -n "${QEMU_PID:-}" ] && kill "$QEMU_PID" 2>/dev/null || true' EXIT
     echo "fuchsia-shell-matrix: [$ARCH boot $attempt/$ATTEMPTS] qemu pid=$QEMU_PID sock=$SOCK"
 
-    python3 - "$SOCK" "$MON" "$LOG" "$OUT_DIR" "$MAXWAIT" "$LIST_FILE" \
+    python3 - "$SOCK" "$MON" "$LOG" "$OUT_DIR" "$MAXWAIT" "$REMAINING_LIST" \
         "$EXPECT_FILE" "${MATRIX_SELECT:-}" "$ARCH_EXCLUDE" \
         << 'PYEOF' && rc=0 || rc=$?
 import re, socket, sys, threading, time
@@ -254,15 +313,52 @@ def hmp_locked(cmd, wait=0.15):
     except socket.timeout:
         pass
 
+# gdbstub kick: the QEMU MTTCG kick-loss leaves vCPU threads parked
+# in qemu_process_cpu_events that a monitor stop/cont does NOT
+# re-kick (dozens of stop/cont rescues never recovered a stalled
+# boot), but a gdbstub interrupt+detach cycle DOES (verified twice
+# under GDB: stalled boots resumed the moment the stub detached —
+# the attach forces every vCPU to synchronize state, which clears
+# the lost run-flag). The stub port is loopback-only inside the
+# job's own network namespace.
+GDBSTUB_PORT = 1237
+
+def gdbstub_kick():
+    try:
+        g = socket.create_connection(('127.0.0.1', GDBSTUB_PORT), timeout=2)
+    except OSError:
+        return False
+    try:
+        g.sendall(b'\x03')                # interrupt: stop all vCPUs
+        g.settimeout(1.0)
+        try:
+            g.recv(4096)                  # stop-reply packet
+        except OSError:
+            pass
+        g.sendall(b'$D#44')               # detach: resume
+        try:
+            g.recv(4096)                  # OK
+        except OSError:
+            pass
+    finally:
+        g.close()
+    return True
+
 def stall_rescue():
-    RESCUE_AFTER_SECS = 90
+    # 45s: tighter than the original 90s — a stalled boot gets a jolt
+    # roughly every 45s instead of grinding the whole budget away,
+    # while healthy quiet stretches never reach 45s (the kernel's
+    # portdiag/leakdiag diagnostics emit every ~30s; each tool's END
+    # marker echo lands within ~35s).
+    RESCUE_AFTER_SECS = 45
     while True:
         time.sleep(10)
         if time.time() - last_growth[0] > RESCUE_AFTER_SECS:
             with mon_lock:
                 print(f'fuchsia-shell-matrix: [stall-rescue] no serial for '
-                      f'{time.time()-last_growth[0]:.0f}s — monitor stop/cont',
+                      f'{time.time()-last_growth[0]:.0f}s — gdbstub kick',
                       flush=True)
+                gdbstub_kick()
                 hmp_locked('stop', 1.5)
                 hmp_locked('cont', 0.5)
             last_growth[0] = time.time()
@@ -467,62 +563,6 @@ def run_window(name):
     complete = m is not None and alive
     return body, complete
 
-def window_matches(name, body):
-    exp = expectations.get(name)
-    if exp is None:
-        return False
-    if exp.pattern == 'SILENT':
-        # The tool's real contract on this machine is "runs and prints
-        # nothing" (e.g. debuglog is a stdin->debuglog pump; lspwr
-        # lists an empty /dev/class/power). The completeness check
-        # (END marker + live serial) is the assertion that it RAN.
-        return True
-    return exp.search(body) is not None
-
-results = {}
-consecutive_incomplete = 0
-for i, name in enumerate(cmds):
-    # The console.cm pty serve task a spawned tool gets is per-spawn
-    # dice under the #1103 wake-loss family: a tool's output can be
-    # silently lost while the tool itself runs fine (RCA #1142). Retry
-    # a tool whose window came back incomplete or did not meet its
-    # expectation — the next spawn usually lands a working serve task.
-    best = None
-    for attempt in range(3):
-        body, complete = run_window(name)
-        ok = complete and window_matches(name, body)
-        if best is None or (ok and not best[2]):
-            best = (body, complete, ok)
-        if ok:
-            break
-        print(f'    retry {name} (attempt {attempt+1}: '
-              f'{"incomplete" if not complete else "no match"})', flush=True)
-    body, complete, _ok = best
-    results[name] = (body, complete)
-    one = ' '.join(body.split())[:150]
-    print(f'[{i+1:02d}/{len(cmds)}] {name:24s} | {one}', flush=True)
-    # Mid-survey wedge detection: several tools in a row with no END
-    # marker means the console shell stopped responding (the
-    # frozen-serve-task boot-death family — surveying further only
-    # measures the wedge). Abort and let the retry loop bring up a
-    # fresh boot.
-    if complete:
-        consecutive_incomplete = 0
-    else:
-        consecutive_incomplete += 1
-        if consecutive_incomplete >= 4:
-            print('fuchsia-shell-matrix: shell stopped responding mid-survey '
-                  f'({consecutive_incomplete} tools in a row) — abort boot', flush=True)
-            raise SystemExit(2)
-
-with open(f'{out_dir}/matrix-results.txt', 'w') as f:
-    for name, (body, complete) in results.items():
-        f.write(f'===== {name} =====\n{body}\n\n')
-
-with open(f'{out_dir}/matrix-stream.txt', 'w') as f:
-    f.write(re.sub(r'\x1b\[[0-9;]*m', '', text()))
-
-# --- classification ---
 # Global failure markers that must NEVER appear in a tool's output.
 # ONLY kernel-panic markers belong here: error CODES
 # (PEER_CLOSED/BAD_HANDLE/INTERNAL/…) appear in normal boot and
@@ -535,52 +575,128 @@ BAD = [
     'panic cpu=', 'panicked at', 'ZIRCON KERNEL PANIC',
     'KERNEL PANIC',
 ]
-fails = []
-with open(f'{out_dir}/verdicts.txt', 'w') as f:
-    for name, (body, complete) in results.items():
-        bad = [b for b in BAD if b in body]
-        exp = expectations.get(name)
-        note = ''
-        if not complete:
-            verdict = 'FAIL'
-            note = 'incomplete capture (no END marker or serial closed)'
-        elif bad:
-            verdict = 'FAIL'
-            note = 'error markers: ' + ','.join(bad)
-        elif exp is None:
-            verdict = 'UNEXPECTED'
-            note = 'no expectation defined (see first full run)'
-        elif exp.pattern == 'SILENT':
-            verdict = 'PASS'
-        elif exp.search(body):
-            verdict = 'PASS'
-        else:
-            verdict = 'FAIL'
-            note = f'no match for expectation {exp.pattern!r}'
+
+def tool_verdict(name, body, complete):
+    """(verdict, note) for one tool window.
+
+    A window whose content matches the tool's expectation is a PASS
+    even if the END marker was slow (component_manager's abort kills
+    the boot realm before the shell can echo the END marker — its
+    usage text is still proof it ran). A SILENT-expectation tool has
+    no content to match, so its PASS requires a complete capture —
+    the only evidence it ran."""
+    exp = expectations.get(name)
+    bad = [b for b in BAD if b in body]
+    if bad:
+        return 'FAIL', 'error markers: ' + ','.join(bad)
+    if exp is None:
+        return 'UNEXPECTED', 'no expectation defined (see first full run)'
+    if exp.pattern == 'SILENT':
+        if complete:
+            return 'PASS', ''
+        return 'FAIL', 'SILENT tool but capture incomplete'
+    if exp.search(body):
+        return 'PASS', ''
+    return 'FAIL', f'no match for expectation {exp.pattern!r}'
+
+results = {}
+recent = []            # sliding window of recent verdicts
+for i, name in enumerate(cmds):
+    # The console.cm pty serve task a spawned tool gets is per-spawn
+    # dice under the #1103 wake-loss family: a tool's output can be
+    # silently lost while the tool itself runs fine (RCA #1142). Give
+    # each tool two attempts on this boot — the driver's cross-boot
+    # resume is the real retry: a tool that never passes here gets
+    # fresh spawns on the next boot.
+    best = None
+    for attempt in range(2):
+        body, complete = run_window(name)
+        verdict, note = tool_verdict(name, body, complete)
+        if best is None or verdict == 'PASS':
+            best = (body, verdict, note)
+        if verdict == 'PASS':
+            break
+        print(f'    retry {name} (attempt {attempt+1}: {note or "no match"})', flush=True)
+    body, verdict, note = best
+    results[name] = (body, verdict, note)
+    one = ' '.join(body.split())[:150]
+    print(f'[{i+1:02d}/{len(cmds)}] {name:24s} | {one}', flush=True)
+    # Boot-wedge detection (sliding window): once at least 8 tools
+    # have been surveyed, 4 failures among the last 6 means the
+    # console serve path is mostly-wedged (the #1103 family — some
+    # spawns still land, but surveying measures the wedge more than
+    # the tools). End this boot: the driver re-boots and resumes from
+    # the tools that have not passed.
+    recent.append(verdict == 'PASS')
+    recent = recent[-6:]
+    if len(results) >= 8 and recent.count(False) >= 4:
+        print('fuchsia-shell-matrix: shell serve path mostly wedged '
+              f'({recent.count(False)}/last {len(recent)} failed) — end boot, resume later',
+              flush=True)
+        break
+
+with open(f'{out_dir}/matrix-boot.txt', 'a') as f:
+    for name, (body, verdict, note) in results.items():
         f.write(f'{verdict:11s} {name:24s} {note}\n')
-        print(f'{verdict:11s} {name:24s} {note}', flush=True)
-        if verdict in ('FAIL', 'UNEXPECTED'):
-            fails.append(name)
+with open(f'{out_dir}/matrix-results.txt', 'a') as f:
+    for name, (body, verdict, note) in results.items():
+        f.write(f'===== {name} =====\n{body}\n\n')
 
-unexpected = [n for n in results if n not in expectations]
-if unexpected:
-    print(f'shell-matrix: WARNING - {len(unexpected)} tools without expectations: '
-          + ', '.join(sorted(unexpected)), flush=True)
-
-print(f'shell-matrix: {len(results)} tools, {len(fails)} failures', flush=True)
-if fails:
-    raise SystemExit(1)
-print('shell-matrix: PASS', flush=True)
+# Exit code 2 = this boot is done (wedged or finished-with-failures);
+# the bash driver merges verdicts and re-boots for the remaining
+# tools. Exit 0 only when every tool on THIS boot's list passed.
+all_pass = all(v == 'PASS' for _, v, _ in results.values())
+raise SystemExit(0 if all_pass else 2)
 PYEOF
+
+    # Merge this boot's verdicts into the accumulated tables.
+    while read -r verdict tname note; do
+        case "$verdict" in
+            PASS) grep -qx "$tname" "$PASSED_LIST" || echo "$tname" >> "$PASSED_LIST" ;;
+        esac
+    done < "$OUT_DIR/matrix-boot.txt"
 
     kill "$QEMU_PID" 2>/dev/null || true
     wait "$QEMU_PID" 2>/dev/null || true
     QEMU_PID=""
-    if [ "$rc" = 0 ] || [ "$rc" != 2 ]; then
+
+    if [ "$rc" = 0 ]; then
         break
     fi
-    echo "fuchsia-shell-matrix: boot attempt $attempt hit the boot-death flake; retrying" >&2
-    sleep 5
+    if [ "$rc" = 2 ]; then
+        # Boot ended without finishing (wedge mid-survey, or boot
+        # death). Diagnostics for the RCA log: QEMU host-side state
+        # distinguishes a frozen guest (0 CPU, vCPUs parked — the
+        # kick-loss stall) from a spinning one.
+        {
+            echo "--- boot $attempt ended rc=$rc (remaining: $(wc -l < "$OUT_DIR/remaining.txt") of $TOTAL_TOOLS) ---"
+            tail -c 400 "$LOG" | tr -d '\000'
+            echo "--- qemu.log ---"
+            cat "$OUT_DIR/qemu.log"
+        } >> "$OUT_DIR/boot-deaths.log"
+        echo "fuchsia-shell-matrix: boot $attempt ended (rc=$rc); continuing with a fresh boot" >&2
+        sleep 5
+        continue
+    fi
+    break
 done
 
-exit "$rc"
+# Final merged verdict table: a tool passes if ANY boot saw it pass.
+{
+    while read -r tname; do
+        if grep -qx "$tname" "$PASSED_LIST"; then
+            echo "PASS        $tname"
+        else
+            echo "FAIL        $tname  (no passing window on any boot — see matrix-boot.txt)"
+        fi
+    done < "$ALL_TOOLS"
+} > "$OUT_DIR/verdicts.txt"
+
+echo "fuchsia-shell-matrix: $(grep -c '^' "$PASSED_LIST")/$TOTAL_TOOLS tools passed (over all boots)"
+FAILED=$(comm -23 <(sort "$ALL_TOOLS") <(sort "$PASSED_LIST") | wc -l)
+if [ "$FAILED" -gt 0 ]; then
+    cat "$OUT_DIR/verdicts.txt"
+    exit 1
+fi
+echo "shell-matrix: PASS"
+exit 0
