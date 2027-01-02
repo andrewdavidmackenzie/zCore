@@ -6,5 +6,5 @@ Imported by `make fuchsia-import-terminal` from `/Users/amackenz/workspace/zCore
 
 | artifact | bytes | sha256 |
 |---|---|---|
-| fuchsia.zbi | 20160176 | 2ba558a213446ba9a87689254ed530aedd15e74dc8d93d0e4dd812aad35fcacf |
-| fxfs.sparse.blk | 343752756 | 055b8f722ddfdb8a0312cf945c1e4e6d1350a8891e5a4dd63918296aa98143e3 |
+| fuchsia.zbi | 20160696 | 690ecf1d33c1d4c8a2b37ee501ce15ccca219e5d925c4e5db71febbd71743f98 |
+| fxfs.sparse.blk | 343752756 | a4371a041257212467993967ac00cb5c9123e7c1ab90bd08e20fbc099bd1827b |
