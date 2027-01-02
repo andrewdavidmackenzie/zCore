@@ -362,6 +362,16 @@ pub(crate) fn run_pre_hlt_hook() {
 /// Send a cross-CPU wakeup if the target CPU differs from the current
 /// CPU. Called from `WakerRef::wake_by_ref()`.
 pub(crate) fn ipi_wakeup(target_cpu: u8) {
+    // Host tests never deliver IPIs (WAKEUP_FN is never registered),
+    // and cpu_id() reads arch-specific system state that is an
+    // illegal instruction in a host process (SIGILL on aarch64
+    // macOS, observed in the executor unit tests). Skip the whole
+    // path — same precedent as WakerPage::new_inner's cfg(test)
+    // guard. cfg(test) is only set for this crate's own test binary;
+    // kernel builds (bare and libos) are unaffected.
+    if cfg!(test) {
+        return;
+    }
     let current = arch::cpu_id();
     if current != target_cpu {
         if let Some(f) = WAKEUP_FN.get() {
